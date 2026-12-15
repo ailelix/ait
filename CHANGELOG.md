@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Sent messages and session previews now show Markdown headings, lists, tables and code
+  blocks in your prompts. **Copy message** keeps the original Markdown.
+- Chat now renders inline formulas written with `\(...\)` and display equations written
+  with `\[...\]` in both prompts and replies. Code examples stay literal.
 - Existing Codex agents can resume and accept messages while their history loads. Older messages
   load as you scroll, including conversations over 32 MiB. The host upgrades the timeline database
   to version 9. Earlier hosts cannot open the upgraded database.
