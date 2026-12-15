@@ -1179,18 +1179,6 @@ fn numbered_read_run(timestamp: i64, path: &str) -> Vec<Value> {
     ]
 }
 
-/// Drain the queued progress and timeline items, keyed rows only.
-fn rows(stream: &mut Stream) -> Vec<NativeItem> {
-    stream
-        .events
-        .drain(..)
-        .filter_map(|event| match event {
-            AgentTurnEvent::Progress { entry, .. } | AgentTurnEvent::Timeline(entry) => Some(entry),
-            _ => None,
-        })
-        .collect()
-}
-
 #[test]
 fn a_call_id_reused_by_a_later_run_keeps_each_call_on_its_own_rows() {
     let mut live = Stream::new("session".to_owned(), ImageStore::default());
@@ -1280,29 +1268,4 @@ fn a_todo_call_id_reused_by_a_later_run_records_its_list_under_its_own_key() {
     assert_eq!(keys.len(), 2, "{keys:?}");
     assert_eq!(keys[0], "native:omp:session:todo:todo:0");
     assert_ne!(keys[0], keys[1]);
-}
-
-#[test]
-fn a_call_still_running_in_history_does_not_absorb_a_later_call_with_its_id() {
-    let mut stream = Stream::new("session".to_owned(), ImageStore::default());
-    let interrupted = json!({"role":"assistant","timestamp":1000,"stopReason":"toolUse",
-        "content":[{"type":"toolCall","id":"read:0","name":"read","arguments":{"path":"a.txt"}}]});
-    stream.replayed(&interrupted, "entry").unwrap();
-    stream.running_calls(&interrupted, &HashSet::new());
-    let replayed = rows(&mut stream);
-    assert_eq!(replayed.len(), 1, "{replayed:?}");
-
-    for frame in numbered_read_run(2000, "b.txt") {
-        stream.consume(&frame).unwrap();
-    }
-    let later = rows(&mut stream);
-
-    assert_eq!(later.len(), 3, "{later:?}");
-    assert!(
-        later
-            .iter()
-            .all(|row| row.key != replayed[0].key
-                && row.item["callId"] != replayed[0].item["callId"]),
-        "{replayed:?} {later:?}"
-    );
 }

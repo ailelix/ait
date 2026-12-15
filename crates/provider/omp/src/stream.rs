@@ -590,15 +590,21 @@ impl Stream {
         Ok(())
     }
 
-    /// Show each of a replayed assistant message's tool calls that has no result on the
-    /// branch as a running card (D18); a later live result completes the same row.
-    pub(super) fn running_calls(&mut self, message: &Value, results: &HashSet<&str>) {
+    /// Show each tool call of the replayed assistant message at branch entry `entry` that is
+    /// not among the `answered` calls, `(entry id, native call id)`, as a running card (D18);
+    /// a later live result completes the same row.
+    pub(super) fn running_calls(
+        &mut self,
+        message: &Value,
+        entry: &str,
+        answered: &HashSet<(&str, &str)>,
+    ) {
         let timestamp = message_time(message).unwrap_or_else(|_| Utc::now().to_rfc3339());
         for block in message["content"].as_array().into_iter().flatten() {
             let Some(id) = block["id"].as_str().filter(|_| block["type"] == "toolCall") else {
                 continue;
             };
-            if results.contains(id) {
+            if answered.contains(&(entry, id)) {
                 continue;
             }
             // The replayed message tracked the call under its row identity.

@@ -236,7 +236,8 @@ flowchart LR
   无法投影的单个条目被跳过。单个文件上限 64 MiB、131072 个条目（`history/reader`）。
 - 投影：丢弃 system、只含 `<system-reminder>` 的 developer 消息和控制条目；`bashExecution` 为 shell 行；
   `compaction` 为压缩行；其他 developer 消息、未知角色与未知条目为 `[类型] 文本` 行；
-  分支上没有结果的工具调用显示为运行中。
+  分支上没有结果的工具调用显示为运行中。原生调用 ID 会跨运行重复，所以每条 `toolResult` 只配给它之前
+  同 ID、尚无结果的最近一次调用，不按 ID 判断整条分支。
 - 会话列表每个文件只读开头 64 KiB 与末尾 256 KiB，全部列表共用 256 MiB 读取预算；标题依次取原生
   title、可读的文件名、首条 prompt；预览 160 个字符；子会话不作为可导入会话列出（`history/listing`）。
 - 子 Agent 记录位于 `<父会话文件去掉 .jsonl>/<任务名>.jsonl`。子 Agent ID 为
