@@ -20,7 +20,10 @@ vi.mock("@/runtime/host-features", () => ({
     feature === "workspaceBotSharedContext" && sharedContext.current,
 }));
 vi.mock("@/runtime/host-runtime", () => ({ useHostRuntimeClient: () => ({ botRequest }) }));
-vi.mock("react-i18next", () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
+vi.mock("react-i18next", () => ({
+  useTranslation: () => ({ t: (key: string) => key }),
+  initReactI18next: { type: "3rdParty", init: () => undefined },
+}));
 vi.mock("./styles", () => ({ botStyles: {}, botChatStyles: {}, botTicketStyles: {} }));
 vi.mock("./bot-tickets", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./bot-tickets")>()),
@@ -74,6 +77,65 @@ vi.mock("@/components/ui/select-field", () => ({
   ),
 }));
 vi.mock("./session-tab", () => ({ closeBotSessionTab }));
+vi.mock("@/hooks/use-providers-snapshot", () => ({
+  useProvidersSnapshot: () => ({
+    entries: [
+      {
+        provider: "codex",
+        enabled: true,
+        status: "ready",
+        models: [
+          { provider: "codex", id: "gpt-a", label: "A", isDefault: true },
+          { provider: "codex", id: "gpt-b", label: "B" },
+        ],
+      },
+    ],
+    isLoading: false,
+    isRefreshing: false,
+    refresh: vi.fn(),
+  }),
+}));
+vi.mock("@/components/provider-icons", () => ({ getProviderIcon: () => () => null }));
+vi.mock("@/composer/agent-controls/control", () => ({
+  AgentControlTrigger: React.forwardRef(function AgentControlTrigger(
+    {
+      value,
+      onPress,
+      disabled,
+      testID,
+    }: { value?: string; onPress: () => void; disabled?: boolean; testID: string },
+    _ref: React.Ref<unknown>,
+  ) {
+    return (
+      <button data-testid={testID} disabled={disabled} onClick={onPress}>
+        {value}
+      </button>
+    );
+  }),
+}));
+vi.mock("@/components/ui/combobox", () => ({
+  Combobox: ({
+    options,
+    value,
+    onSelect,
+  }: {
+    options: { id: string; label: string }[];
+    value: string;
+    onSelect: (id: string) => void;
+  }) => (
+    <select
+      data-testid="bot-conversation-options"
+      value={value}
+      onChange={(event) => onSelect(event.target.value)}
+    >
+      {options.map((option) => (
+        <option key={option.id} value={option.id}>
+          {option.label}
+        </option>
+      ))}
+    </select>
+  ),
+}));
 vi.mock("@/utils/confirm-dialog", () => ({ confirmDialog: vi.fn(async () => true) }));
 vi.mock("@/components/markdown/renderer", () => ({
   MarkdownRenderer: ({ text }: { text: string }) => <span>{text}</span>,
@@ -496,6 +558,34 @@ describe("Bot conversation presentation", () => {
     expect(screen.queryByTestId(`subagent-${sessionAgentId}`)).toBeNull();
   });
 
+  it("shows the Bot's model like the session composer and opens settings instead of changing it", async () => {
+    withHistory([receipt]);
+    const onOpenSettings = vi.fn();
+    render(
+      <QueryClientProvider client={queryClient}>
+        <BotChat
+          serverId="host"
+          workspaceId="workspace"
+          cwd="/w"
+          bot={{ ...bot, execution: { ...bot.execution, model: "gpt-b" } }}
+          interactive
+          onOpenSettings={onOpenSettings}
+        />
+      </QueryClientProvider>,
+    );
+    const pill = await screen.findByTestId("bot-execution");
+    expect(pill.textContent).toBe("B");
+    fireEvent.click(pill);
+    expect(onOpenSettings).toHaveBeenCalledTimes(1);
+    expect(botRequest.mock.calls.map(([method]) => method)).not.toContain("bot.update.request");
+  });
+
+  it("names the provider default when the Bot chose no model", async () => {
+    withHistory([receipt]);
+    renderChat({});
+    expect((await screen.findByTestId("bot-execution")).textContent).toBe("A");
+  });
+
   it("resets the Bot-wide context using the new capability", async () => {
     botRequest.mockImplementation(async (method: string) => {
       if (method === "bot.conversation.open.request") return { conversation };
@@ -854,7 +944,8 @@ describe("Bot conversations in other channels", () => {
   it("shows another channel's conversation read-only, rendered like the built-in one", async () => {
     serve([conversation, telegram]);
     renderChat({});
-    const switcher = (await screen.findByTestId("bot-conversation")) as HTMLSelectElement;
+    await screen.findByTestId("bot-conversation");
+    const switcher = screen.getByTestId("bot-conversation-options") as HTMLSelectElement;
     expect([...switcher.options].map((option) => option.textContent)).toEqual([
       "bots.conversationOwner",
       "bots.telegram · chat-7 · alice",
@@ -883,8 +974,9 @@ describe("Bot conversations in other channels", () => {
       "bot.message.send.request",
     );
 
-    // Choosing the built-in conversation again restores the composer.
-    fireEvent.change(switcher, { target: { value: "" } });
+    // Choosing the built-in conversation again, from the pill beside the notice, restores the
+    // composer.
+    fireEvent.change(screen.getByTestId("bot-conversation-options"), { target: { value: "" } });
     expect(await screen.findByText("reply")).toBeTruthy();
     expect(screen.getByTestId("bot-message-input")).toBeTruthy();
     expect(screen.queryByTestId("bot-conversation-read-only")).toBeNull();
@@ -909,7 +1001,8 @@ describe("Bot conversations in other channels", () => {
         <BotChat serverId="shared:grant" workspaceId="workspace" cwd="/w" bot={bot} interactive />
       </QueryClientProvider>,
     );
-    const switcher = (await screen.findByTestId("bot-conversation")) as HTMLSelectElement;
+    await screen.findByTestId("bot-conversation");
+    const switcher = screen.getByTestId("bot-conversation-options") as HTMLSelectElement;
     fireEvent.change(switcher, { target: { value: telegram.id } });
     expect(await screen.findByText("Deployed.")).toBeTruthy();
     expect(screen.queryByTestId("bot-message-input")).toBeNull();

@@ -29,8 +29,9 @@ import { TURN_LIVENESS_IDLE, type TurnLiveness } from "@/timeline/turn-liveness"
 import { confirmDialog } from "@/utils/confirm-dialog";
 import { buildWorkspaceTabPersistenceKey, type WorkspaceTabTarget } from "@/workspace-tabs/model";
 import { openPreferredWorkspaceTarget } from "@/workspace-tabs/open-beside";
+import { BotExecutionPill } from "./bot-composer-controls";
 import {
-  BotConversationSwitch,
+  BotConversationPicker,
   conversationChannel,
   fetchBotConversations,
   useBotConversations,
@@ -224,12 +225,15 @@ export function BotChat({
   cwd,
   bot,
   interactive,
+  onOpenSettings,
 }: {
   serverId: string;
   workspaceId: string;
   cwd: string;
   bot: BotView;
   interactive: boolean;
+  /** Opens the Bot settings, where its model is chosen; the chat itself never changes it. */
+  onOpenSettings?: () => void;
 }) {
   const { t } = useTranslation();
   const client = useHostRuntimeClient(serverId);
@@ -402,6 +406,17 @@ export function BotChat({
     }
     previousSession.current = publishedSession;
   }, [publishedSession, serverId, workspaceId]);
+  const conversationPicker = (
+    <BotConversationPicker
+      conversations={conversations.data ?? []}
+      builtinChannelId={bot.builtinChannelId}
+      value={viewed ? viewed.id : null}
+      onChange={(id) => {
+        atBottom.current = true;
+        setViewedId(id);
+      }}
+    />
+  );
   const handleSubmit = (payload: MessagePayload) => {
     if (payload.text.trim()) send.mutate(payload.text);
   };
@@ -418,15 +433,6 @@ export function BotChat({
   const paddingBottom = trackShown ? resolveComposerTrackTailClearance(compact) : undefined;
   const content = (
     <View style={chatStyles.transcript}>
-      <BotConversationSwitch
-        conversations={conversations.data ?? []}
-        builtinChannelId={bot.builtinChannelId}
-        value={viewed ? viewed.id : null}
-        onChange={(id) => {
-          atBottom.current = true;
-          setViewedId(id);
-        }}
-      />
       {conversation.isPending && !conversation.data && bot.state.kind !== "retired" ? (
         <BotLoadingSpinner />
       ) : null}
@@ -507,10 +513,13 @@ export function BotChat({
     <View style={chatStyles.composerRail}>
       {viewed ? (
         <View style={chatStyles.notice} testID="bot-conversation-read-only">
+          {conversationPicker}
           <Text style={[styles.hint, styles.grow]}>
             {t("bots.conversationReadOnly", { channel: conversationChannel(viewed, t) })}
           </Text>
         </View>
+      ) : readOnly ? (
+        conversationPicker
       ) : null}
       {errors.map((error, index) => (
         <Text key={index} style={styles.error} accessibilityRole="alert">
@@ -539,11 +548,16 @@ export function BotChat({
           defaultSendBehavior="interrupt"
           textReplacement={INITIAL_TEXT}
           leftContent={
-            <Text style={styles.hint} numberOfLines={1} testID="bot-execution">
-              {bot.execution.model
-                ? `${bot.execution.provider} · ${bot.execution.model}`
-                : bot.execution.provider}
-            </Text>
+            <View style={chatStyles.composerControls} testID="bot-composer-controls">
+              <BotExecutionPill
+                serverId={serverId}
+                cwd={cwd}
+                bot={bot}
+                enabled={interactive}
+                onOpenSettings={onOpenSettings}
+              />
+              {conversationPicker}
+            </View>
           }
           beforeVoiceContent={
             <ToolbarButton
