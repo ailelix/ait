@@ -1,5 +1,6 @@
 import type { TFunction } from "i18next";
 import { i18n } from "@/i18n/i18next";
+import { aitModeLabel } from "./ait-labels";
 
 interface ControlLabelInput {
   id: string;
@@ -25,6 +26,7 @@ const MODE_LABEL_KEYS = new Map([
 ]);
 
 const THINKING_LABEL_KEYS = new Map([
+  ["default", "schedules.modeLabels.default"],
   ["none", "schedules.thinking.none"],
   ["off", "schedules.thinking.off"],
   ["on", "schedules.thinking.on"],
@@ -73,6 +75,8 @@ function formatControlLabel(option: ControlLabelInput, splitHyphen: boolean): st
 }
 
 export function formatAgentModeLabel(mode: ControlLabelInput, t: TFunction = i18n.t): string {
+  const translated = aitModeLabel(mode, t);
+  if (translated) return translated;
   const label = formatControlLabel(mode, mode.label == null);
   const key = MODE_LABEL_KEYS.get(label.toLowerCase());
   return key ? sentenceCase(t(key)) : label;

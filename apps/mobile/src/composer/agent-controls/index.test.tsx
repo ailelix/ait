@@ -418,6 +418,54 @@ describe("AgentControls for a live agent", () => {
     ]);
   });
 
+  it("clears an incompatible AIT effort in the model change and preserves compatible levels", async () => {
+    const provider = "ait-agent";
+    useSessionStore.getState().updateSessionServerInfo(SERVER, {
+      serverId: SERVER,
+      hostname: "host",
+      version: "1.0.0",
+      features: { agentConfigApply: true },
+    } as never);
+    const reasoning = { ...MODELS[0], provider, id: "one" };
+    h.snapshot = snapshot({
+      entries: [
+        {
+          provider,
+          status: "ready",
+          enabled: true,
+          label: "AIT Agent",
+          modes: [],
+          models: [
+            reasoning,
+            { ...reasoning, id: "two" },
+            {
+              ...reasoning,
+              id: "limited",
+              thinkingOptions: [{ id: "default", label: "Default" }],
+              defaultThinkingOptionId: "default",
+            },
+            { provider, id: "plain", label: "Plain" },
+          ],
+        },
+      ],
+    });
+    seedAgent({ provider, model: "one", thinkingOptionId: "high" });
+    mountLive();
+    await act(async () => modelSelector().onSelect(provider, "two"));
+    expect(client.setAgentModel).toHaveBeenCalledWith(AGENT, "two");
+    await act(async () => modelSelector().onSelect(provider, "plain"));
+    expect(client.applyAgentConfig).toHaveBeenCalledWith(AGENT, {
+      modelId: "plain",
+      thinkingOptionId: null,
+    });
+    await act(async () => modelSelector().onSelect(provider, "limited"));
+    expect(client.applyAgentConfig).toHaveBeenCalledWith(AGENT, {
+      modelId: "limited",
+      thinkingOptionId: "default",
+    });
+    expect(client.setAgentModel).toHaveBeenCalledTimes(1);
+  });
+
   it("ignores a model picked for another provider, which a running agent cannot switch to", async () => {
     seedAgent();
     mountLive();

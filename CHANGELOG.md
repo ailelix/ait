@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+- Set up AIT Agent under Settings → Providers. Save named connections to OpenAI, DeepSeek,
+  Anthropic, Azure OpenAI, Google Gemini, Vertex AI Express or Amazon Bedrock. Choose a
+  provider and model in chat. Ait can fetch the model list where supported, or you can
+  enter a model ID or deployment name manually.
+  List directories, find files by glob and search their contents without installing another
+  coding agent. Review each file change and host Bash command, or choose Read only to disable both.
+  Choose a thinking level on supported models. AIT Agent summarizes older turns automatically
+  as context fills up, or you can use `/compact` to summarize them sooner.
+  It loads project rules from the workspace root's `AGENTS.md`, reads large files in pages
+  and shows individual edits for approval. Model errors distinguish authentication failures,
+  exhausted credit, rate limits and context limits.
 - Existing Claude Code, Oh My Pi, DeepSeek Harness and OpenCode agents can accept messages
   without waiting for the full conversation to render. Older messages load as you scroll.
   Pi can reopen a renamed session file even when its history exceeds the import limit.

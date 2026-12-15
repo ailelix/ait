@@ -459,6 +459,27 @@ describe("ProvidersSection", () => {
     return row;
   }
 
+  it("opens the built-in agent settings even before the first model connection", () => {
+    configState.providerConfiguration = false;
+    snapshotState.entries = [
+      {
+        ...claudeEntry,
+        provider: "ait-agent",
+        source: "builtin",
+        label: "AIT Agent",
+        status: "unavailable",
+        models: [],
+      },
+    ];
+    render();
+    expect(container?.querySelector('[data-testid="ait-agent-connections"]')).toBeNull();
+    act(() => findRow("AIT Agent provider details").click());
+    expect(openProviderSettingsMock).toHaveBeenCalledWith({
+      serverId: "server-1",
+      provider: "ait-agent",
+    });
+  });
+
   it("keeps native provider details available without unsupported installation or enablement controls", () => {
     snapshotState.entries = [claudeEntry];
     configState.providerConfiguration = false;

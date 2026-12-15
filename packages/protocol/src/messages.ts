@@ -2026,6 +2026,52 @@ export const RefreshProvidersSnapshotRequestMessageSchema = z.object({
   requestId: z.string(),
 });
 
+const ModelConnectionSchema = z.object({
+  api: z
+    .enum([
+      "openai-completions",
+      "openai-responses",
+      "deepseek",
+      "anthropic-messages",
+      "azure-openai-responses",
+      "google-generative-ai",
+      "google-vertex",
+      "bedrock-converse-stream",
+    ])
+    .optional(),
+  additionalModels: z.array(z.string()).optional(),
+  name: z.string(),
+  baseUrl: z.string(),
+});
+
+const ModelConnectionInputSchema = ModelConnectionSchema.extend({
+  apiKey: z.string(),
+  // Supplying a model explicitly opts into manual configuration.
+  model: z.string().optional(),
+});
+
+export const ProviderConnectionRequestMessageSchema = z.object({
+  type: z.literal("provider.connection.request"),
+  provider: AgentProviderSchema,
+  requestId: z.string(),
+  action: z.discriminatedUnion("type", [
+    z.object({ type: z.literal("list") }),
+    z.object({
+      type: z.literal("save"),
+      connection: ModelConnectionInputSchema,
+      // Omit for a new provider. Editing requires its current immutable binding id.
+      replaceId: z.string().optional(),
+    }),
+    z.object({ type: z.literal("test"), connection: ModelConnectionInputSchema }),
+    z.object({ type: z.literal("refresh"), id: z.string() }),
+    z.object({ type: z.literal("delete"), id: z.string() }),
+  ]),
+});
+
+export type ProviderConnectionAction = z.infer<
+  typeof ProviderConnectionRequestMessageSchema
+>["action"];
+
 export const ProviderDiagnosticRequestMessageSchema = z.object({
   type: z.literal("provider.diagnostic.request"),
   provider: AgentProviderSchema,
@@ -3606,6 +3652,7 @@ export const SessionInboundMessageSchema = z.discriminatedUnion("type", [
   ListAvailableProvidersRequestMessageSchema,
   GetProvidersSnapshotRequestMessageSchema,
   RefreshProvidersSnapshotRequestMessageSchema,
+  ProviderConnectionRequestMessageSchema,
   ProviderDiagnosticRequestMessageSchema,
   ProviderPresetsDescribeRequestMessageSchema,
   ProviderPresetsListRequestMessageSchema,
@@ -3963,6 +4010,8 @@ export const ServerInfoStatusPayloadSchema = z
         daemonPairing: z.boolean().optional(),
         // False when providers are managed by their native CLIs, not daemon overrides.
         providerConfiguration: z.boolean().optional(),
+        // Host-managed model endpoints have their own RPC, independent of the CLI editor.
+        providerConnections: z.boolean().optional(),
         // COMPAT(workspaceLabels): added in v0.5.0, remove after 2027-08-14.
         workspaceLabels: z.boolean().optional(),
         // COMPAT(workspaceSetupRun): added in v0.8.0, remove gate after 2027-09-02.
@@ -6765,6 +6814,27 @@ export const RefreshProvidersSnapshotResponseMessageSchema = z.object({
 });
 
 // COMPAT(providersSnapshot): added in v0.1.48, remove gating when all clients use snapshot
+export const ProviderConnectionResponseMessageSchema = z.object({
+  type: z.literal("provider.connection.response"),
+  payload: z.object({
+    provider: AgentProviderSchema,
+    requestId: z.string(),
+    connections: z.array(
+      ModelConnectionSchema.extend({
+        id: z.string(),
+        manual: z.boolean().optional(),
+        // The first model remains available to single-model clients.
+        model: z.string(),
+        models: z.array(z.string()).optional(),
+      }),
+    ),
+  }),
+});
+
+export type ProviderConnectionResponseMessage = z.infer<
+  typeof ProviderConnectionResponseMessageSchema
+>;
+
 export const ProviderDiagnosticResponseMessageSchema = z.object({
   type: z.literal("provider.diagnostic.response"),
   payload: z.object({
@@ -7464,6 +7534,7 @@ export const SessionOutboundMessageSchema = z.discriminatedUnion("type", [
   GetProvidersSnapshotResponseMessageSchema,
   ProvidersSnapshotUpdateMessageSchema,
   RefreshProvidersSnapshotResponseMessageSchema,
+  ProviderConnectionResponseMessageSchema,
   ProviderDiagnosticResponseMessageSchema,
   ProviderPresetsDescribeResponseMessageSchema,
   ProviderPresetsListResponseMessageSchema,
