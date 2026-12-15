@@ -9,6 +9,10 @@
   sharing and permissions. Set up and manage the workspace Bot on the same page, below permissions.
   The Bot tab is available only while the workspace Bot is enabled. Turning it off pauses
   the Bot and closes the tab. Turn it back on to continue the conversation.
+- Antigravity can leave a server or file watcher running after it replies. Ait now keeps the
+  session open for commands AGY explicitly starts as daemons and shows later exit results on
+  the original tool card. Ordinary commands still need a final result. Update the Host daemon
+  to get this fix.
 - **Merge PR** is now available for an otherwise mergeable pull request when you pushed
   without setting an upstream and your branch matches the same-named remote branch.
 - Making a terminal shorter no longer loses the prompt and the latest output. The daemon kept
