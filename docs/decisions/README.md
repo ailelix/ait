@@ -149,9 +149,10 @@ PR 不提交生成部分，合并到 main 后由工作流重新生成，其间�
 
 ## Provider、Agent 与会话
 
+- [ADR-1086：按轮次确定 AIT Agent 的文件和命令审批权限](providers/adr-1086-ait-agent-tool-modes.md)
 - [ADR-1062：Codex 按需读取展示历史，独立恢复原生会话](providers/adr-1062-codex-on-demand-history.md)
 - [ADR-1055：主机系统提示作为会话私有的启动覆盖层](providers/adr-1055-host-system-prompt.md)
-- [ADR-1040：在 daemon 内运行 AIT Agent，由工作区主机管理模型连接](providers/adr-1040-embedded-ait-agent.md)
+- [ADR-1040：在 daemon 内运行 AIT Agent，由工作区主机管理模型连接](providers/adr-1040-embedded-ait-agent.md)（经 [ADR-1086](providers/adr-1086-ait-agent-tool-modes.md) 修订）
 - [ADR-995：Codex 使用 `thread/sample` 预测后续提示词与按 Provider 开关](providers/adr-995-codex-prompt-prediction.md)
 - [ADR-965：工作区 Agent 操作所属主机的桌面](providers/adr-965-workspace-host-computer-use.md)
 - [ADR-958：Provider 撤回已流出的输出](providers/adr-958-retract-discarded-provider-output.md)
