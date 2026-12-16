@@ -16,6 +16,9 @@
 - Retrying a plain agent creation (no initial prompt, new worktree, model preset or
   auto-archive) that a daemon restart interrupted now returns the agent that was already saved
   instead of failing.
+- Each agent now connects to Ait's built-in tools with a credential of its own. It works only
+  while that agent's session is open and only acts as that agent, so one agent can no longer
+  call the tools as another agent. The Host daemon must be upgraded for this to take effect.
 
 ## 0.3.19 - 2026-12-16
 
