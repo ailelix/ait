@@ -103,6 +103,7 @@ PR 不提交生成部分，合并到 main 后由工作流重新生成，其间�
 
 ## 工作区、文件与 Git
 
+- [ADR-1089：将 PR 面板的写操作绑定到用户看到的变更请求](workspace/adr-1089-pull-request-actions.md)
 - [ADR-1034：订阅额度接力绑定原 Agent 的一次中断](workspace/adr-1034-quota-resume.md)
 - [ADR-1008：通过 cnb CLI 支持 CNB Forge](workspace/adr-1008-cnb-forge.md)
 - [ADR-956：文件工具拒绝访问 daemon 数据目录](workspace/adr-956-file-access-excludes-daemon-state.md)
@@ -111,7 +112,7 @@ PR 不提交生成部分，合并到 main 后由工作流重新生成，其间�
 - [ADR-340：只读 Workspace 隔离级别](workspace/adr-340-read-only-workspace-isolation.md)（经 [ADR-1080](daemon/adr-1080-per-agent-mcp-tokens.md) 修订）
 - [ADR-330：Workspace 的基础分支记录在 worktree 的 Git 目录中](workspace/adr-330-workspace-base-branch-record.md)
 - [ADR-324：Workspace 运行时缓存的变化触发 checkout 状态推送，并携带 PR 状态](workspace/adr-324-checkout-status-push-from-runtime-cache.md)（经 [ADR-330](workspace/adr-330-workspace-base-branch-record.md) 修订）
-- [ADR-304：Git 控制合并为一个始终可按的主按钮与分组面板，分叉用 rebase 修复](workspace/adr-304-workspace-git-control-grouped-panel-and-rebase.md)
+- [ADR-304：Git 控制合并为一个始终可按的主按钮与分组面板，分叉用 rebase 修复](workspace/adr-304-workspace-git-control-grouped-panel-and-rebase.md)（经 [ADR-1089](workspace/adr-1089-pull-request-actions.md) 修订）
 - [ADR-297：记事本是数据目录下的 Markdown 文件，由文件编辑器打开](workspace/adr-297-notepad-file-in-data-directory.md)
 - [ADR-296：每个 Workspace 一份由 daemon 保存的记事本](workspace/adr-296-workspace-notepad.md)（经 [ADR-297](workspace/adr-297-notepad-file-in-data-directory.md) 修订）
 - [ADR-293：归档移入 Workspace 菜单，交付完成后主按钮推荐重置](workspace/adr-293-archive-in-workspace-menu-reset-recommendation.md)（经 [ADR-304](workspace/adr-304-workspace-git-control-grouped-panel-and-rebase.md) 修订）
