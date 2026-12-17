@@ -6,6 +6,10 @@
   details. Plans without a five-hour limit show the weekly allowance. Update the Host daemon
   and use the npm installation of `mcode`.
 
+- Completed turns in Git workspaces show the net file changes, including edits made by
+  scripts and changes committed during the turn. Open a file to review the recorded diff.
+  Upgrade the Host daemon to record changes for new turns.
+
 ## 0.3.20 - 2026-12-17
 
 - Ait's `agent_wait` MCP tool can now wait up to 10 minutes per call. The default is still 30
