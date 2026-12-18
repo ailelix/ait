@@ -13,10 +13,16 @@ import {
 import { DEFAULT_ACCOUNT_CENTER, sameAccountService } from "@ait/client/internal/account-session";
 import { revokeAccountPushNotifications } from "@/push-notifications";
 
-import type { AccountEntry, AccountHost, AccountInfo } from "@ait/client/internal/account-session";
+import type {
+  AccountDevice,
+  AccountEntry,
+  AccountHost,
+  AccountInfo,
+} from "@ait/client/internal/account-session";
 export type { AccountHost } from "@ait/client/internal/account-session";
 
 export interface AccountState {
+  deviceReplaced?: boolean;
   status: "logged_out" | "connecting" | "online" | "error";
   center: string;
   name: string;
@@ -33,6 +39,7 @@ export interface AccountState {
   loginPending?: boolean;
   entry?: AccountEntry;
   accountId?: string;
+  centerUserId?: string;
 }
 
 /** Account hosts offline longer than this leave the host list until they report again. */
@@ -69,6 +76,31 @@ export async function loadAccountInfo(): Promise<AccountInfo> {
   return manager.getAccountInfo();
 }
 
+export async function listDevices(): Promise<AccountDevice[]> {
+  const invoke = getDesktopHost()?.invoke;
+  if (invoke) return (await invoke("account_devices")) as AccountDevice[];
+  const manager = await (supportsBrowserAccount() ? getBrowserAccount() : getNativeAccount());
+  return manager.listDevices();
+}
+
+export async function revokeDevice(id: string): Promise<void> {
+  const invoke = getDesktopHost()?.invoke;
+  if (invoke) {
+    await invoke("account_device_revoke", { id });
+    return;
+  }
+  const manager = await (supportsBrowserAccount() ? getBrowserAccount() : getNativeAccount());
+  await manager.revokeDevice(id);
+}
+
+export async function soleShareRecipient(center: string, shareId: string): Promise<string | null> {
+  const invoke = getDesktopHost()?.invoke;
+  if (invoke)
+    return (await invoke("account_share_recipient", { center, shareId })) as string | null;
+  const manager = await (supportsBrowserAccount() ? getBrowserAccount() : getNativeAccount());
+  return manager.soleShareRecipient(center, shareId);
+}
+
 /** Create a sharing link through the platform that owns the signed-in credentials. */
 export async function createShareInvitation(
   center: string,
@@ -96,7 +128,7 @@ async function receiveAccountSnapshot(
   snapshot: AccountState,
   isActive?: () => boolean,
 ): Promise<void> {
-  useAccountState.setState(snapshot);
+  useAccountState.setState({ ...snapshot, centerUserId: snapshot.centerUserId });
   if (snapshot.status === "online") {
     markStartupPhase("node_registered");
     if (!snapshot.stale) markStartupPhase("hosts_listed");

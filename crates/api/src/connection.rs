@@ -23,7 +23,7 @@ mod dispatch;
 pub(super) mod rpc;
 mod single;
 mod timeline_export;
-mod validation;
+pub(crate) mod validation;
 mod workspace_archive;
 mod workspace_creation;
 
@@ -227,6 +227,7 @@ pub(super) async fn serve_frames<K>(
             () = stopped.cancelled() => {},
             () = outbound_failure.cancelled() => {},
             () = revoked.cancelled() => {},
+            () = policy::time_boundary(admitted.guest()) => {},
             _ = read(stream, &state, &lanes, hello, &admitted) => {},
         }
         stopped.cancel();
@@ -278,8 +279,13 @@ async fn read(
         Err(code) => return error(outbound, None, code),
     };
     let session = state.metadata.session_events.connect();
+    let info = guest.map_or_else(
+        || state.info(),
+        |session| policy::server_info(session, state),
+    );
     outbound.send(&ServerMessage::ServerInfo {
-        info: state.info(),
+        info: Box::new(info),
+        share_permission: guest.map(crate::guest::Session::permission),
         connection_id: session.id().to_owned(),
         negotiated_capabilities: capabilities.clone(),
     })?;
@@ -384,7 +390,9 @@ async fn terminal_frame(
         return Err(ErrorCode::NotImplemented);
     }
     if let Some(guest) = guest {
-        policy::terminals::owned(guest, terminals.binary_target(bytes)?)?;
+        policy::terminals::owned(guest, terminals.binary_target(bytes)?).inspect_err(|_| {
+            policy::record_denial(guest, state, "terminal.input");
+        })?;
     }
     terminals.binary(bytes, &state.terminal).await
 }
@@ -467,7 +475,7 @@ async fn process_message(
         ))) if valid_id(&method) && request_id.as_deref().is_none_or(valid_id) => {
             if peer
                 .guest
-                .is_some_and(|guest| guest.kind() != model::share::ResourceKind::Node)
+                .is_some_and(|guest| !policy::accepts(guest, &method, InboundKind::Response))
             {
                 error(outbound, request_id, ErrorCode::Forbidden)?;
             } else if method == "browser.automation.execute.response"
@@ -490,9 +498,9 @@ async fn process_message(
                 .await?;
         }
         Some(Ok(Incoming::Binary(_)))
-            if peer
-                .guest
-                .is_some_and(|guest| guest.kind() != model::share::ResourceKind::Node) =>
+            if peer.guest.is_some_and(|guest| {
+                !policy::accepts(guest, "file.upload.request", InboundKind::Request)
+            }) =>
         {
             error(outbound, None, ErrorCode::Forbidden)?;
         }
@@ -567,10 +575,15 @@ async fn process_event(
         match policy::event(guest, &method, &params) {
             EventDecision::Forward => {}
             EventDecision::Drop => return Ok(()),
-            EventDecision::Refuse(code) => return error(outbound, None, code),
+            EventDecision::Refuse(code) => {
+                if code == ErrorCode::Forbidden {
+                    policy::record_denial(guest, state, &method);
+                }
+                return error(outbound, None, code);
+            }
         }
     }
-    if validation::lookup(&method).is_some_and(|metadata| metadata.kind == InboundKind::Event)
+    if validation::lookup(&method).is_some_and(|metadata| metadata.spec.kind == InboundKind::Event)
         && voice::capabilities::implemented_methods().any(|spec| spec.name == method)
         && capabilities.iter().any(|capability| capability == &method)
         && state.voice.speech.is_some()

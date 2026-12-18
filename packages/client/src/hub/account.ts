@@ -76,7 +76,7 @@ export interface HubGroup {
 }
 
 /** Kind of resource a share grants: one workspace, one project, or the whole node (Host). */
-export type HubShareResourceKind = "workspace" | "project" | "node";
+export type HubShareResourceKind = "workspace" | "project" | "node" | "agent";
 
 /** A resource another account shares with this one, from `share_presence` snapshots. */
 export interface HubShare {
@@ -98,6 +98,7 @@ export interface HubShare {
   resourceKey: string;
   displayName: string;
   projectName: string | null;
+  /** Legacy wire placeholder. Only the guest handshake establishes effective access. */
   permission: string;
   state: "online" | "reconnecting";
 }

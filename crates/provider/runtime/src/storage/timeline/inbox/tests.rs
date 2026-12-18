@@ -429,3 +429,122 @@ fn version_seven_queue_migrates_and_keeps_existing_inputs() {
         Some("cancelled")
     );
 }
+
+#[test]
+fn author_is_bound_to_an_agent_receipt_after_queue_cleanup() {
+    let timeline = Timeline::memory().unwrap();
+    let mut prompt = AgentPrompt::text("hello");
+    prompt.author = Some(Box::new(model::share::MessageAuthor::Guest(
+        model::share::GuestAuthor {
+            grant: model::share::VisitorGrant {
+                user_id: uuid::Uuid::max(),
+                share_id: uuid::Uuid::nil(),
+            },
+            owner_id: Some(uuid::Uuid::new_v4()),
+            group_id: Some(uuid::Uuid::new_v4()),
+            device_id: Some(uuid::Uuid::new_v4()),
+            device_kind: Some(model::share::ClientKind::Mobile),
+            display_name: Some("Alice".into()),
+            device_name: Some("Phone".into()),
+            group_name: Some("Team".into()),
+        },
+    )));
+    timeline
+        .reserve_input("agent", "m", &prompt, "interrupt")
+        .unwrap();
+    timeline.claim_input("agent", "m").unwrap();
+    timeline
+        .finish_input("agent", "m", Receipt::Accepted)
+        .unwrap();
+    let database = timeline.database.lock().unwrap();
+    let mut item =
+        serde_json::json!({"type":"user_message","clientMessageId":"m","author":{"kind":"owner"}});
+    attribute(&database, "agent", &mut item).unwrap();
+    let mut expected = serde_json::json!(prompt.author);
+    assert_eq!(
+        expected.as_object_mut().unwrap().remove("deviceKind"),
+        Some("mobile".into())
+    );
+    assert_eq!(item["author"], expected);
+    assert_eq!(item["author"]["userId"], uuid::Uuid::max().to_string());
+    assert_eq!(item["author"]["deviceName"], "Phone");
+    assert_eq!(item["author"]["groupName"], "Team");
+    attribute(&database, "other", &mut item).unwrap();
+    assert!(item.get("author").is_none());
+}
+
+fn visiting_prompt(message: &str) -> AgentPrompt {
+    let mut prompt = AgentPrompt::text("hello");
+    prompt.author = Some(
+        serde_json::from_value(serde_json::json!({
+            "kind":"guest","userId":uuid::Uuid::new_v4(),"shareId":uuid::Uuid::new_v4()
+        }))
+        .unwrap(),
+    );
+    prompt.client_message_id = Some(message.to_owned());
+    prompt
+}
+
+#[test]
+fn historical_message_ids_cannot_be_claimed_by_a_new_guest_receipt() {
+    let timeline = Timeline::memory().unwrap();
+    let message = uuid::Uuid::new_v4().to_string();
+    let prompt = visiting_prompt(&message);
+    let row = super::super::NativeItem {
+        key: "native:first".into(),
+        turn_id: Some("turn".into()),
+        timestamp: "2026-09-25T00:00:00Z".into(),
+        item: serde_json::json!({"type":"user_message","messageId":message,"clientMessageId":message,"text":"hello"}),
+    };
+    let history = std::slice::from_ref(&row);
+    let epoch = timeline.reconcile("a", "claude", history).unwrap();
+    assert_eq!(
+        timeline.reserve_input("a", &message, &prompt, "idle"),
+        Err(ErrorCode::IdempotencyConflict)
+    );
+    assert_eq!(timeline.reconcile("a", "claude", history).unwrap(), epoch);
+    assert!(
+        timeline.read("a").unwrap().1[0]
+            .entry
+            .item
+            .get("author")
+            .is_none()
+    );
+    timeline.reconcile("a", "claude", &[]).unwrap();
+    assert_eq!(
+        timeline.claim_answer("a", &message, &prompt),
+        Err(ErrorCode::IdempotencyConflict)
+    );
+    assert_eq!(
+        timeline.reserve_input("b", &message, &prompt, "idle"),
+        Ok(Receipt::New)
+    );
+}
+
+#[test]
+fn only_successful_admission_can_sign_a_native_message() {
+    let timeline = Timeline::memory().unwrap();
+    for (message, outcome) in [
+        ("failed", Receipt::Rejected),
+        ("unknown", Receipt::Uncertain),
+        ("ok", Receipt::Accepted),
+    ] {
+        let prompt = visiting_prompt(message);
+        timeline
+            .reserve_input("a", message, &prompt, "idle")
+            .unwrap();
+        let attributed = || {
+            let mut row = serde_json::json!({"type":"user_message","clientMessageId":message,"author":{"kind":"owner"}});
+            attribute(&timeline.database.lock().unwrap(), "a", &mut row).unwrap();
+            row.get("author").cloned()
+        };
+        assert_eq!(attributed(), None);
+        timeline.claim_input("a", message).unwrap();
+        assert_eq!(attributed(), None);
+        timeline.finish_input("a", message, outcome).unwrap();
+        assert_eq!(
+            attributed(),
+            (outcome == Receipt::Accepted).then(|| serde_json::json!(prompt.author))
+        );
+    }
+}

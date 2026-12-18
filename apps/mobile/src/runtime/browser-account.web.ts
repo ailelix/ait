@@ -3,6 +3,7 @@ import {
   type AccountSnapshot,
   type SavedAccount,
 } from "@ait/client/internal/account-session";
+import { browserDeviceSigner } from "./device-key.web";
 import { acquireBrowserInstallation } from "./browser-installation";
 import appPackage from "../../package.json";
 import { HubLink } from "@ait/client/internal/hub";
@@ -29,10 +30,10 @@ function read(storage: Storage, key: string): string | null {
 /** Same-origin console owns sign-in; credentials never travel in a URL or postMessage. */
 async function createAccount(): Promise<AccountSessionManager> {
   const center = `${window.location.origin}/api`;
-  const lease = await acquireBrowserInstallation();
+  let lease = await acquireBrowserInstallation();
   try {
     const { installationId } = lease;
-    const NODE_KEY = `ait.browser.node-session.${installationId}`;
+    const nodeKey = () => `ait.browser.node-session.${lease.installationId}`;
     const token = read(window.localStorage, TOKEN_KEY);
     class BrowserAccount extends AccountSessionManager {
       override snapshot(): AccountSnapshot {
@@ -61,6 +62,15 @@ async function createAccount(): Promise<AccountSessionManager> {
     }
     const manager = new BrowserAccount({
       installationId,
+      deviceSigner: browserDeviceSigner(installationId),
+      replaceDevice: async (id) => {
+        const signer = browserDeviceSigner(id);
+        if (!signer) throw new Error("Device signing is unavailable.");
+        const previous = lease;
+        lease = await acquireBrowserInstallation({ previous: previous.installationId, next: id });
+        previous.release();
+        return signer;
+      },
       deviceName: "AIT Web",
       platform: "web",
       randomUUID: () => crypto.randomUUID(),
@@ -69,9 +79,9 @@ async function createAccount(): Promise<AccountSessionManager> {
       openUrl: async (url) => window.location.assign(url),
       save: async (account) => {
         try {
-          if (account?.nodeSessionId) localStorage.setItem(NODE_KEY, account.nodeSessionId);
+          if (account?.nodeSessionId) localStorage.setItem(nodeKey(), account.nodeSessionId);
           if (!account) {
-            localStorage.removeItem(NODE_KEY);
+            localStorage.removeItem(nodeKey());
             if (read(localStorage, TOKEN_KEY) === token) localStorage.removeItem(TOKEN_KEY);
           }
         } catch {
@@ -104,10 +114,11 @@ async function createAccount(): Promise<AccountSessionManager> {
         throw new Error("The account changed. Reload the page.");
       if (response.status === 401 || response.status === 403) {
         if (read(localStorage, TOKEN_KEY) === token) localStorage.removeItem(TOKEN_KEY);
-        localStorage.removeItem(NODE_KEY);
+        localStorage.removeItem(nodeKey());
       } else {
         if (!response.ok) throw new Error("Could not reach the account service. Try again.");
         const user = (await response.json()) as {
+          id?: string;
           email?: string | null;
           phone_number?: string | null;
           display_name?: string | null;
@@ -127,12 +138,13 @@ async function createAccount(): Promise<AccountSessionManager> {
           if (read(localStorage, TOKEN_KEY) === token) localStorage.removeItem(TOKEN_KEY);
         } else {
           const saved: SavedAccount = {
+            ...(typeof user.id === "string" ? { centerUserId: user.id } : {}),
             center,
             token,
             expiresAt: exp * 1000,
             name: user.display_name || user.email || user.phone_number || "AIT",
             accountExpiresAt: user.expires_at,
-            nodeSessionId: read(localStorage, NODE_KEY) ?? undefined,
+            nodeSessionId: read(localStorage, nodeKey()) ?? undefined,
           };
           await manager.restore(saved);
         }

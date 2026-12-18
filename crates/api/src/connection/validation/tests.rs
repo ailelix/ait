@@ -3,6 +3,24 @@ use std::collections::BTreeSet;
 use super::*;
 
 #[test]
+fn only_daemon_lifecycle_methods_are_exempt_from_whole_host_read_write_rules() {
+    let admin: BTreeSet<_> = implemented_methods()
+        .filter(|spec| {
+            spec.target == GuestTarget::Legacy && spec.action == model::methods::Action::Admin
+        })
+        .map(|spec| spec.name)
+        .collect();
+    assert_eq!(
+        admin,
+        BTreeSet::from([
+            "daemon.update.request",
+            "server.restart.request",
+            "server.shutdown.request"
+        ])
+    );
+}
+
+#[test]
 fn catalog_and_implemented_methods_keep_their_envelope_metadata() {
     let specs: Vec<_> = implemented_methods().collect();
     let names: BTreeSet<_> = specs.iter().map(|spec| spec.name).collect();
@@ -19,17 +37,11 @@ fn catalog_and_implemented_methods_keep_their_envelope_metadata() {
         "provider.presets.delete.request",
     ] {
         assert!(names.contains(method), "{method}");
-        assert_eq!(
-            lookup(method),
-            Some(Method {
-                kind: InboundKind::Request,
-                capability: method,
-            })
-        );
+        assert_eq!(lookup(method).unwrap().spec.kind, InboundKind::Request);
     }
     for spec in specs {
         let metadata = lookup(spec.name).expect("declared method must exist");
-        assert_eq!(metadata.kind, spec.kind, "{}", spec.name);
+        assert_eq!(metadata.spec, spec, "{}", spec.name);
         assert_eq!(metadata.capability, spec.name);
     }
     assert!(lookup("connection.single.v1").is_none());

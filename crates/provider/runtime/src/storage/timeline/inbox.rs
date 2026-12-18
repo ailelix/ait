@@ -28,6 +28,97 @@ pub(crate) struct QueuedInput {
     pub(crate) creation: bool,
 }
 
+/// Upgrade input receipts without replacing existing delivery state.
+pub(super) fn migrate(database: &Connection) -> Result<(), ErrorCode> {
+    let has_author: bool = database
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('input_receipts') WHERE name='author')",
+            [],
+            |row| row.get(0),
+        )
+        .map_err(io)?;
+    if !has_author {
+        database
+            .execute_batch("ALTER TABLE input_receipts ADD COLUMN author TEXT;")
+            .map_err(io)?;
+    }
+    let has_creation_flag: bool = database.query_row(
+            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('input_receipts') WHERE name='is_creation')",
+            [], |row| row.get(0),
+        ).map_err(io)?;
+    if !has_creation_flag {
+        database
+            .execute_batch(
+                "ALTER TABLE input_receipts ADD COLUMN is_creation INTEGER NOT NULL DEFAULT 0;",
+            )
+            .map_err(io)?;
+    }
+    Ok(())
+}
+
+/// A native transcript cannot self-assert an author. Resolve only this Agent's receipt.
+pub(super) fn attribute(
+    database: &Connection,
+    agent: &str,
+    item: &mut serde_json::Value,
+) -> Result<(), ErrorCode> {
+    if let Some(fields) = item.as_object_mut() {
+        fields.remove("author");
+    }
+    let Some(id) = item["clientMessageId"].as_str() else {
+        return Ok(());
+    };
+    let author: Option<String> = database
+        .query_row(
+            "SELECT author FROM input_receipts WHERE agent=? AND message=? AND state='accepted'",
+            params![agent, id],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(io)?
+        .flatten();
+    if let Some(author) = author {
+        item["author"] = serde_json::from_str(&author).map_err(io)?;
+        // Keep delivery policy facts out of the public attribution.
+        if let Some(fields) = item["author"].as_object_mut() {
+            fields.remove("deviceKind");
+        }
+    }
+    Ok(())
+}
+
+/// A native or imported prompt can predate receipts. Never let a new sender claim
+/// its ID, even when a later reconciliation has retired that generation.
+fn check_message_id(
+    database: &Connection,
+    agent: &str,
+    message: &str,
+    prompt: &AgentPrompt,
+) -> Result<(), ErrorCode> {
+    if prompt.author.is_none() {
+        return Ok(());
+    }
+    let occupied: bool = database
+        .query_row(
+            "SELECT EXISTS(
+            SELECT 1 FROM entries WHERE agent=?1 AND json_valid(entry)
+              AND json_extract(entry,'$.item.type')='user_message'
+              AND json_extract(entry,'$.item.clientMessageId')=?2
+            UNION ALL
+            SELECT 1 FROM retired_entries WHERE agent=?1 AND json_valid(entry)
+              AND json_extract(entry,'$.item.type')='user_message'
+              AND json_extract(entry,'$.item.clientMessageId')=?2
+        )",
+            params![agent, message],
+            |row| row.get(0),
+        )
+        .map_err(io)?;
+    if occupied {
+        return Err(ErrorCode::IdempotencyConflict);
+    }
+    Ok(())
+}
+
 impl Timeline {
     /// Read an existing receipt before current ownership checks, without admitting new work.
     pub(crate) fn input_receipt(
@@ -78,9 +169,21 @@ impl Timeline {
         message: &str,
         prompt: &AgentPrompt,
     ) -> Result<Receipt, ErrorCode> {
+        self.claim_immediate(agent, message, prompt, "answer")
+    }
+
+    /// Record an input before direct native admission. This path must never enqueue or
+    /// replay an input on recovery, even if the process exits during the native call.
+    pub(crate) fn claim_immediate(
+        &self,
+        agent: &str,
+        message: &str,
+        prompt: &AgentPrompt,
+        policy: &str,
+    ) -> Result<Receipt, ErrorCode> {
         prompt.validate().map_err(|_| ErrorCode::InvalidMessage)?;
         let encoded = serde_json::to_string(prompt).map_err(io)?;
-        let fingerprint = fingerprint("answer", &encoded);
+        let fingerprint = fingerprint(policy, &encoded);
         let mut database = self.database.lock().map_err(io)?;
         let tx = database.transaction().map_err(io)?;
         if let Some(state) = existing_receipt(&tx, agent, message, &fingerprint)? {
@@ -88,6 +191,7 @@ impl Timeline {
                 "accepted" => return Ok(Receipt::Accepted),
                 "claimed" | "uncertain" => return Ok(Receipt::Uncertain),
                 "rejected" => {
+                    check_message_id(&tx, agent, message, prompt)?;
                     tx.execute(
                         "UPDATE input_receipts SET state='claimed' WHERE agent=? AND message=?",
                         params![agent, message],
@@ -97,8 +201,9 @@ impl Timeline {
                 _ => return Err(ErrorCode::InvalidMessage),
             }
         } else {
-            tx.execute("INSERT INTO input_receipts(agent,message,fingerprint,prompt,state) VALUES(?,?,?,NULL,'claimed')",
-                params![agent,message,fingerprint]).map_err(io)?;
+            check_message_id(&tx, agent, message, prompt)?;
+            tx.execute("INSERT INTO input_receipts(agent,message,fingerprint,prompt,state,author) VALUES(?,?,?,NULL,'claimed',?)",
+                params![agent,message,fingerprint,prompt.author.as_ref().map(serde_json::to_string).transpose().map_err(io)?]).map_err(io)?;
         }
         tx.commit().map_err(io)?;
         Ok(Receipt::New)
@@ -141,6 +246,7 @@ impl Timeline {
         if let Some(state) = existing_receipt(&tx, agent, message, &fingerprint)? {
             return receipt(&state);
         }
+        check_message_id(&tx, agent, message, prompt)?;
         let (count, bytes): (u64, u64) = tx
             .query_row(
                 "SELECT count(*), coalesce(sum(length(CAST(prompt AS BLOB))), 0) \
@@ -174,8 +280,8 @@ impl Timeline {
             );
             return Err(ErrorCode::ResourceExhausted);
         }
-        tx.execute("INSERT INTO input_receipts(agent,message,fingerprint,prompt,state,is_creation) VALUES(?,?,?,?,'queued',?)",
-            params![agent,message,fingerprint,encoded,creation]).map_err(io)?;
+        tx.execute("INSERT INTO input_receipts(agent,message,fingerprint,prompt,state,is_creation,author) VALUES(?,?,?,?,'queued',?,?)",
+            params![agent,message,fingerprint,encoded,creation,prompt.author.as_ref().map(serde_json::to_string).transpose().map_err(io)?]).map_err(io)?;
         tx.commit().map_err(io)?;
         Ok(Receipt::New)
     }

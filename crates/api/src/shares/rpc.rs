@@ -1,7 +1,8 @@
 //! Owner RPC methods for share settings; guest connections never reach them.
 
 use domain::workspace::records::{PersistedProjectRecord, PersistedWorkspaceRecord};
-use model::methods::MethodSpec;
+use model::hub::Center;
+use model::methods::{GuestTarget, MethodSpec};
 use model::share::ShareScope;
 use model::{Context, DispatchError, ErrorCode, Request};
 use serde::de::DeserializeOwned;
@@ -12,6 +13,10 @@ use crate::Shared;
 
 /// Share methods owned by the API crate.
 pub(crate) const METHODS: &[MethodSpec] = &[
+    MethodSpec::request("share.task.submit.request").write(GuestTarget::Inbox),
+    MethodSpec::request("share.task.list.request").connect(GuestTarget::Inbox),
+    MethodSpec::request("rules.list.request"),
+    MethodSpec::request("rules.set.request"),
     MethodSpec::request("share.list.request"),
     MethodSpec::request("share.set.request"),
     MethodSpec::request("share.remove.request"),
@@ -39,11 +44,30 @@ pub(crate) async fn request(
 
 async fn execute(request: &Request, state: &Shared) -> Result<Value, ErrorCode> {
     match request.method.as_str() {
-        "share.list.request" => Ok(state.shares.list()),
+        "rules.list.request" => Ok(state.shares.rules()),
+        "rules.set.request" => {
+            state
+                .shares
+                .set_rules(decode(&request.params["rules"])?)
+                .await
+        }
+        "share.list.request" => {
+            let mut list = state.shares.list();
+            list["verifiedClients"] = Value::Bool(verified_clients(state));
+            Ok(list)
+        }
         "share.groups.list.request" => Ok(state.shares.groups()),
         "share.set.request" => {
             let set: SetRequest = decode(&request.params)?;
-            require_active(state, set.scope().ok_or(ShareError::Resource)?).await?;
+            if set.requires_verified_client() && !verified_clients(state) {
+                return Err(ErrorCode::UnsupportedCapability);
+            }
+            require_active(
+                state,
+                set.scope().ok_or(ShareError::Resource)?,
+                set.permission,
+            )
+            .await?;
             state.shares.set(set).await
         }
         "share.remove.request" => {
@@ -57,9 +81,30 @@ async fn execute(request: &Request, state: &Shared) -> Result<Value, ErrorCode> 
     }
 }
 
+fn verified_clients(state: &Shared) -> bool {
+    state
+        .relay
+        .hub()
+        .state()
+        .borrow()
+        .supports(model::share::VERIFIED_CLIENTS)
+}
+
 /// Require the shared workspace or project to exist and be active; a node always exists.
-async fn require_active(state: &Shared, scope: ShareScope) -> Result<(), ErrorCode> {
+async fn require_active(
+    state: &Shared,
+    scope: ShareScope,
+    permission: model::share::ShareRole,
+) -> Result<(), ErrorCode> {
     match scope {
+        ShareScope::Agent(id) => {
+            agent_workspace(
+                state,
+                &id,
+                permission == model::share::ShareRole::Collaborator,
+            )
+            .await?;
+        }
         ShareScope::Workspace(id) => {
             active_workspace(state, &id)
                 .await?
@@ -73,6 +118,45 @@ async fn require_active(state: &Shared, scope: ShareScope) -> Result<(), ErrorCo
         ShareScope::Node => {}
     }
     Ok(())
+}
+
+/// Resolve a complete, active Agent identifier without accepting aliases or prefixes.
+/// # Errors
+/// Returns Forbidden for an unknown, archived, or non-workspace Agent.
+pub(crate) async fn agent_workspace(
+    state: &Shared,
+    id: &str,
+    writable: bool,
+) -> Result<String, ErrorCode> {
+    let execution = state
+        .provider
+        .agent_execution
+        .as_ref()
+        .ok_or(ErrorCode::Forbidden)?;
+    let response = execution
+        .execute("agent.get.request", serde_json::json!({"agentId":id}))
+        .await
+        .map_err(|_| ErrorCode::Forbidden)?;
+    let agent = &response["agent"];
+    if agent["id"] != id || !agent["archivedAt"].is_null() {
+        return Err(ErrorCode::Forbidden);
+    }
+    if writable
+        && (!agent["provider"]
+            .as_str()
+            .is_some_and(|provider| execution.supports_shared_input(provider))
+            || agent["labels"]
+                .get(provider::service::agent_mcp::GUEST_SHARE_LABEL)
+                .is_some()
+            || agent["labels"].get(domain::bot::BOT_SCOPE_LABEL).is_some())
+    {
+        return Err(ErrorCode::Forbidden);
+    }
+    let workspace = agent["workspaceId"].as_str().ok_or(ErrorCode::Forbidden)?;
+    active_workspace(state, workspace)
+        .await?
+        .ok_or(ErrorCode::Forbidden)?;
+    Ok(workspace.to_owned())
 }
 
 fn decode<T: DeserializeOwned>(params: &Value) -> Result<T, ErrorCode> {

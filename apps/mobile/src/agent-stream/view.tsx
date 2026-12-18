@@ -42,6 +42,10 @@ import { resolveContentMaxWidth, useSettings } from "@/hooks/use-settings";
 import { useStableEvent } from "@/hooks/use-stable-event";
 import { getHostRuntimeStore } from "@/runtime/host-runtime";
 import { navigateToWorkspace } from "@/stores/navigation-active-workspace-store";
+import { duplicateNames, shouldShowAuthor } from "@/sharing/author";
+import { useAccountState } from "@/runtime/account-state";
+import { AuthorLine } from "@/components/sharing/author-line";
+import { useHubServices } from "@/runtime/hub-service-store";
 import { useSessionStore } from "@/stores/session-store";
 import { planTimelineTailFetch } from "@/timeline/timeline-sync-plan";
 import type { TurnPresentation } from "@/timeline/turn-liveness";
@@ -105,6 +109,14 @@ import {
   type TurnFileChange,
 } from "./turn-changes/model";
 import { useStreamHistoryWindow } from "./use-stream-history-window";
+
+const NO_DUPLICATE_NAMES: ReadonlySet<string> = new Set();
+
+function* guestAuthors(items: readonly StreamItem[]) {
+  for (const item of items) {
+    if (item.kind === "user_message" && item.author?.kind === "guest") yield item.author;
+  }
+}
 
 function renderLiveAuxiliaryNode(input: {
   pendingPermissions: ReactNode;
@@ -379,6 +391,13 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
     const resolvedServerId = serverId ?? context.serverId ?? "";
 
     const client = useSessionStore((state) => state.sessions[resolvedServerId]?.client ?? null);
+    const guestView = resolvedServerId.startsWith("shared:");
+    const centerUserId = useAccountState((state) => (guestView ? state.centerUserId : undefined));
+    const sharingGrant = useHubServices((state) =>
+      guestView
+        ? state.snapshot?.shares?.find((share) => share.shareId === resolvedServerId.slice(7))
+        : undefined,
+    );
     const sessionStreamHead = useSessionStore((state) =>
       state.sessions[resolvedServerId]?.agentStreamHead?.get(agentId),
     );
@@ -733,10 +752,31 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
       });
     }, []);
 
+    // Keep the history renderer stable while unrelated stream entries arrive.
+    const duplicateKey = useMemo(() => {
+      const names = duplicateNames(guestAuthors(effectiveStreamItems));
+      return names.size ? JSON.stringify([...names].sort()) : "";
+    }, [effectiveStreamItems]);
+    const duplicates = useMemo(
+      () =>
+        duplicateKey ? new Set<string>(JSON.parse(duplicateKey) as string[]) : NO_DUPLICATE_NAMES,
+      [duplicateKey],
+    );
     const renderUserMessageItem = useCallback(
       (layoutItem: StreamLayoutItem, item: Extract<StreamItem, { kind: "user_message" }>) => {
         return (
           <UserMessage
+            guest={item.author?.kind === "guest"}
+            attribution={
+              shouldShowAuthor(item.author, guestView, centerUserId) ? (
+                <AuthorLine
+                  author={item.author}
+                  owner={sharingGrant?.owner}
+                  ownerHost={sharingGrant?.hostName}
+                  duplicates={duplicates}
+                />
+              ) : null
+            }
             serverId={resolvedServerId}
             agentId={agentId}
             messageId={item.messageId}
@@ -758,7 +798,17 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
           />
         );
       },
-      [context.capabilities, agentId, client, pendingClientMessageIds, resolvedServerId],
+      [
+        context.capabilities,
+        agentId,
+        client,
+        pendingClientMessageIds,
+        resolvedServerId,
+        sharingGrant,
+        guestView,
+        centerUserId,
+        duplicates,
+      ],
     );
 
     const renderAssistantMessageItem = useCallback(

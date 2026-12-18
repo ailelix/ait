@@ -680,14 +680,14 @@ impl ExecutionState {
                 )
                 .await;
         }
-        self.register_prepared_creation(
+        Box::pin(self.register_prepared_creation(
             id,
             request,
             prompt,
             admission,
             (workspace_id, created_worktree),
             None,
-        )
+        ))
         .await
     }
 
@@ -900,6 +900,38 @@ impl ExecutionState {
         result
     }
 
+    async fn send_initial_input(
+        &mut self,
+        id: &str,
+        mut prompt: provider_core::protocol::prompt::AgentPrompt,
+    ) -> Result<(), ErrorCode> {
+        use crate::storage::timeline::inbox::Receipt;
+
+        let Some(timeline) = self.manager.timeline().filter(|_| prompt.author.is_some()) else {
+            return self
+                .manager
+                .send_input(id, &prompt)
+                .await
+                .map_err(|error| map_manager(&error));
+        };
+        prompt.ensure_receipt_id(|| id.to_owned());
+        let message = prompt
+            .client_message_id
+            .as_deref()
+            .expect("initial input has an ID");
+        if timeline.claim_immediate(id, message, &prompt, "creation")? != Receipt::New {
+            return Err(ErrorCode::IdempotencyConflict);
+        }
+        let result = self.manager.send_input(id, &prompt).await;
+        let state = if result.is_ok() {
+            Receipt::Accepted
+        } else {
+            Receipt::Uncertain
+        };
+        timeline.finish_input(id, message, state)?;
+        result.map_err(|error| map_manager(&error))
+    }
+
     async fn finish_creation(
         &mut self,
         id: &str,
@@ -916,9 +948,9 @@ impl ExecutionState {
             let mut progress =
                 creations.advance(admission, Phase::AgentReady, Some(result), None)?;
             if let Some(prompt) = prompt {
-                if let Err(error) = self.manager.send_input(id, &prompt).await {
+                if let Err(error) = self.send_initial_input(id, prompt).await {
                     creations.advance(&progress, Phase::Failed, None, Some(error.to_string()))?;
-                    return Err(map_manager(&error));
+                    return Err(error);
                 }
                 progress = creations.advance(&progress, Phase::PromptStarted, None, None)?;
             }
@@ -943,12 +975,13 @@ impl ExecutionState {
         )?;
         let mut prompt = prompt;
         if let Some(prompt) = &mut prompt {
+            prompt.ensure_receipt_id(|| id.to_owned());
             let message = prompt
                 .client_message_id
-                .get_or_insert_with(|| id.to_owned())
-                .clone();
+                .as_deref()
+                .expect("initial input has an ID");
             let timeline = self.manager.timeline().ok_or(ErrorCode::AgentIo)?;
-            match timeline.reserve_creation_input(id, &message, prompt)? {
+            match timeline.reserve_creation_input(id, message, prompt)? {
                 crate::storage::timeline::inbox::Receipt::New => {}
                 _ => return Err(ErrorCode::IdempotencyConflict),
             }
@@ -984,6 +1017,7 @@ impl ExecutionState {
                 "text",
                 "activeTurnBehavior",
                 "quotaFailureId",
+                "author",
                 "messageId",
                 "images",
                 "attachments",
@@ -1007,7 +1041,10 @@ impl ExecutionState {
             .as_deref()
             .map(|waiter| self.register_waiter(&id, waiter))
             .transpose()?;
-        let prompt = request.into_prompt();
+        let mut prompt = request.into_prompt();
+        if prompt.author.is_some() {
+            prompt.ensure_receipt_id(|| Uuid::new_v4().to_string());
+        }
         let result = self.manager.deliver(&id, &prompt, behavior).await;
         let accepted = result.is_ok();
         // Machine-readable for the daemon's notice delivery, which retries a busy waiter
@@ -1268,6 +1305,7 @@ fn parse_creation(
             "initialPrompt",
             "images",
             "attachments",
+            "author",
             "clientMessageId",
             "outputSchema",
         ],
@@ -1291,10 +1329,12 @@ fn parse_creation(
         || !request.images.is_empty()
         || !request.attachments.is_empty())
     .then(|| provider_core::protocol::prompt::AgentPrompt {
+        author: request.author.take(),
         text: request.initial_prompt.clone().unwrap_or_default(),
         images: std::mem::take(&mut request.images),
         attachments: std::mem::take(&mut request.attachments),
         client_message_id: request.client_message_id.take(),
+        host_generated_id: false,
         output_schema: request.output_schema.take(),
     });
     if let Some(prompt) = &prompt {

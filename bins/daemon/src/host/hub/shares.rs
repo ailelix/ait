@@ -137,9 +137,14 @@ async fn publish(
     }
     let revision = publisher.revision_for(&entries);
     let legacy = publisher.legacy_link.is_some() && publisher.legacy_link == state.link;
+    // Only the new resource kind needs center support. Grants stay on this Host.
+    let supported = |entry: &Published| {
+        entry.resource_kind != model::share::ResourceKind::Agent
+            || state.supports(model::share::AGENT_SHARES)
+    };
     let shares: Vec<_> = entries
         .iter()
-        .filter(|entry| !legacy || entry.audience != Audience::People)
+        .filter(|entry| supported(entry) && (!legacy || entry.audience != Audience::People))
         .collect();
     let params = json!({
         "revision": revision,
@@ -152,11 +157,25 @@ async fn publish(
                 tracing::warn!("Center returned an invalid share publication result");
                 return Attempt::Retry;
             };
+            outcome
+                .rejected
+                .extend(
+                    entries
+                        .iter()
+                        .filter(|entry| !supported(entry))
+                        .map(|entry| Rejected {
+                            resource_kind: entry.resource_kind,
+                            resource_key: entry.resource_key.clone(),
+                            group_id: entry.group_id,
+                            setting_id: entry.setting_id,
+                            code: "agent_shares_unsupported".to_owned(),
+                        }),
+                );
             if legacy {
                 outcome.rejected.extend(
                     entries
                         .iter()
-                        .filter(|entry| entry.audience == Audience::People)
+                        .filter(|entry| supported(entry) && entry.audience == Audience::People)
                         .map(|entry| Rejected {
                             resource_kind: entry.resource_kind,
                             resource_key: entry.resource_key.clone(),

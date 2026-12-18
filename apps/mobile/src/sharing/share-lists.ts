@@ -1,5 +1,8 @@
+import { coversAgent, type AgentScope } from "./share-scope";
+import { devicesForShare, type SeenDevice } from "./share-devices";
 import { useMemo } from "react";
-import type { ShareSetting } from "@ait/protocol/messages";
+import type { DaemonClient } from "@ait/client/internal/daemon-client";
+import type { ShareSetting, ShareListResponse } from "@ait/protocol/messages";
 import type { HubAccountSnapshot } from "@ait/client/internal/hub";
 import { useFetchQueries, useFetchQuery } from "@/data/query";
 import { queryClient } from "@/data/query-client";
@@ -9,10 +12,14 @@ import {
   isSharedResourceHost,
   useHostRuntimeConnectionStatuses,
   useHosts,
+  useHostRuntimeIsConnected,
 } from "@/runtime/host-runtime";
+import { soleShareRecipient, useAccountState } from "@/runtime/account-state";
 import { useHubServices } from "@/runtime/hub-service-store";
 
 export interface OutgoingShare {
+  verifiedClients?: boolean;
+  devices?: SeenDevice[];
   serverId: string;
   hostLabel: string;
   groupName: string | null;
@@ -21,6 +28,9 @@ export interface OutgoingShare {
 
 /** One Host's answer. The Host label is joined at read time because it can be renamed. */
 interface HostShare {
+  verifiedClients?: boolean;
+  devices?: SeenDevice[];
+  visits: NonNullable<ShareListResponse["payload"]["timelineVisits"]>;
   groupName: string | null;
   setting: ShareSetting;
 }
@@ -43,20 +53,42 @@ export function selectIncomingShares(snapshot: Pick<HubAccountSnapshot, "shares"
   return snapshot?.shares ?? EMPTY_INCOMING_SHARES;
 }
 
-async function fetchHostShares(serverId: string): Promise<HostShare[] | null> {
-  const client = getHostRuntimeStore().getClient(serverId);
+type HostAnswer = ShareListResponse["payload"];
+
+async function fetchHostShares(
+  serverId: string,
+  client = getHostRuntimeStore().getClient(serverId),
+): Promise<HostAnswer | null> {
   if (!client) throw new Error(i18n.t("sharing.hostUnavailable"));
-  const result = await client.listShares().catch((cause: unknown) => {
+  return client.listShares().catch((cause: unknown) => {
     const code = cause && typeof cause === "object" && "code" in cause ? cause.code : null;
     if (code === "not_implemented") return null;
     throw cause;
   });
+}
+
+/** Managers and list observers share one in-flight request and one complete Host answer. */
+export async function loadHostShares(serverId: string, client: DaemonClient): Promise<HostAnswer> {
+  const result = await queryClient.fetchQuery({
+    queryKey: outgoingSharesKey(serverId),
+    queryFn: () => fetchHostShares(serverId, client),
+    staleTime: 0,
+    retry: false,
+  });
+  if (!result) throw Object.assign(new Error("Sharing unavailable"), { code: "not_implemented" });
+  return result;
+}
+
+function projectShares(result: HostAnswer | null): HostShare[] | null {
   if (!result) return null;
   const groupNames = new Map(result.groups.map((group) => [group.groupId, group.name]));
   return result.shares
     .filter((setting) => setting.state !== "revoked")
     .map((setting) => ({
-      groupName: setting.groupId ? (groupNames.get(setting.groupId) ?? setting.groupId) : null,
+      verifiedClients: result.verifiedClients === true,
+      devices: devicesForShare(result, setting.shareId),
+      visits: result.timelineVisits?.filter((visit) => visit.shareId === setting.shareId) ?? [],
+      groupName: setting.groupId ? (groupNames.get(setting.groupId) ?? null) : null,
       setting,
     }));
 }
@@ -65,7 +97,7 @@ function hostSharesQuery(serverId: string) {
   return {
     queryKey: outgoingSharesKey(serverId),
     queryFn: () => fetchHostShares(serverId),
-    dataShape: "list" as const,
+    dataShape: "value" as const,
     staleTimeMs: 0,
     retry: false,
   };
@@ -73,7 +105,58 @@ function hostSharesQuery(serverId: string) {
 
 /** One connected owner's Host. A null answer means sharing is unsupported. */
 export function useHostShares(serverId: string, enabled: boolean) {
-  return useFetchQuery({ ...hostSharesQuery(serverId), enabled });
+  return useFetchQuery({ ...hostSharesQuery(serverId), select: projectShares, enabled });
+}
+
+// The Host publishes an empty recipients array for people shares. Only the
+// center knows how many people have actually accepted their invitations.
+export function useSoleShareRecipient(serverId: string, setting: ShareSetting) {
+  const center = useAccountState((state) => state.center);
+  const accountId = useAccountState((state) => state.accountId);
+  const shareId = setting.shareId;
+  const eligible = Boolean(
+    shareId &&
+    accountId &&
+    setting.state === "accepted" &&
+    setting.audience === "people" &&
+    !setting.groupId &&
+    setting.recipients.length <= 1,
+  );
+  const query = useFetchQuery(
+    {
+      queryKey: [...outgoingSharesKey(serverId), "recipient", center, accountId, shareId],
+      queryFn: () => (shareId ? soleShareRecipient(center, shareId) : null),
+      enabled: eligible,
+      dataShape: "value",
+      staleTimeMs: 0,
+      retry: false,
+    },
+    queryClient,
+  );
+  return eligible && !query.error && !query.isFetching ? (query.data ?? null) : null;
+}
+
+/** Observe the same Host cache as the share manager, without polling sibling Hosts. */
+export function useAgentShares(serverId: string, agentId: string, scope?: AgentScope) {
+  const online = useHostRuntimeIsConnected(serverId);
+  const result = useFetchQuery(
+    {
+      ...hostSharesQuery(serverId),
+      enabled: online,
+      // The Host has no outgoing-share event. Only the visible owner action refreshes
+      // this Host's cache. The direct-write banner observes the same answer.
+      staleTimeMs: 15_000,
+      refetchOnWindowFocus: scope ? "always" : false,
+      refetchInterval: (query) => (scope && query.state.data !== null ? 15_000 : false),
+      select: (result) =>
+        (projectShares(result) ?? [])
+          .filter(({ setting }) => coversAgent(setting, agentId, scope))
+          // Visits carry a share ID only. A broader grant cannot identify the session being watched.
+          .map((row) => (row.setting.resourceKind === "agent" ? row : { ...row, visits: [] })),
+    },
+    queryClient,
+  );
+  return online ? (result.data ?? []) : [];
 }
 
 /**
@@ -101,7 +184,7 @@ export function useOutgoingShares(): OutgoingShares {
     if (!result || statuses.get(host.serverId) !== "online") return;
     loading ||= result.isFetching;
     error ??= result.error;
-    for (const share of result.data ?? []) {
+    for (const share of projectShares(result.data ?? null) ?? []) {
       shares.push({ serverId: host.serverId, hostLabel: host.label, ...share });
     }
   });
@@ -127,7 +210,12 @@ export async function forgetOutgoingShare(serverId: string, settingId: string): 
   const queryKey = outgoingSharesKey(serverId);
   // A list request started before the removal must not restore the stopped share.
   await queryClient.cancelQueries({ queryKey });
-  queryClient.setQueryData<HostShare[] | null>(queryKey, (current) =>
-    current?.filter((share) => share.setting.settingId !== settingId),
+  queryClient.setQueryData<HostAnswer | null>(
+    queryKey,
+    (current) =>
+      current && {
+        ...current,
+        shares: current.shares.filter((setting) => setting.settingId !== settingId),
+      },
   );
 }

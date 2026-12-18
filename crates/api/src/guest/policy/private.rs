@@ -14,6 +14,12 @@ use crate::Shared;
 /// Reply post-processing for a privately executed guest request.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Private {
+    /// Advertise only methods available to this session.
+    ServerInfo,
+    /// Return only a task receipt or the visitor's own statuses.
+    Inbox,
+    /// A single timeline with no accompanying Agent snapshot.
+    AgentTimeline,
     /// Project a viewer's read state and available actions.
     Personal,
     /// Keep only workspaces in scope.
@@ -125,9 +131,14 @@ async fn find_workspace(
     actor: model::share::Actor,
 ) -> Result<Value, ErrorCode> {
     for _ in 1..MAX_WORKSPACE_PAGES {
-        let reply =
-            crate::connection::rpc::execute_observed(state, method, params.clone(), actor, None)
-                .await?;
+        let reply = crate::connection::rpc::execute_observed(
+            state,
+            method,
+            params.clone(),
+            actor.clone(),
+            None,
+        )
+        .await?;
         let cursor = &reply["pageInfo"]["nextCursor"];
         if !matching(&reply["entries"], "id", id).is_empty()
             || reply["pageInfo"]["hasMore"] != true
@@ -163,6 +174,32 @@ pub(crate) async fn execute(
     params: Value,
     private: Private,
 ) -> Result<Value, ErrorCode> {
+    if private == Private::ServerInfo {
+        return serde_json::to_value(super::server_info(session, state))
+            .map_err(|_| ErrorCode::InvalidMessage);
+    }
+    if private == Private::Inbox {
+        if method == "share.task.list.request" {
+            return super::inbox::list(session, state).await;
+        }
+        let params = super::inbox::submission(session, state, &params).await?;
+        let reply = create(
+            session,
+            state,
+            Creation {
+                method: "agent.create.request".into(),
+                params,
+                private: Private::AgentCreate,
+                observer: None,
+            },
+        )
+        .await?;
+        let id = reply["agentId"]
+            .as_str()
+            .or_else(|| reply["agent"]["id"].as_str())
+            .ok_or(ErrorCode::Forbidden)?;
+        return Ok(json!({"id":id}));
+    }
     if private == Private::Personal {
         return super::attention::request(session, state, method, params).await;
     }
@@ -200,8 +237,14 @@ pub(crate) async fn execute(
             Ok(listing)
         }
         (Private::ProjectList, Some(Keep::Project(id))) => Ok(filter_projects(&reply, id)),
+        (Private::AgentTimeline, _) => {
+            session.registration.note_timeline_opened(&session.author);
+            Ok(guest_timeline(reply))
+        }
         (
-            Private::Personal
+            Private::Inbox
+            | Private::ServerInfo
+            | Private::Personal
             | Private::WorkspaceList
             | Private::ProjectList
             | Private::TerminalCreate
@@ -228,6 +271,17 @@ pub(crate) async fn execute(
             }
         }
     }
+}
+
+/// A visitor can follow a turn without receiving a workspace or Agent snapshot.
+fn guest_timeline(mut reply: Value) -> Value {
+    let running = matches!(
+        reply["agent"]["status"].as_str(),
+        Some("initializing" | "running")
+    ) || !reply["agent"]["activeTurn"].is_null();
+    reply["agentRunning"] = Value::Bool(running);
+    reply["agent"] = Value::Null;
+    reply
 }
 
 struct Creation {
@@ -267,6 +321,7 @@ async fn create(
 ) -> Result<Value, ErrorCode> {
     let state = state.clone();
     let grant = session.registration.grant();
+    let actor = session.actor();
     let cancellation = session.cancellation().clone();
     state
         .runtime
@@ -280,7 +335,7 @@ async fn create(
                 &state,
                 &creation.method,
                 creation.params,
-                model::share::Actor::Guest(grant),
+                actor,
                 creation.observer,
             )
             .await?;
@@ -313,7 +368,10 @@ async fn create(
                     )
                     .await?;
                 }
-                Private::Personal
+                Private::AgentTimeline
+                | Private::ServerInfo
+                | Private::Inbox
+                | Private::Personal
                 | Private::WorkspaceList
                 | Private::ProjectList
                 | Private::Download => {

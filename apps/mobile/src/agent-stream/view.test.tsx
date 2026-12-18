@@ -82,7 +82,11 @@ vi.mock("@/components/message", async () => {
     SpeakMessage: stub("SpeakMessage"),
     TodoListCard: stub("TodoListCard"),
     ToolCall: stub("ToolCall"),
-    UserMessage: stub("UserMessage"),
+    UserMessage: h.createStub(
+      createElement,
+      "UserMessage",
+      (props) => props.attribution as ReactNode,
+    ),
     MessageOuterSpacingProvider: ({ children }: { children: ReactNode }) => children,
     STREAM_METADATA_FONT_SIZE: 12,
     ExpandableBadge: h.createStub(createElement, "ExpandableBadge", (props) => {
@@ -433,6 +437,64 @@ afterEach(() => {
 });
 
 describe("AgentStreamView rows", () => {
+  it("preserves the duplicate set for history rows across normal appends and only changes it for a new collision", () => {
+    const guest = (id: string, second: number) =>
+      userMessage(id, second, {
+        author: { kind: "guest", displayName: "Alex", userId: id, shareId: "team" },
+      });
+    const first = guest("first", 1);
+    const second = guest("second", 2);
+    const ordinary = userMessage("ordinary", 3);
+    const duplicates = (items: StreamItem[]) => {
+      render(createProps({ streamItems: items }));
+      const line = propsOf<{
+        attribution: React.ReactElement<{ duplicates: ReadonlySet<string> }>;
+      }>("UserMessage")[0].attribution;
+      return line.props.duplicates;
+    };
+    const empty = duplicates([first]);
+    expect(empty.size).toBe(0);
+    expect(duplicates([first, ordinary])).toBe(empty);
+    const collision = duplicates([first, second]);
+    expect([...collision]).toEqual(["Alex"]);
+    expect(duplicates([first, second, ordinary])).toBe(collision);
+    expect(duplicates([first])).toBe(empty);
+  });
+  it("keeps local owner bubbles plain, labels agent handoffs and identifies the owner to guests", () => {
+    const streamItems = [
+      userMessage("own", 1, { author: { kind: "owner" } }),
+      userMessage("peer", 2, { author: { kind: "agent", shortId: "af13d075" } }),
+    ];
+    render(createProps({ streamItems }));
+    const [own, peer] = propsOf("UserMessage");
+    expect(own.attribution).toBeNull();
+    expect(own.guest).toBe(false);
+    expect(peer.guest).toBe(false);
+    expect(container?.textContent).not.toContain("Owner");
+    expect(container?.textContent).toContain("Agent · af13d075");
+
+    render(createProps({ streamItems, serverId: "shared:team" }));
+    expect(container?.textContent).toContain("Owner");
+  });
+
+  it("shows verified attribution and leaves imported messages unattributed", () => {
+    const item = userMessage("u1", 1, {
+      author: {
+        kind: "guest",
+        userId: "3e27d140-1111",
+        shareId: "team",
+        displayName: "Alex",
+        groupName: "Engineering",
+        deviceName: "Phone",
+      },
+    });
+    render(createProps({ streamItems: [item, userMessage("u2", 2)] }));
+    expect(container?.textContent).toContain("Alex");
+    expect(container?.textContent).toContain("Engineering · Phone");
+    expect(container?.textContent).toContain("Guest");
+    expect(container?.textContent).not.toContain("3e27d140");
+    expect(container?.textContent).not.toContain("Owner");
+  });
   it("shows the empty state only while there is nothing to show", () => {
     render(createProps());
     expect(container?.textContent).toContain("Start chatting with this agent...");

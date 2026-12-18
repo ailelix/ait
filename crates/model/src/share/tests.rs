@@ -6,12 +6,14 @@ fn visitor() -> Visitor {
     Visitor {
         user_id: Uuid::nil(),
         display_name: Some("访客 Bob".into()),
+        owner_id: None,
+        client: None,
         username: Some("bob".into()),
         group_id: Some(Uuid::max()),
         share_id: Uuid::nil(),
         resource_kind: ResourceKind::Project,
         resource_key: "prj_1".into(),
-        permission: "operate".into(),
+        permission: ShareRole::Operate,
     }
 }
 
@@ -66,7 +68,7 @@ fn direct_shares_and_visitors_omit_group_fields() {
         resource_kind: ResourceKind::Node,
         resource_key: String::new(),
         group_id: None,
-        permission: "operate".into(),
+        permission: ShareRole::Operate,
         audience: Audience::People,
         recipients: Vec::new(),
         display_name: None,
@@ -132,7 +134,7 @@ fn published_entries_match_the_center_wire_form() {
         resource_kind: ResourceKind::Workspace,
         resource_key: "ws_1".into(),
         group_id: Some(Uuid::nil()),
-        permission: "operate".into(),
+        permission: ShareRole::Operate,
         audience: Audience::Members,
         recipients: vec![Uuid::max()],
         display_name: None,

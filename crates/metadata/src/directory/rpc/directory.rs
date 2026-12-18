@@ -2,30 +2,30 @@
 
 /// Client methods implemented by this component branch.
 pub const METHODS: &[MethodSpec] = &[
-    MethodSpec::request("project.add.request"),
-    MethodSpec::request("project.create_directory.request"),
-    MethodSpec::request("project.list.request"),
-    MethodSpec::request("project.rename.request"),
-    MethodSpec::request("project.remove.request"),
-    MethodSpec::request("workspace.open.request"),
-    MethodSpec::request("workspace.create.request"),
-    MethodSpec::request("workspace.list.request"),
-    MethodSpec::request("workspace.get.request"),
-    MethodSpec::request("workspace.archive.request"),
-    MethodSpec::request("workspace.title.set.request"),
-    MethodSpec::request("workspace.pin.set.request"),
+    MethodSpec::request("project.add.request").write(GuestTarget::Legacy),
+    MethodSpec::request("project.create_directory.request").write(GuestTarget::Legacy),
+    MethodSpec::request("project.list.request").read(GuestTarget::ProjectList),
+    MethodSpec::request("project.rename.request").write(GuestTarget::Legacy),
+    MethodSpec::request("project.remove.request").write(GuestTarget::Legacy),
+    MethodSpec::request("workspace.open.request").write(GuestTarget::WorkspaceOpen),
+    MethodSpec::request("workspace.create.request").write(GuestTarget::WorkspaceCreate),
+    MethodSpec::request("workspace.list.request").read(GuestTarget::WorkspaceList),
+    MethodSpec::request("workspace.get.request").read(GuestTarget::WorkspaceInfo),
+    MethodSpec::request("workspace.archive.request").write(GuestTarget::WorkspaceManage),
+    MethodSpec::request("workspace.title.set.request").write(GuestTarget::WorkspaceManage),
+    MethodSpec::request("workspace.pin.set.request").write(GuestTarget::Legacy),
 ];
 
 /// Client methods implemented by this component branch.
 pub const PROJECT_CONFIG_METHODS: &[MethodSpec] = &[
-    MethodSpec::request("project.config.read.request"),
-    MethodSpec::request("project.config.write.request"),
+    MethodSpec::request("project.config.read.request").read(GuestTarget::RepoRoot),
+    MethodSpec::request("project.config.write.request").write(GuestTarget::Legacy),
 ];
 
 /// Client methods implemented by this component branch.
 pub const PROJECT_ICON_METHODS: &[MethodSpec] = &[
-    MethodSpec::request("project.icon.set.request"),
-    MethodSpec::request("project.icon.get.request"),
+    MethodSpec::request("project.icon.set.request").write(GuestTarget::Legacy),
+    MethodSpec::request("project.icon.get.request").read(GuestTarget::Project),
 ];
 
 use base64::Engine;
@@ -43,7 +43,7 @@ use domain::workspace::protocol::workspace::{
     WorkspaceDescriptorPayload, WorkspaceProjectDescriptorPayload,
 };
 use domain::workspace::records::{PersistedProjectRecord, PersistedWorkspaceRecord};
-use model::methods::MethodSpec;
+use model::methods::{GuestTarget, MethodSpec};
 use serde_json::Value;
 
 use crate::directory::protocol::project_config::{

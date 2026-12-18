@@ -109,12 +109,14 @@ fn visitor(share_id: Uuid, group: Uuid, user_id: Uuid) -> Visitor {
     Visitor {
         user_id,
         display_name: None,
+        owner_id: None,
+        client: None,
         username: None,
         group_id: Some(group),
         share_id,
         resource_kind: ResourceKind::Workspace,
         resource_key: "w".into(),
-        permission: "operate".into(),
+        permission: model::share::ShareRole::Operate,
     }
 }
 
@@ -828,5 +830,253 @@ async fn read_marks_survive_reopen_without_changing_the_publication() {
     assert_eq!(
         reopened.save_marks(grant, marks).await,
         Err(ErrorCode::Forbidden)
+    );
+}
+
+#[tokio::test]
+async fn local_role_changes_disconnect_without_changing_the_wire_grant() {
+    let host = shares(None);
+    let group = Uuid::new_v4();
+    let guest = visitor(Uuid::new_v4(), group, Uuid::new_v4());
+    let mut request = set("w", group, &[]);
+    host.set(set("w", group, &[])).await.unwrap();
+    host.apply(accepted(&host, "w", group, guest.share_id));
+    let old = host.admit(&guest).unwrap();
+    request.permission = model::share::ShareRole::Viewer;
+    host.set(request).await.unwrap();
+    assert!(old.cancellation().is_cancelled());
+    assert_eq!(
+        host.publication().shares[0].permission,
+        model::share::ShareRole::Operate
+    );
+    assert_eq!(
+        host.admit(&guest).unwrap().permission,
+        model::share::ShareRole::Viewer
+    );
+    let stale = Visitor {
+        permission: model::share::ShareRole::Collaborator,
+        ..guest
+    };
+    assert_eq!(
+        host.admit(&stale).unwrap().permission,
+        model::share::ShareRole::Viewer
+    );
+}
+
+#[tokio::test]
+async fn validated_rules_survive_restart_and_cancel_existing_subscriptions() {
+    let store = Arc::new(MemoryStore::default());
+    let host = shares(Some(store.clone()));
+    let group = Uuid::new_v4();
+    let guest = visitor(Uuid::new_v4(), group, Uuid::new_v4());
+    host.set(set("w", group, &[])).await.unwrap();
+    host.apply(accepted(&host, "w", group, guest.share_id));
+    let old = host.admit(&guest).unwrap();
+    let rule = authz::Rule {
+        subject: authz::Subject::Everyone,
+        operation: authz::Operation::Terminal,
+        when: authz::When::Night,
+        allow: false,
+        share_id: None,
+    };
+    host.set_rules(vec![rule.clone()]).await.unwrap();
+    assert!(old.cancellation().is_cancelled());
+    assert_eq!(
+        host.set_rules(vec![rule.clone(); 65]).await,
+        Err(ErrorCode::InvalidMessage)
+    );
+    let restored = shares(Some(store));
+    assert_eq!(restored.rules(), json!({"rules":[rule]}));
+}
+
+#[tokio::test]
+async fn device_lock_survives_legacy_edits_and_requires_an_exact_verified_installation() {
+    let store = Arc::new(MemoryStore::default());
+    let host = shares(Some(store.clone()));
+    let group = Uuid::new_v4();
+    let device = Uuid::new_v4();
+    let mut guest = visitor(Uuid::new_v4(), group, Uuid::new_v4());
+    host.set(set("w", group, &[])).await.unwrap();
+    host.apply(accepted(&host, "w", group, guest.share_id));
+    let old = host.admit(&guest).unwrap();
+    let publication = host.publication();
+    let lock = |id: Option<Uuid>| {
+        serde_json::from_value(json!({
+            "resourceKind":"workspace","resourceKey":"w","groupId":group,
+            "permission":"operate","audience":"group","requiredDeviceId":id,
+        }))
+        .unwrap()
+    };
+    host.set(lock(Some(device))).await.unwrap();
+    assert!(old.cancellation().is_cancelled());
+    host.set(set("w", group, &[])).await.unwrap();
+    assert_eq!(host.publication(), publication);
+    let restored = shares(Some(store));
+    assert!(restored.admit(&guest).is_none());
+    let client = |node_id| {
+        Some(Box::new(model::share::VerifiedClient {
+            node_id,
+            kind: model::share::ClientKind::Mobile,
+            name: "phone".into(),
+        }))
+    };
+    guest.client = client(Uuid::new_v4());
+    assert!(restored.admit(&guest).is_none());
+    guest.client = client(device);
+    let current = restored.admit(&guest).unwrap();
+    restored.set(lock(None)).await.unwrap();
+    assert!(current.cancellation().is_cancelled());
+    guest.client = None;
+    assert!(restored.admit(&guest).is_some());
+}
+
+#[tokio::test]
+async fn host_input_rechecks_role_device_and_write_rules_for_the_original_grant() {
+    use model::share::{ClientKind, GuestAuthor, ShareRole};
+    use provider::ports::mcp_scope::AgentShares;
+
+    let host = shares(None);
+    let group = Uuid::new_v4();
+    let user = Uuid::new_v4();
+    let device = Uuid::new_v4();
+    let share = Uuid::new_v4();
+    let mut author: GuestAuthor = serde_json::from_value(json!({
+        "shareId":share, "userId":user, "groupId":group, "deviceId":device, "deviceKind":"mobile"
+    }))
+    .unwrap();
+    let mut request: SetRequest = serde_json::from_value(json!({
+        "resourceKind":"node", "groupId":group, "permission":"operate",
+        "audience":"members", "recipients":[user], "requiredDeviceId":device
+    }))
+    .unwrap();
+    host.set(request.clone()).await.unwrap();
+    assert!(!host.allows_host_input(&author));
+    host.apply(Outcome {
+        revision: 1,
+        accepted: vec![Accepted {
+            share_id: share,
+            resource_kind: ResourceKind::Node,
+            resource_key: String::new(),
+            group_id: Some(group),
+            setting_id: host.publication().shares[0].setting_id,
+            missing_recipients: vec![],
+        }],
+        ..Outcome::default()
+    });
+    assert!(host.allows_host_input(&author));
+    assert!(!host.writable("agent-1", None));
+    author.device_id = Some(Uuid::new_v4());
+    assert!(!host.allows_host_input(&author));
+    author.device_id = Some(device);
+    author.grant.user_id = Uuid::new_v4();
+    assert!(!host.allows_host_input(&author));
+    author.grant.user_id = user;
+    host.set_rules(vec![authz::Rule {
+        subject: authz::Subject::Kind(ClientKind::Mobile),
+        operation: authz::Operation::Write,
+        when: authz::When::Always,
+        allow: false,
+        share_id: Some(share),
+    }])
+    .await
+    .unwrap();
+    assert!(!host.allows_host_input(&author));
+    host.set_rules(vec![]).await.unwrap();
+    assert!(host.allows_host_input(&author));
+    request.permission = ShareRole::Collaborator;
+    host.set(request).await.unwrap();
+    assert!(!host.allows_host_input(&author));
+}
+
+#[tokio::test]
+async fn single_agent_mcp_tracks_only_accepted_collaborators_and_restores_after_revocation() {
+    use model::share::ShareRole;
+    use provider::ports::mcp_scope::AgentShares;
+    let shares = shares(None);
+    let admits = |id: &str, grant| shares.writable(id, Some(grant));
+    let group = Uuid::new_v4();
+    let user = Uuid::new_v4();
+    let id = Uuid::new_v4().to_string();
+    let grant = VisitorGrant {
+        share_id: Uuid::new_v4(),
+        user_id: user,
+    };
+    let mut request = set(&id, group, &[user]);
+    request.resource_kind = ResourceKind::Agent;
+    request.permission = ShareRole::Submitter;
+    assert_eq!(
+        shares.set(request.clone()).await,
+        Err(ErrorCode::InvalidMessage)
+    );
+    request.permission = ShareRole::Collaborator;
+    shares.set(request).await.unwrap();
+    assert!(!admits(&id, grant));
+    let setting_id = shares.publication().shares[0].setting_id;
+    shares.apply(Outcome {
+        revision: 1,
+        accepted: vec![Accepted {
+            share_id: grant.share_id,
+            resource_kind: ResourceKind::Agent,
+            resource_key: id.clone(),
+            group_id: Some(group),
+            setting_id,
+            missing_recipients: vec![],
+        }],
+        ..Outcome::default()
+    });
+    assert!(shares.writable(&id, None));
+    assert!(admits(&id, grant));
+    assert!(!admits("other", grant));
+    assert!(!admits(
+        &id,
+        VisitorGrant {
+            user_id: Uuid::new_v4(),
+            ..grant
+        }
+    ));
+    assert!(!admits(
+        &id,
+        VisitorGrant {
+            share_id: Uuid::new_v4(),
+            ..grant
+        }
+    ));
+    shares
+        .remove(ResourceKind::Agent, &id, Some(group))
+        .await
+        .unwrap();
+    assert!(!admits(&id, grant));
+    assert!(!shares.writable(&id, None));
+}
+
+#[tokio::test]
+async fn changing_custom_limits_disconnects_and_restores_only_the_new_limits() {
+    use model::share::{AccessLevel, CustomAccess, ShareRole};
+    let store = Arc::new(MemoryStore::default());
+    let host = shares(Some(store.clone()));
+    let group = Uuid::new_v4();
+    let guest = visitor(Uuid::new_v4(), group, Uuid::new_v4());
+    let set_access = |files| {
+        let mut request = set("w", group, &[]);
+        request.permission = ShareRole::Custom(CustomAccess {
+            files,
+            ..CustomAccess::default()
+        });
+        request
+    };
+    host.set(set_access(AccessLevel::Edit))
+        .await
+        .expect("create");
+    host.apply(accepted(&host, "w", group, guest.share_id));
+    let registration = host.admit(&guest).expect("initial grant");
+    host.set(set_access(AccessLevel::View))
+        .await
+        .expect("restrict");
+    assert!(registration.cancellation().is_cancelled());
+    assert_eq!(host.publication().shares[0].permission, ShareRole::Operate);
+    let restored = shares(Some(store));
+    assert_eq!(
+        restored.admit(&guest).expect("restore").permission,
+        set_access(AccessLevel::View).permission
     );
 }

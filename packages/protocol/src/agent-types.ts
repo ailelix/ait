@@ -413,6 +413,20 @@ export type UserMessageOrigin =
   /** An origin kind a newer daemon wrote that this client does not know. */
   | { kind: "other"; other: string };
 
+export type MessageAuthor =
+  | { kind: "agent"; shortId: string }
+  | { kind: "owner" }
+  | {
+      kind: "guest";
+      userId: string;
+      shareId: string;
+      ownerId?: string;
+      displayName?: string;
+      groupId?: string;
+      groupName?: string;
+      deviceId?: string;
+      deviceName?: string;
+    };
 export type AgentTimelineItem =
   | VoiceTimelineItem
   | {
@@ -423,6 +437,8 @@ export type AgentTimelineItem =
       /** Provider image URLs or host paths, resolved through the connected daemon. */
       imageSources?: string[];
       voiceTranscript?: VoiceTranscriptEntry[];
+      /** Verified by the Host and recovered from the input receipt. */
+      author?: MessageAuthor;
       /** Set when Ait generated this input; `text` then holds only the message a person reads. */
       origin?: UserMessageOrigin;
     }

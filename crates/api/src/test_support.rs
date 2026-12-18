@@ -166,12 +166,14 @@ impl Workspaces {
         Visitor {
             user_id: Uuid::new_v4(),
             display_name: Some("Guest".into()),
+            owner_id: None,
+            client: None,
             username: None,
             group_id: Some(self.group),
             share_id,
             resource_kind: kind,
             resource_key: key.to_owned(),
-            permission: "operate".into(),
+            permission: model::share::ShareRole::Operate,
         }
     }
 }

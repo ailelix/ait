@@ -2,6 +2,10 @@
 
 ## 0.3.21 - 2026-12-18
 
+- New shares start with the Viewer role. Choose Submitter to receive tasks or Collaborator to
+  work together. Hosts can set access rules and share an individual conversation for viewing.
+  Account settings show registered devices and let you revoke another device.
+
 - Usage history hides rows with zero tokens and excludes those model rows from the totals.
 
 - **MiniMax Code** now shows subscription usage and reset times in Settings and live agent

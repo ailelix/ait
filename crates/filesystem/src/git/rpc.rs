@@ -2,7 +2,7 @@
 //!
 //! Checkout request dispatch and wire projections.
 
-use model::methods::MethodSpec;
+use model::methods::{GuestTarget, MethodSpec};
 use serde::Serialize;
 use serde_json::Value;
 
@@ -15,29 +15,29 @@ use model::rpc::{decode, encode};
 
 /// Client methods implemented by this component; consumed by capability discovery.
 pub const METHODS: &[MethodSpec] = &[
-    MethodSpec::request("checkout.status.get.request"),
-    MethodSpec::request("checkout.refresh.request"),
-    MethodSpec::request("checkout.diff.get.request"),
-    MethodSpec::request("checkout.diff.subscribe.request"),
-    MethodSpec::request("checkout.diff.unsubscribe.request"),
-    MethodSpec::request("checkout.commits.list.request"),
-    MethodSpec::request("checkout.commits.file_diff.request"),
-    MethodSpec::request("checkout.branch.validate.request"),
-    MethodSpec::request("checkout.branch.suggestions.request"),
-    MethodSpec::request("checkout.branch.switch.request"),
-    MethodSpec::request("checkout.rename_branch.request"),
-    MethodSpec::request("checkout.commit.request"),
-    MethodSpec::request("checkout.merge.request"),
-    MethodSpec::request("checkout.merge_from_base.request"),
-    MethodSpec::request("checkout.reset_workspace.request"),
-    MethodSpec::request("checkout.set_base.request"),
-    MethodSpec::request("checkout.pull.request"),
-    MethodSpec::request("checkout.rebase.request"),
-    MethodSpec::request("checkout.push.request"),
-    MethodSpec::request("checkout.discard_changes.request"),
-    MethodSpec::request("checkout.stash.save.request"),
-    MethodSpec::request("checkout.stash.pop.request"),
-    MethodSpec::request("checkout.stash.list.request"),
+    MethodSpec::request("checkout.status.get.request").read(GuestTarget::Git),
+    MethodSpec::request("checkout.refresh.request").write(GuestTarget::Git),
+    MethodSpec::request("checkout.diff.get.request").read(GuestTarget::Git),
+    MethodSpec::request("checkout.diff.subscribe.request").read(GuestTarget::Git),
+    MethodSpec::request("checkout.diff.unsubscribe.request").read(GuestTarget::Open),
+    MethodSpec::request("checkout.commits.list.request").read(GuestTarget::Git),
+    MethodSpec::request("checkout.commits.file_diff.request").read(GuestTarget::Git),
+    MethodSpec::request("checkout.branch.validate.request").read(GuestTarget::Git),
+    MethodSpec::request("checkout.branch.suggestions.request").read(GuestTarget::Git),
+    MethodSpec::request("checkout.branch.switch.request").write(GuestTarget::Git),
+    MethodSpec::request("checkout.rename_branch.request").write(GuestTarget::Git),
+    MethodSpec::request("checkout.commit.request").write(GuestTarget::Git),
+    MethodSpec::request("checkout.merge.request").write(GuestTarget::Git),
+    MethodSpec::request("checkout.merge_from_base.request").write(GuestTarget::Git),
+    MethodSpec::request("checkout.reset_workspace.request").write(GuestTarget::Git),
+    MethodSpec::request("checkout.set_base.request").write(GuestTarget::Git),
+    MethodSpec::request("checkout.pull.request").write(GuestTarget::GitRemote),
+    MethodSpec::request("checkout.rebase.request").write(GuestTarget::Git),
+    MethodSpec::request("checkout.push.request").write(GuestTarget::GitPush),
+    MethodSpec::request("checkout.discard_changes.request").write(GuestTarget::Git),
+    MethodSpec::request("checkout.stash.save.request").write(GuestTarget::Git),
+    MethodSpec::request("checkout.stash.pop.request").write(GuestTarget::Git),
+    MethodSpec::request("checkout.stash.list.request").read(GuestTarget::Git),
 ];
 
 /// Decode and execute a checkout request.

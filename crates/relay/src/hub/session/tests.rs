@@ -289,12 +289,14 @@ fn visitor() -> Visitor {
     Visitor {
         user_id: Uuid::new_v4(),
         display_name: Some("Bob".to_owned()),
+        owner_id: None,
+        client: None,
         username: Some("bob".to_owned()),
         group_id: Some(Uuid::new_v4()),
         share_id: Uuid::new_v4(),
         resource_kind: model::share::ResourceKind::Node,
         resource_key: String::new(),
-        permission: "operate".to_owned(),
+        permission: model::share::ShareRole::Operate,
     }
 }
 

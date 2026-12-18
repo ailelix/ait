@@ -6,6 +6,7 @@ use std::time::Duration;
 
 use super::{AgentManager, AgentManagerError};
 use crate::protocol::agent_execution::ActiveTurnBehavior;
+use crate::service::agent_mcp::AgentMcp;
 use crate::storage::timeline::Timeline;
 use crate::storage::timeline::inbox::{QueuedInput, Receipt};
 use crate::support::time::now_timestamp;
@@ -125,6 +126,7 @@ impl AgentManager {
             .get(agent)
             .map_err(|_| ErrorCode::AgentIo)?
             .ok_or(ErrorCode::AgentNotFound)?;
+        self.check_guest_send(&record, prompt, behavior).await?;
         let behavior_policy = match behavior {
             ActiveTurnBehavior::Interrupt => "interrupt",
             ActiveTurnBehavior::Steer => "steer",
@@ -206,6 +208,35 @@ impl AgentManager {
         // Native terminal acknowledgement may arrive later; the durable FIFO owns the input.
         // Idle input never waits in the queue: its sender retries a failed start itself.
         Box::pin(self.dispatch_inputs(Some(agent), !idle)).await
+    }
+
+    async fn check_guest_send(
+        &mut self,
+        record: &domain::agent_runtime::PersistedAgentRuntimeRecord,
+        prompt: &AgentPrompt,
+        behavior: ActiveTurnBehavior,
+    ) -> Result<(), ErrorCode> {
+        if let Some(model::share::MessageAuthor::Guest(author)) = prompt.author.as_deref()
+            && !record
+                .labels
+                .contains_key(crate::service::agent_mcp::GUEST_SHARE_LABEL)
+            && !self.allows_host_input(record, author)
+        {
+            if !matches!(behavior, ActiveTurnBehavior::Idle)
+                || prompt.text.trim_start().starts_with('/')
+                || !prompt.images.is_empty()
+                || !prompt.attachments.is_empty()
+                || prompt.output_schema.is_some()
+                || self
+                    .clients
+                    .get(&record.provider)
+                    .is_some_and(|client| client.handles_out_of_band(&prompt.text))
+            {
+                return Err(ErrorCode::Forbidden);
+            }
+            self.prepare_shared_input(record, author.grant).await?;
+        }
+        Ok(())
     }
 
     /// Resolve routing from the current session; `None` means an input was already accepted.
@@ -413,6 +444,14 @@ impl AgentManager {
         let Some(timeline) = self.timeline.clone() else {
             return Ok(());
         };
+        // The worker can poll before the API has restored grants. Keep the FIFO intact
+        // until we can both choose the session binding and check the sender.
+        if self
+            .share_binding()
+            .is_some_and(AgentMcp::awaiting_share_store)
+        {
+            return Ok(());
+        }
         let mut seen = std::collections::BTreeSet::new();
         for input in self.pending_inputs(&timeline, selected)? {
             if self

@@ -1,5 +1,9 @@
 //! Shared method metadata declared by capability components.
 
+mod guest;
+
+pub use guest::GuestTarget;
+
 /// Direction and correlation behavior of an inbound method.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum InboundKind {
@@ -11,6 +15,19 @@ pub enum InboundKind {
     Response,
 }
 
+/// Guest authority necessary for a registered method. New methods are owner-only.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Action {
+    /// Administrative operation outside configurable read and write grants.
+    Admin,
+    /// Observes resources without changing them.
+    Read,
+    /// Changes a resource or starts work.
+    Write,
+    /// Transport negotiation that discloses no shared content.
+    Connect,
+}
+
 /// One component-owned method and its inbound message behavior.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct MethodSpec {
@@ -18,9 +35,46 @@ pub struct MethodSpec {
     pub name: &'static str,
     /// Inbound message behavior.
     pub kind: InboundKind,
+    /// Minimum guest authority, independent of the resource scope.
+    pub action: Action,
+    /// Resource binding for guest projection and Cedar policy.
+    pub target: GuestTarget,
 }
 
 impl MethodSpec {
+    /// Declare a guest-readable method, still subject to scope checks.
+    #[must_use]
+    pub const fn read(mut self, target: GuestTarget) -> Self {
+        self.target = target;
+        self.action = Action::Read;
+        self
+    }
+
+    /// Declare a modifying method, still subject to ownership checks.
+    #[must_use]
+    pub const fn write(mut self, target: GuestTarget) -> Self {
+        self.target = target;
+        self.action = Action::Write;
+        self
+    }
+
+    /// Declare a connection management method available with either grant.
+    #[must_use]
+    pub const fn connect(mut self, target: GuestTarget) -> Self {
+        self.target = target;
+        self.action = Action::Connect;
+        self
+    }
+
+    /// Declare an administrative action outside the configurable read and write rules.
+    /// The target still sets the required scope.
+    #[must_use]
+    pub const fn admin(mut self, target: GuestTarget) -> Self {
+        self.target = target;
+        self.action = Action::Admin;
+        self
+    }
+
     /// Declare a correlated client request.
     ///
     /// # Arguments
@@ -33,6 +87,8 @@ impl MethodSpec {
         Self {
             name,
             kind: InboundKind::Request,
+            action: Action::Admin,
+            target: GuestTarget::Owner,
         }
     }
 
@@ -48,6 +104,8 @@ impl MethodSpec {
         Self {
             name,
             kind: InboundKind::Event,
+            action: Action::Admin,
+            target: GuestTarget::Owner,
         }
     }
 
@@ -63,6 +121,8 @@ impl MethodSpec {
         Self {
             name,
             kind: InboundKind::Response,
+            action: Action::Admin,
+            target: GuestTarget::Owner,
         }
     }
 }

@@ -4,20 +4,20 @@
 
 /// Client methods implemented by this component; consumed by capability discovery.
 pub const METHODS: &[MethodSpec] = &[
-    MethodSpec::request("forge.search.request"),
-    MethodSpec::request("github.search.request"),
-    MethodSpec::request("checkout.pr.create.request"),
-    MethodSpec::request("checkout.pr.merge.request"),
-    MethodSpec::request("checkout.pr.update.request"),
-    MethodSpec::request("checkout.pr.status.request"),
-    MethodSpec::request("checkout.pr.timeline.request"),
-    MethodSpec::request("checkout.forge.set_auto_merge.request"),
-    MethodSpec::request("checkout.forge.get_check_details.request"),
-    MethodSpec::request("checkout.github.set_auto_merge.request"),
-    MethodSpec::request("checkout.github.get_check_details.request"),
+    MethodSpec::request("forge.search.request").read(GuestTarget::Git),
+    MethodSpec::request("github.search.request").read(GuestTarget::Git),
+    MethodSpec::request("checkout.pr.create.request").write(GuestTarget::GitRemote),
+    MethodSpec::request("checkout.pr.merge.request").write(GuestTarget::GitRemote),
+    MethodSpec::request("checkout.pr.update.request").write(GuestTarget::GitRemote),
+    MethodSpec::request("checkout.pr.status.request").read(GuestTarget::Git),
+    MethodSpec::request("checkout.pr.timeline.request").read(GuestTarget::Git),
+    MethodSpec::request("checkout.forge.set_auto_merge.request").write(GuestTarget::GitRemote),
+    MethodSpec::request("checkout.forge.get_check_details.request").read(GuestTarget::Git),
+    MethodSpec::request("checkout.github.set_auto_merge.request").write(GuestTarget::GitRemote),
+    MethodSpec::request("checkout.github.get_check_details.request").read(GuestTarget::Git),
 ];
 
-use model::methods::MethodSpec;
+use model::methods::{GuestTarget, MethodSpec};
 use serde_json::Value;
 
 use crate::forge::ports as port;

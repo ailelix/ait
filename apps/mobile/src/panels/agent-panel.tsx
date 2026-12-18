@@ -9,6 +9,8 @@ import { AgentStreamView, type AgentStreamViewHandle } from "@/agent-stream/view
 import type { WorkspaceComposerAttachment } from "@/attachments/types";
 import { useWorkspaceAttachmentScopeKey } from "@/attachments/workspace-attachments-store";
 import { buildDraftAgentSetup, type ClientSlashCommand } from "@/client-slash-commands";
+import { ViewerBadge, ReadOnlyNotice, WritingNotice } from "@/components/sharing/session-access";
+import { AgentShareAction } from "@/components/sharing/agent-share-action";
 import { ArchivedAgentCallout } from "@/components/archived-agent-callout";
 import { FileDropZone } from "@/components/file-drop/file-drop-zone";
 import { getProviderIcon } from "@/components/provider-icons";
@@ -81,6 +83,7 @@ import {
 import { useWorkspaceLayoutStore } from "@/stores/workspace-layout-store";
 import { useArchiveFinishedSubagents, useSubagentsForParent } from "@/subagents";
 import { TimelineSyncStatus } from "@/components/timeline-sync-status";
+import { useGuestShare } from "@/sharing/use-viewer-share";
 import { useHubServices } from "@/runtime/hub-service-store";
 import type { ViewedTimelineStatus, ViewedTimelineUiBridge } from "@/timeline/viewed-timeline-sync";
 import type { PendingPermission } from "@/types/shared";
@@ -1107,9 +1110,19 @@ const ChatAgentReadyContent = memo(function ChatAgentReadyContent({
   onOpenWorkspaceFile?: (request: WorkspaceFileOpenRequest) => void;
 }) {
   const { t } = useTranslation();
+  const guest = useGuestShare(serverId);
+  const grant = guest?.permission;
+  const viewer = grant === "viewer" ? guest : undefined;
+  const { host } = usePaneContext();
+  const compact = useIsCompactFormFactor();
   // The workspace sheet is for looking; Open as tab brings the agent back with its composer.
   const showsComposer =
-    usePaneContext().host !== "sheet" && agentState.capabilities?.supportsMessageSend !== false;
+    host !== "sheet" &&
+    (!serverId.startsWith("shared:") ||
+      grant === "operate" ||
+      grant === "collaborator" ||
+      grant === "custom") &&
+    agentState.capabilities?.supportsMessageSend !== false;
   // The dock lays out fullscreen for the same session the composer edits in.
   const connectionRecovering = useHubServices((state) => state.connectionRecovering);
   const composerEditingSession = useComposerEditingSession("chat");
@@ -1199,7 +1212,12 @@ const ChatAgentReadyContent = memo(function ChatAgentReadyContent({
   ) : null;
   const streamContent = (
     <View style={animatedStaticStyles.content} testID="agent-conversation-panel">
-      {showsComposer ? null : (
+      {(compact || host === "sheet") && !serverId.startsWith("shared:") ? (
+        <AgentShareAction key={agentId} serverId={serverId} agentId={agentId} />
+      ) : viewer ? (
+        <ViewerBadge owner={viewer.owner.displayName || viewer.owner.username || viewer.hostName} />
+      ) : null}
+      {showsComposer || viewer ? null : (
         <SheetAgentFacts
           serverId={serverId}
           agentId={agentId}
@@ -1240,6 +1258,11 @@ const ChatAgentReadyContent = memo(function ChatAgentReadyContent({
   const dockContent = (
     <View style={styles.contentContainer}>
       {streamContent}
+      {/* AgentTracks overlays the stream. Keep sharing notices outside its bounds. */}
+      {showsComposer && !serverId.startsWith("shared:") && !agentState.archivedAt && (
+        <WritingNotice serverId={serverId} agentId={agentId} />
+      )}
+      {viewer && !showsComposer && <ReadOnlyNotice />}
       {showsComposer &&
       hasActiveComposer &&
       agentState.status === "error" &&

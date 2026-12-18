@@ -10,6 +10,7 @@ mod projection;
 mod side_context;
 mod subagents;
 
+use std::borrow::Cow;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 
@@ -106,6 +107,10 @@ impl Timeline {
             CREATE TABLE IF NOT EXISTS retired_entries(agent TEXT NOT NULL, epoch TEXT NOT NULL,
                 seq INTEGER NOT NULL, identity TEXT NOT NULL, provider TEXT NOT NULL, entry TEXT NOT NULL,
                 PRIMARY KEY(agent,epoch,seq));
+            CREATE INDEX IF NOT EXISTS entries_client_id ON entries(agent,json_extract(entry,'$.item.clientMessageId'))
+                WHERE json_valid(entry) AND json_extract(entry,'$.item.type')='user_message';
+            CREATE INDEX IF NOT EXISTS retired_client_id ON retired_entries(agent,json_extract(entry,'$.item.clientMessageId'))
+                WHERE json_valid(entry) AND json_extract(entry,'$.item.type')='user_message';
             CREATE TABLE IF NOT EXISTS progress(agent TEXT NOT NULL, seq INTEGER NOT NULL,
                 identity TEXT NOT NULL, native_key TEXT NOT NULL, provider TEXT NOT NULL,
                 entry TEXT NOT NULL, PRIMARY KEY(agent,seq), UNIQUE(agent,identity));
@@ -149,17 +154,7 @@ impl Timeline {
             }
         }
         pagination::migrate(&database)?;
-        let has_creation_flag: bool = database.query_row(
-            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('input_receipts') WHERE name='is_creation')",
-            [], |row| row.get(0),
-        ).map_err(io)?;
-        if !has_creation_flag {
-            database
-                .execute_batch(
-                    "ALTER TABLE input_receipts ADD COLUMN is_creation INTEGER NOT NULL DEFAULT 0;",
-                )
-                .map_err(io)?;
-        }
+        inbox::migrate(&database)?;
         database.execute_batch("CREATE INDEX IF NOT EXISTS provider_subagents_host ON provider_subagents(host_agent); PRAGMA user_version=9; COMMIT;").map_err(io)?;
         Ok(Self {
             database: Arc::new(Mutex::new(database)),
@@ -266,15 +261,22 @@ impl Timeline {
             .iter()
             .filter(|row| row.entry.item["type"] != "plugin" && !host_diagnostic(&row.entry))
             .collect();
-        let prefix = progress::covered(&transaction, agent, entries)?
-            && native.len() <= entries.len()
-            && native.iter().zip(entries).all(|(old, new)| {
-                old.entry.key == new.key
-                    && old.entry.item == new.item
-                    && old.entry.turn_id == new.turn_id
-            });
+        let mut prefix =
+            progress::covered(&transaction, agent, entries)? && native.len() <= entries.len();
         if prefix {
-            let appended = append_rows(&transaction, agent, provider, entries)?;
+            for (old, new) in native.iter().zip(entries) {
+                if old.entry.key != new.key
+                    || old.entry.turn_id != new.turn_id
+                    || old.entry.item != attributed_entry(&transaction, agent, new)?.item
+                {
+                    prefix = false;
+                    break;
+                }
+            }
+        }
+        if prefix {
+            // The prefix was already matched against stored rows, including their receipts.
+            let appended = append_rows(&transaction, agent, provider, &entries[native.len()..])?;
             transaction.commit().map_err(io)?;
             self.publish(&database, agent, provider, &old_epoch, &appended.entries)?;
             return Ok(old_epoch);
@@ -566,6 +568,20 @@ fn append_rows(
     insert_rows(transaction, agent, provider, entries, next)
 }
 
+/// Native history omits the Host's sender. Compare and persist the same projection so
+/// replay of an unchanged message does not invalidate every connected client's cursor.
+fn attributed_entry<'a>(
+    database: &Connection,
+    agent: &str,
+    entry: &'a NativeItem,
+) -> Result<Cow<'a, NativeItem>, ErrorCode> {
+    let mut projected = Cow::Borrowed(entry);
+    if entry.item["type"] == "user_message" {
+        inbox::attribute(database, agent, &mut projected.to_mut().item)?;
+    }
+    Ok(projected)
+}
+
 fn insert_rows(
     transaction: &Connection,
     agent: &str,
@@ -577,6 +593,8 @@ fn insert_rows(
     let mut positions = Vec::with_capacity(entries.len());
     let mut appended = Vec::new();
     for entry in entries {
+        let projected = attributed_entry(transaction, agent, entry)?;
+        let entry = projected.as_ref();
         let existing: Option<(u64, String)> = transaction
             .query_row(
                 "SELECT seq,entry FROM entries WHERE agent=? AND identity=?",

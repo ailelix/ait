@@ -15,7 +15,7 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 
 use model::ErrorCode;
 use model::hub::{OutboxStore, StoreError};
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, VecDeque};
 
 use model::share::{
     Group, MAX_SHARES, MAX_VISITORS, Outcome, Publication, ResourceKind, ShareBook, Visitor,
@@ -53,6 +53,8 @@ struct Document {
     groups: Vec<Value>,
     #[serde(default)]
     reads: Option<Value>,
+    #[serde(default)]
+    rules: Vec<authz::Rule>,
 }
 
 /// Parse the readable entries of `values`, dropping the rest.
@@ -84,12 +86,38 @@ struct Book {
     version: u64,
     guests: Guests,
     reads: reads::Reads,
+    policies: Arc<authz::Policies>,
+    // Host-only, never included in the share document or a publication.
+    recent_denials: VecDeque<Value>,
 }
 
 impl Book {
+    /// Resolve an accepted visitor's current local role and device restrictions via Cedar.
+    fn admitted_permission(
+        &self,
+        visitor: &Visitor,
+        grant: Grant,
+    ) -> Option<model::share::ShareRole> {
+        let setting = self
+            .settings
+            .iter()
+            .find(|setting| setting.matches_visitor(visitor))?;
+        self.policies
+            .admits(
+                visitor,
+                setting.permission,
+                setting.required_device_id,
+                self.denied.contains(&grant),
+            )
+            .then_some(setting.permission)
+    }
+
     fn document(&self) -> Value {
         let mut document =
             json!({"revision": self.revision, "shares": self.settings, "groups": self.groups});
+        if !self.policies.rules().is_empty() {
+            document["rules"] = json!(self.policies.rules());
+        }
         if !self.reads.is_empty() {
             document["reads"] = json!(self.reads);
         }
@@ -180,6 +208,56 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
+impl provider::ports::mcp_scope::AgentShares for Shares {
+    fn loaded(&self) -> bool {
+        self.journal.get().is_some()
+    }
+
+    fn allows_host_input(&self, author: &model::share::GuestAuthor) -> bool {
+        // Reconstruct only the authenticated facts. The current book supplies the role.
+        let mut visitor = Visitor {
+            owner_id: author.owner_id,
+            user_id: author.grant.user_id,
+            group_id: author.group_id,
+            share_id: author.grant.share_id,
+            resource_kind: ResourceKind::Node,
+            resource_key: String::new(),
+            permission: model::share::ShareRole::default(),
+            display_name: None,
+            username: None,
+            client: author
+                .device_id
+                .zip(author.device_kind)
+                .map(|(node_id, kind)| {
+                    Box::new(model::share::VerifiedClient {
+                        node_id,
+                        kind,
+                        name: String::new(),
+                    })
+                }),
+        };
+        let book = lock(&self.book);
+        let Some(role) = book.admitted_permission(&visitor, author.grant) else {
+            return false;
+        };
+        visitor.permission = role;
+        crate::guest::policy::allows_host_input(&book.policies, &visitor)
+    }
+
+    fn writable(&self, agent: &str, grant: Option<Grant>) -> bool {
+        let book = lock(&self.book);
+        book.settings.iter().any(|setting| {
+            setting.resource_kind == ResourceKind::Agent
+                && setting.resource_key == agent
+                && setting.permission == model::share::ShareRole::Collaborator
+                && setting.state == setting::ShareState::Accepted
+                && grant.is_none_or(|grant| {
+                    !book.denied.contains(&grant) && setting.grants(grant.share_id, grant.user_id)
+                })
+        })
+    }
+}
+
 impl Shares {
     /// Create an empty, memory-only book whose revocations reach `terminal` and `provider`.
     pub(crate) fn new(
@@ -207,13 +285,16 @@ impl Shares {
         } else {
             serde_json::from_value(value).map_err(|_| StoreError)?
         };
+        let policies = authz::Policies::compile(document.rules).map_err(|_| StoreError)?;
+        // Publish readiness under the same lock used to read the restored grants.
+        let mut book = lock(&self.book);
         self.journal
             .set(Arc::new(Journal {
                 store,
                 saved: Mutex::new(0),
             }))
             .map_err(|_| StoreError)?;
-        let mut book = lock(&self.book);
+        book.policies = Arc::new(policies);
         book.revision = document.revision;
         book.settings = readable(document.shares);
         book.groups = readable(document.groups);
@@ -236,12 +317,73 @@ impl Shares {
     /// All settings with their center status, and the owner's groups.
     pub(crate) fn list(&self) -> Value {
         let book = lock(&self.book);
-        json!({"shares": book.settings, "groups": book.groups})
+        let mut response = json!({"shares": book.settings, "groups": book.groups});
+        if !book.guests.recent_devices.is_empty() {
+            response["recentDevices"] = json!(book.guests.recent_devices);
+        }
+        let visits = book.guests.timeline_visits();
+        if !visits.is_empty() {
+            response["timelineVisits"] = json!(visits);
+        }
+        response
+    }
+
+    /// Get the current validated guest rules for the owner.
+    pub(crate) fn rules(&self) -> Value {
+        let book = lock(&self.book);
+        let mut response = json!({"rules":book.policies.rules()});
+        if !book.recent_denials.is_empty() {
+            response["recentDenials"] = json!(book.recent_denials);
+        }
+        response
+    }
+
+    /// Keep a bounded owner diagnostic with only the registered method and attribution.
+    pub(crate) fn record_denial(&self, author: &model::share::GuestAuthor, method: &'static str) {
+        let entry = json!({
+            "at":chrono::Utc::now().to_rfc3339(),
+            "method":method,
+            "userId":author.grant.user_id,
+            "shareId":author.grant.share_id,
+            "displayName": author.display_name,
+            "deviceName": author.device_name,
+        });
+        let mut book = lock(&self.book);
+        book.recent_denials.truncate(9);
+        book.recent_denials.push_front(entry);
+    }
+
+    /// Atomically replace guest rules and end subscriptions granted under the previous policy.
+    /// # Errors
+    /// Invalid rules and storage failures are reported to the owner.
+    pub(crate) async fn set_rules(&self, rules: Vec<authz::Rule>) -> Result<Value, ErrorCode> {
+        let policies = tokio::task::spawn_blocking(move || authz::Policies::compile(rules))
+            .await
+            .map_err(|_| ErrorCode::RegistryIo)?
+            .map_err(|_| ErrorCode::InvalidMessage)?;
+        let ((), commit) = self.mutate(|book| {
+            if book.policies.rules() != policies.rules() {
+                book.guests.disconnect(|_| true);
+                book.policies = Arc::new(policies);
+            }
+            ((), false)
+        });
+        self.finish(commit).await?;
+        Ok(self.rules())
     }
 
     /// The owner's groups from the last center outcome.
     pub(crate) fn groups(&self) -> Value {
         json!({"groups": lock(&self.book).groups})
+    }
+
+    /// Group display name known at the time of admission.
+    pub(crate) fn group_name(&self, id: Uuid) -> Option<String> {
+        lock(&self.book)
+            .groups
+            .iter()
+            .find(|group| group.group_id == id)
+            .map(|group| group.name.clone())
     }
 
     /// Admit `visitor` when an accepted share grants it, registering its connection.
@@ -251,12 +393,8 @@ impl Shares {
             share_id: visitor.share_id,
             user_id: visitor.user_id,
         };
-        if book.denied.contains(&grant)
-            || !book.settings.iter().any(|setting| setting.admits(visitor))
-        {
-            return None;
-        }
-        Some(Registration::new(self, &mut book.guests, grant))
+        let permission = book.admitted_permission(visitor, grant)?;
+        Some(Registration::new(self, &mut book, grant, permission))
     }
 
     /// Recover adopted terminals and guest Agent grants before publishing so the center can
@@ -462,6 +600,11 @@ fn upsert(book: &mut Book, request: SetRequest) -> Result<(Setting, bool), Share
         if !setting.publishable() {
             *setting = request.into_setting();
             return Ok((setting.clone(), true));
+        }
+        if request.changes_admission(setting)
+            && let Some(id) = setting.share_id
+        {
+            book.guests.disconnect(|grant| grant.share_id == id);
         }
         let changed = request.update(setting);
         return Ok((setting.clone(), changed));

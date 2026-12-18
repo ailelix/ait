@@ -16,7 +16,11 @@ import {
   BOT_TICKET_METHODS,
   BOT_WEIXIN_SETUP_METHODS,
 } from "@ait/protocol/bot/rpc-schemas";
-import { ProviderSnapshotEntrySchema, type ServerInfoStatusPayload } from "@ait/protocol/messages";
+import {
+  ProviderSnapshotEntrySchema,
+  type ServerInfoStatusPayload,
+  type SharePermission,
+} from "@ait/protocol/messages";
 import { compactProviderSnapshot } from "@ait/protocol/provider-snapshot-codec";
 import { sessionEventMethod } from "@ait/protocol/session-event-kinds";
 import { WORKSPACE_NOTEPAD_METHODS } from "@ait/protocol/workspace-notepad";
@@ -42,10 +46,15 @@ export function serverInfo(
   info: Payload,
   implemented: Set<string>,
   guestScope?: HubShareResourceKind,
+  sharePermission?: SharePermission,
 ): Payload {
   // Scoped guests can read their directories, but whole-host subscriptions and
   // synchronization cursors are rejected by the daemon's guest policy.
-  const scopedGuest = guestScope === "workspace" || guestScope === "project";
+  const scopedGuest =
+    guestScope === "workspace" ||
+    guestScope === "project" ||
+    guestScope === "agent" ||
+    (guestScope === "node" && sharePermission !== undefined && sharePermission !== "operate");
   const has = (method: string) => implemented.has(method);
   const supports = (methods: readonly string[]) => methods.every(has);
   const supportsDirectories = [
@@ -228,7 +237,8 @@ export function serverInfo(
     projectGithubClone: has("project.github.clone.request"),
     workspaceGithubRepositorySearch: has("workspace.github.search_repositories.request"),
     projectCreateDirectory: has("project.create_directory.request"),
-    projectList: guestScope !== "workspace" && has("project.list.request"),
+    projectList:
+      guestScope !== "agent" && guestScope !== "workspace" && has("project.list.request"),
     commitsList: has("checkout.commits.list.request"),
     commitBaseClassification: has("checkout.commits.list.request"),
     providerRemoval: has("daemon.config.set.request"),
@@ -288,6 +298,17 @@ export function serverInfo(
   };
   return session("status", {
     status: "server_info",
+    ...(sharePermission
+      ? {
+          sharePermission,
+          shareCapabilities: {
+            listAgents: has("agent.list.request"),
+            sendMessage: has("agent.message.send.request"),
+            submitTask: has("share.task.submit.request"),
+            terminalInput: has("terminal.input"),
+          },
+        }
+      : {}),
     serverId: info.server_id,
     hostname: null,
     version: typeof info.version === "string" ? info.version : null,

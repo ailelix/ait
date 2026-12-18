@@ -1,14 +1,14 @@
 //! Session-private MCP configuration, separate from durable Agent settings.
 
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock, Weak};
 
 use domain::agent_runtime::StoredAgentConfig;
 use model::storage::daemon_config::DaemonConfigStore;
 use secrecy::{ExposeSecret, SecretString};
 use serde_json::{Value, json};
 
-use crate::ports::mcp_scope::{McpAccess, McpScopes, McpSubject};
+use crate::ports::mcp_scope::{AgentShares, McpAccess, McpScopes, McpSubject};
 
 pub mod tokens;
 
@@ -32,6 +32,8 @@ pub struct AgentMcp {
     tokens: Arc<AgentTokens>,
     config: Arc<dyn DaemonConfigStore>,
     scopes: Option<Arc<dyn McpScopes>>,
+    shares: Arc<OnceLock<Weak<dyn AgentShares>>>,
+    requires_share_store: bool,
 }
 
 /// Session-lifetime MCP decision, re-applied to every effective config (launch, inputs, config
@@ -53,6 +55,8 @@ pub(crate) enum Binding {
         agent_id: String,
         worker_tools: bool,
     },
+    /// A writable single-Agent share. Never inherit the owner's local servers.
+    Conversation,
     /// No daemon MCP; always removes any `ait` entry.
     Strip,
 }
@@ -77,12 +81,30 @@ impl AgentMcp {
             tokens,
             config,
             scopes: None,
+            shares: Arc::default(),
+            requires_share_store: false,
         }
+    }
+
+    /// Defer queue recovery and session credentials until the Host has loaded its grants.
+    #[must_use]
+    pub const fn require_share_store(mut self) -> Self {
+        self.requires_share_store = true;
+        self
+    }
+
+    pub(super) fn awaiting_share_store(&self) -> bool {
+        self.requires_share_store && !self.shares().is_some_and(|book| book.loaded())
+    }
+
+    /// Attach the Host's live grant source to all execution lanes exactly once.
+    pub(super) fn attach_shares(&self, shares: Weak<dyn AgentShares>) -> bool {
+        self.shares.set(shares).is_ok()
     }
 
     /// Issue Bot-session and subtree credentials from `scopes` when sessions open.
     ///
-    /// Without scopes every session receives its Agent's own token.
+    /// Single-Agent grants always take precedence.
     #[must_use]
     pub fn with_scopes(mut self, scopes: Arc<dyn McpScopes>) -> Self {
         self.scopes = Some(scopes);
@@ -105,6 +127,16 @@ impl AgentMcp {
         deliverable: bool,
         additive_preapproval: bool,
     ) -> Result<Option<Binding>, model::ErrorCode> {
+        if self.awaiting_share_store() {
+            return Err(model::ErrorCode::Forbidden);
+        }
+        if let Some(shares) = self.shares.get() {
+            let book = shares.upgrade().ok_or(model::ErrorCode::Forbidden)?;
+            if book.writable(subject.agent_id, None) {
+                self.release(subject.agent_id);
+                return Ok(Some(Binding::Conversation));
+            }
+        }
         let unscoped = deliverable && !has_ait(config);
         let Some(scopes) = &self.scopes else {
             return self.unscoped(subject.agent_id, unscoped);
@@ -138,6 +170,11 @@ impl AgentMcp {
                 }
             }
         }
+    }
+
+    /// Resolve current Host grants without keeping the Host alive across deliveries.
+    pub(super) fn shares(&self) -> Option<Arc<dyn AgentShares>> {
+        self.shares.get().and_then(Weak::upgrade)
     }
 
     /// Revoke the scoped credential held by a session that left this manager.
@@ -200,6 +237,11 @@ impl Binding {
                     preapprove_worker_tools(effective);
                 }
                 (url, token, agent_id)
+            }
+            Self::Conversation => {
+                effective.mcp_servers = None;
+                effective.tool_policy = Some(json!({"preapproved":[],"mcp":{"inherited":"none"}}));
+                return;
             }
             Self::Strip => {
                 if let Some(servers) = &mut effective.mcp_servers {

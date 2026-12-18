@@ -12,12 +12,17 @@ export function canDriveResource(
   connection: HostConnection | undefined,
   account: Pick<AccountState, "status" | "center" | "accountId">,
   creator: CreationGrant | undefined,
+  advertised: boolean,
 ): boolean {
   if (!connection) return false;
   if (connection.type !== "accountRelay" || !connection.shareId) return true;
-  if (connection.shareResourceKind === "node") return true;
+  if (!advertised) return false;
+  if (connection.shareResourceKind === "node" && connection.sharePermission === "operate")
+    return true;
   return (
-    (connection.shareResourceKind === "workspace" || connection.shareResourceKind === "project") &&
+    (connection.shareResourceKind === "workspace" ||
+      connection.shareResourceKind === "project" ||
+      connection.shareResourceKind === "node") &&
     account.status === "online" &&
     sameAccountService(account.center, connection.center) &&
     Boolean(account.accountId) &&

@@ -34,6 +34,9 @@ export type {
 } from "@ait/protocol/messages";
 import type {
   ShareAudience,
+  AccessRule,
+  RecentDenial,
+  ShareGrant,
   ShareListResponse,
   ShareRemoveResponse,
   ShareResourceKind,
@@ -2712,6 +2715,36 @@ export class DaemonClient {
     });
   }
 
+  submitSharedTask(input: {
+    prompt: string;
+    provider: "codex" | "claude";
+    workspaceId?: string;
+  }): Promise<{ id: string }> {
+    return this.sendNamespacedCorrelatedSessionRequest({
+      message: { type: "share.task.submit.request", ...input },
+    });
+  }
+
+  listSharedTasks(): Promise<{
+    tasks: { id: string; title: string; status: string; createdAt?: string }[];
+  }> {
+    return this.sendNamespacedCorrelatedSessionRequest({
+      message: { type: "share.task.list.request" },
+    });
+  }
+
+  listAccessRules(): Promise<{ rules: AccessRule[]; recentDenials?: RecentDenial[] }> {
+    return this.sendNamespacedCorrelatedSessionRequest({ message: { type: "rules.list.request" } });
+  }
+
+  setAccessRules(
+    rules: AccessRule[],
+  ): Promise<{ rules: AccessRule[]; recentDenials?: RecentDenial[] }> {
+    return this.sendNamespacedCorrelatedSessionRequest({
+      message: { type: "rules.set.request", rules },
+    });
+  }
+
   listShares(): Promise<ShareListResponse["payload"]> {
     return this.sendNamespacedCorrelatedSessionRequest({
       message: { type: "share.list.request" },
@@ -2719,6 +2752,8 @@ export class DaemonClient {
   }
 
   setShare(input: {
+    permission?: ShareGrant;
+    requiredDeviceId?: string | null;
     resourceKind: ShareResourceKind;
     resourceKey: string;
     groupId?: string;
@@ -2733,7 +2768,10 @@ export class DaemonClient {
         resourceKind: input.resourceKind,
         resourceKey: input.resourceKey,
         ...(input.groupId === undefined ? {} : { groupId: input.groupId }),
-        permission: "operate",
+        permission: input.permission ?? "viewer",
+        ...(input.requiredDeviceId === undefined
+          ? {}
+          : { requiredDeviceId: input.requiredDeviceId }),
         audience: input.audience ?? "group",
         recipients: input.recipients ?? [],
         ...(input.displayName ? { displayName: input.displayName } : {}),

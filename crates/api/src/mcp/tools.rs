@@ -7,6 +7,7 @@ use bot::recall::Sight;
 use chrono::{DateTime, Utc};
 use model::ErrorCode;
 use model::agent_wait::Observed;
+use model::share::Actor;
 use serde_json::{Value, json};
 
 use crate::Shared;
@@ -24,7 +25,7 @@ pub(super) mod recall;
 mod schedules;
 mod tickets;
 
-/// Execute `tool` with validated `arguments` using `state`, confining them to `scope` for scoped
+/// Execute `tool` with validated `arguments` using `state`, confining them to the granted scope for scoped
 /// credentials and inheriting placement and parentage from the resolved `caller` Agent, which
 /// is registered as a waiter where it can be (see [`waiter`]).
 /// # Errors
@@ -34,11 +35,12 @@ pub(super) async fn execute(
     state: &Shared,
     tool: &Tool,
     mut arguments: Value,
-    scope: Option<&Scope>,
+    identity: &super::Identity,
     caller: Option<&Value>,
 ) -> Result<Value, Failure> {
     // Taken before anything awaits, so an observation belongs to the Bot turn that made the call.
     let started = Instant::now();
+    let scope = identity.scope();
     // Schedules and heartbeats are one kind of record below this layer.
     if tool.name == "heartbeat_delete" {
         rename(&mut arguments, "heartbeatId", "scheduleId")?;
@@ -58,7 +60,8 @@ pub(super) async fn execute(
     if let Some(scope) = scope
         && tool.name == "agent_create"
     {
-        return tickets::create_agent(state, scope, arguments, caller).await;
+        return tickets::create_agent(state, scope, arguments, caller, identity.input_actor())
+            .await;
     }
     let ticket_note = match scope {
         Some(scope) if tool.name == "agent_prompt" => {
@@ -66,7 +69,15 @@ pub(super) async fn execute(
         }
         _ => None,
     };
-    let mut result = dispatch(state, tool, arguments, scope, caller).await?;
+    let mut result = dispatch(
+        state,
+        tool,
+        arguments,
+        scope,
+        caller,
+        identity.input_actor(),
+    )
+    .await?;
     if let Some(note) = ticket_note
         && let Some(result) = result.as_object_mut()
     {
@@ -176,15 +187,18 @@ async fn dispatch(
     mut arguments: Value,
     scope: Option<&Scope>,
     caller: Option<&Value>,
+    actor: Actor,
 ) -> Result<Value, ErrorCode> {
     let workspaces = scope.map(Scope::workspaces);
     let waiter = waiter(scope, caller);
     match tool.name.as_str() {
-        "agent_create" => creation::agent(state, arguments, caller, waiter.is_some()).await,
+        "agent_create" => creation::agent(state, arguments, caller, waiter.is_some(), actor).await,
         "workspace_create" => {
             let project = arguments.get("projectId").cloned();
             let params = creation::workspace(arguments, caller)?;
-            let created = rpc::execute(state, "workspace.create.request", params).await?;
+            let created =
+                rpc::execute_observed(state, "workspace.create.request", params, actor, None)
+                    .await?;
             if let Some(scope) = scope {
                 scope::adopt(state, scope, project.as_ref(), &created).await?;
             }
@@ -196,7 +210,7 @@ async fn dispatch(
         }
         "agent_prompt" => {
             let params = prompt_arguments(arguments, waiter)?;
-            rpc::execute(state, "agent.message.send.request", params).await
+            rpc::execute_observed(state, "agent.message.send.request", params, actor, None).await
         }
         "agent_get" => queries::status(state, arguments).await,
         "agent_list" => {

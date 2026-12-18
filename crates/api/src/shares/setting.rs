@@ -2,13 +2,11 @@
 
 use model::ErrorCode;
 use model::share::{
-    Accepted, Audience, MAX_RECIPIENTS, Published, ResourceKind, ShareScope, Visitor,
+    Accepted, AgentControl, AgentVisibility, Audience, MAX_RECIPIENTS, Published, ResourceKind,
+    ShareRole, ShareScope, Visitor,
 };
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
-
-/// The only permission a share can grant today.
-pub(super) const OPERATE: &str = "operate";
 
 /// Longest accepted display or project name, in characters.
 const MAX_NAME_CHARS: usize = 200;
@@ -33,13 +31,16 @@ pub(super) enum ShareState {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct Setting {
+    /// A Host-only admission constraint, independent of the publication.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) required_device_id: Option<Uuid>,
     pub(super) resource_kind: ResourceKind,
     #[serde(default)]
     pub(super) resource_key: String,
     /// Absent for a direct share ([`Audience::People`]).
     #[serde(default)]
     pub(super) group_id: Option<Uuid>,
-    pub(super) permission: String,
+    pub(super) permission: ShareRole,
     pub(super) audience: Audience,
     #[serde(default)]
     pub(super) recipients: Vec<Uuid>,
@@ -74,7 +75,7 @@ impl Setting {
             resource_kind: self.resource_kind,
             resource_key: self.resource_key.clone(),
             group_id: self.group_id,
-            permission: self.permission.clone(),
+            permission: ShareRole::Operate,
             audience: self.audience,
             recipients: self.recipients.clone(),
             display_name: self.display_name.clone(),
@@ -98,14 +99,13 @@ impl Setting {
             && !self.missing_recipients.contains(&user_id)
     }
 
-    /// Whether this setting admits the guest session described by `visitor`.
-    pub(super) fn admits(&self, visitor: &Visitor) -> bool {
+    /// Match the accepted resource and recipient described by `visitor`.
+    pub(super) fn matches_visitor(&self, visitor: &Visitor) -> bool {
         self.is(
             visitor.resource_kind,
             &visitor.resource_key,
             visitor.group_id,
-        ) && self.permission == visitor.permission
-            && self.grants(visitor.share_id, visitor.user_id)
+        ) && self.grants(visitor.share_id, visitor.user_id)
     }
 
     /// Record the center's acceptance of this entry.
@@ -136,17 +136,29 @@ impl Setting {
     }
 }
 
+/// Omission preserves a lock when an older client edits a share. Only an explicit null clears it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(untagged)]
+enum DeviceUpdate {
+    #[serde(skip)]
+    #[default]
+    Keep,
+    Set(Option<Uuid>),
+}
+
 /// Owner request to create or change one share; the center assigns its identity.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct SetRequest {
+    #[serde(default)]
+    required_device_id: DeviceUpdate,
     pub(super) resource_kind: ResourceKind,
     #[serde(default)]
     pub(super) resource_key: String,
     /// Required for group and members audiences; must be absent for [`Audience::People`].
     #[serde(default)]
     pub(super) group_id: Option<Uuid>,
-    pub(super) permission: String,
+    pub(super) permission: ShareRole,
     pub(super) audience: Audience,
     #[serde(default)]
     pub(super) recipients: Vec<Uuid>,
@@ -171,9 +183,6 @@ pub(super) struct RemoveRequest {
 /// Why a share request cannot be stored.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 pub(super) enum ShareError {
-    /// Only [`OPERATE`] can be granted.
-    #[error("only the operate permission can be shared")]
-    Permission,
     /// Members audiences need recipients; group and people audiences must not list any.
     /// Group and members audiences need a group; a people audience must not name one.
     #[error("group or recipients do not match the audience")]
@@ -202,8 +211,7 @@ pub(super) enum ShareError {
 impl From<ShareError> for ErrorCode {
     fn from(error: ShareError) -> Self {
         match error {
-            ShareError::Permission
-            | ShareError::Audience
+            ShareError::Audience
             | ShareError::Recipients
             | ShareError::Name
             | ShareError::Resource => Self::InvalidMessage,
@@ -219,9 +227,6 @@ impl SetRequest {
     /// # Errors
     /// Returns the first [`ShareError`] that makes the request unstorable.
     pub(super) fn normalize(mut self) -> Result<Self, ShareError> {
-        if self.permission != OPERATE {
-            return Err(ShareError::Permission);
-        }
         self.recipients.sort_unstable();
         self.recipients.dedup();
         if self.recipients.len() > MAX_RECIPIENTS {
@@ -239,6 +244,19 @@ impl SetRequest {
         }
         self.display_name = name(self.display_name)?;
         self.project_name = name(self.project_name)?;
+        // A task inbox needs a workspace, and an existing Agent never receives legacy access.
+        if self.resource_kind == ResourceKind::Agent
+            && !matches!(self.permission, ShareRole::Viewer | ShareRole::Collaborator)
+        {
+            return Err(ShareError::Resource);
+        }
+        if let ShareRole::Custom(access) = self.permission
+            && ((access.agents == AgentVisibility::Disabled
+                && (access.control == AgentControl::Own || access.create))
+                || (access.approve && access.control == AgentControl::Disabled))
+        {
+            return Err(ShareError::Resource);
+        }
         if self.scope().is_none() {
             return Err(ShareError::Resource);
         }
@@ -250,15 +268,31 @@ impl SetRequest {
         ShareScope::new(self.resource_kind, &self.resource_key)
     }
 
+    /// Removing a device lock must remain possible after a center downgrade.
+    pub(super) fn requires_verified_client(&self) -> bool {
+        matches!(self.required_device_id, DeviceUpdate::Set(Some(_)))
+    }
+
+    /// A new device constraint requires fresh admission even if the role stays the same.
+    pub(super) fn changes_admission(&self, setting: &Setting) -> bool {
+        setting.permission != self.permission
+            || matches!(
+                self.required_device_id, DeviceUpdate::Set(id) if id != setting.required_device_id
+            )
+    }
+
     /// Write this request over `setting`, returning whether anything published changed.
     pub(super) fn update(self, setting: &mut Setting) -> bool {
-        let changed = setting.permission != self.permission
-            || setting.audience != self.audience
+        if let DeviceUpdate::Set(id) = self.required_device_id {
+            setting.required_device_id = id;
+        }
+        // A local grant change disconnects guests but leaves the publication unchanged.
+        setting.permission = self.permission;
+        let changed = setting.audience != self.audience
             || setting.recipients != self.recipients
             || setting.display_name != self.display_name
             || setting.project_name != self.project_name;
         if changed {
-            setting.permission = self.permission;
             setting.audience = self.audience;
             setting.recipients = self.recipients;
             setting.display_name = self.display_name;
@@ -274,6 +308,10 @@ impl SetRequest {
     /// Create a new pending setting with a fresh setting ID and no center identity.
     pub(super) fn into_setting(self) -> Setting {
         Setting {
+            required_device_id: match self.required_device_id {
+                DeviceUpdate::Keep => None,
+                DeviceUpdate::Set(id) => id,
+            },
             resource_kind: self.resource_kind,
             resource_key: self.resource_key,
             group_id: self.group_id,

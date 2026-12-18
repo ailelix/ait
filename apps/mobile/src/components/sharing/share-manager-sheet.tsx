@@ -1,9 +1,15 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Text, View } from "react-native";
 import { StyleSheet, useUnistyles } from "react-native-unistyles";
-import { UserRound, Users } from "lucide-react-native";
+import { TriangleAlert, UserRound, Users } from "lucide-react-native";
 import { useTranslation } from "react-i18next";
-import type { ShareGroup, ShareResourceKind, ShareSetting } from "@ait/protocol/messages";
+import { ShareRole, changeRole } from "./share-permission";
+import type {
+  ShareGrant,
+  ShareGroup,
+  ShareResourceKind,
+  ShareSetting,
+} from "@ait/protocol/messages";
 import { AdaptiveModalSheet, type SheetHeader } from "@/components/adaptive-modal-sheet";
 import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/switch";
@@ -11,10 +17,11 @@ import { LoadingSpinner } from "@/components/ui/loading-spinner";
 import { HostPicker } from "@/components/hosts/host-picker";
 import { ComboboxTrigger } from "@/components/ui/combobox-trigger";
 import { useLocalDaemonServerId } from "@/hooks/use-is-local-daemon";
+import { useIsCompactFormFactor } from "@/constants/layout";
 import { isSharedResourceHost, useHostRuntimeClient, useHosts } from "@/runtime/host-runtime";
 import { useAccountState } from "@/runtime/account-state";
 import { openExternalUrl } from "@/utils/open-external-url";
-import { refreshOutgoingShares } from "@/sharing/share-lists";
+import { loadHostShares, refreshOutgoingShares } from "@/sharing/share-lists";
 import { useActiveWorkspaceSelection } from "@/stores/navigation-active-workspace-store";
 import { ShareInvitationForm } from "./share-invitation-form";
 
@@ -48,11 +55,13 @@ export function ShareManagerSheet({
         : t("sharing.resourceTitle"),
       subtitle: target ? (
         <Text style={styles.subtitle}>
-          {target.resourceKind === "node"
-            ? t("sharing.scopeHint.node")
-            : target.resourceKind === "project"
-              ? t("sharing.scopeHint.project")
-              : t("sharing.scopeHint.workspace")}
+          {target.resourceKind === "agent"
+            ? t("sharing.agentOnly")
+            : target.resourceKind === "node"
+              ? t("sharing.scopeHint.node")
+              : target.resourceKind === "project"
+                ? t("sharing.scopeHint.project")
+                : t("sharing.scopeHint.workspace")}
         </Text>
       ) : null,
     }),
@@ -65,6 +74,7 @@ export function ShareManagerSheet({
       header={header}
       onClose={onClose}
       desktopMaxWidth={480}
+      contentStyle={styles.content}
       testID="share-manager-sheet"
     >
       {visible && target ? (
@@ -80,6 +90,7 @@ export function ShareManagerSheet({
 function ShareManagerContent({ target: initialTarget }: { target: ShareResourceTarget }) {
   const { theme } = useUnistyles();
   const { t } = useTranslation();
+  const compact = useIsCompactFormFactor();
   const hosts = useHosts();
   const activeWorkspace = useActiveWorkspaceSelection();
   const localServerId = useLocalDaemonServerId();
@@ -117,6 +128,7 @@ function ShareManagerContent({ target: initialTarget }: { target: ShareResourceT
   const [hostPickerOpen, setHostPickerOpen] = useState(false);
   const hostPickerAnchorRef = useRef<View>(null);
   const [groups, setGroups] = useState<ShareGroup[]>([]);
+  const [initialRoles, setInitialRoles] = useState<Record<string, ShareGrant>>({});
   const [settings, setSettings] = useState<ShareSetting[]>([]);
   const [loadState, setLoadState] = useState<"loading" | "loaded" | "failed">("loading");
   const [pendingAudience, setPendingAudience] = useState<string | null>(null);
@@ -127,6 +139,10 @@ function ShareManagerContent({ target: initialTarget }: { target: ShareResourceT
   const direct = settings.find(
     (setting) => setting.audience === "people" && setting.state !== "revoked",
   );
+  const roles = [
+    ...settings.filter((s) => s.state !== "revoked").map((s) => s.permission),
+    ...Object.values(initialRoles),
+  ];
   const pendingDirectId = direct?.state === "pending" ? direct.settingId : null;
   const openHostPicker = useCallback(() => setHostPickerOpen(true), []);
   const selectHost = useCallback(
@@ -141,6 +157,7 @@ function ShareManagerContent({ target: initialTarget }: { target: ShareResourceT
     setLoadState("loading");
     setError(null);
     setGroups([]);
+    setInitialRoles({});
     setSettings([]);
     if (isGuest) {
       setError(t("sharing.ownerOnly"));
@@ -154,7 +171,7 @@ function ShareManagerContent({ target: initialTarget }: { target: ShareResourceT
     }
     void (async () => {
       try {
-        const result = await client.listShares();
+        const result = await loadHostShares(target.serverId, client);
         if (cancelled) return;
         setGroups(result.groups);
         setSettings(result.shares.filter((setting) => sameResource(setting, target)));
@@ -185,7 +202,7 @@ function ShareManagerContent({ target: initialTarget }: { target: ShareResourceT
     let timer: ReturnType<typeof setTimeout>;
     const check = async () => {
       try {
-        const result = await client.listShares();
+        const result = await loadHostShares(target.serverId, client);
         if (cancelled) return;
         const updated = result.shares.find((setting) => setting.settingId === pendingDirectId);
         if (updated?.state !== "pending") {
@@ -210,14 +227,14 @@ function ShareManagerContent({ target: initialTarget }: { target: ShareResourceT
   }, [client, pendingAudience, pendingDirectId, target.serverId]);
 
   const toggleShare = useCallback(
-    async (groupId?: string) => {
+    async (groupId?: string, permission?: ShareGrant) => {
       if (!client || isGuest || pendingAudience) return;
       const matches = (setting: ShareSetting) => (setting.groupId ?? undefined) === groupId;
       const existing = settings.find((setting) => matches(setting) && setting.state !== "revoked");
       setPendingAudience(groupId ?? "people");
       setError(null);
       try {
-        if (existing) {
+        if (existing && !permission) {
           await client.removeShare({
             resourceKind: target.resourceKind,
             resourceKey: target.resourceKey,
@@ -225,12 +242,22 @@ function ShareManagerContent({ target: initialTarget }: { target: ShareResourceT
           });
           setSettings((current) => current.filter((setting) => !matches(setting)));
         } else {
-          const result = await client.setShare({
-            resourceKind: target.resourceKind,
-            resourceKey: target.resourceKey,
-            ...(groupId ? { groupId } : { audience: "people" }),
-            displayName: target.displayName,
-            projectName: target.projectName,
+          const result = await client.setShare(
+            existing && permission
+              ? changeRole(existing, permission)
+              : {
+                  resourceKind: target.resourceKind,
+                  resourceKey: target.resourceKey,
+                  ...(groupId ? { groupId } : { audience: "people" }),
+                  ...(permission ? { permission } : {}),
+                  displayName: target.displayName,
+                  projectName: target.projectName,
+                },
+          );
+          setInitialRoles((roles) => {
+            const next = { ...roles };
+            delete next[groupId ?? "people"];
+            return next;
           });
           setSettings((current) => [
             ...current.filter((setting) => !matches(setting)),
@@ -296,9 +323,7 @@ function ShareManagerContent({ target: initialTarget }: { target: ShareResourceT
       ) : loadState === "loaded" ? (
         <View style={styles.groupList}>
           <View style={styles.groupRow}>
-            <View style={styles.groupIcon}>
-              <UserRound size={16} color={theme.colors.foregroundMuted} />
-            </View>
+            <UserRound size={16} color={theme.colors.foregroundMuted} />
             <View style={styles.groupCopy}>
               <Text style={styles.groupName}>{t("sharing.direct")}</Text>
               <Text style={styles.groupMeta}>
@@ -309,22 +334,40 @@ function ShareManagerContent({ target: initialTarget }: { target: ShareResourceT
                     : direct?.state === "rejected"
                       ? direct.code === "direct_shares_unsupported"
                         ? t("sharing.directUnsupported")
-                        : t("sharing.status.rejected", { code: direct.code ?? "rejected" })
+                        : direct.code === "agent_shares_unsupported"
+                          ? t("sharing.agentUnsupported")
+                          : t("sharing.status.rejected", { code: direct.code ?? "rejected" })
                       : t("sharing.directHint")}
               </Text>
             </View>
+            <ShareRole
+              setting={
+                direct ?? {
+                  resourceKind: target.resourceKind,
+                  settingId: "people",
+                  permission: initialRoles.people ?? "viewer",
+                }
+              }
+              disabled={pendingAudience !== null}
+              onChange={(permission) => {
+                if (direct) void toggleShare(undefined, permission);
+                else setInitialRoles((roles) => ({ ...roles, people: permission }));
+              }}
+            />
             {pendingAudience === "people" ? (
               <LoadingSpinner size="small" color={theme.colors.foregroundMuted} />
             ) : null}
             <Switch
               value={Boolean(direct)}
               disabled={pendingAudience !== null}
-              onValueChange={() => void toggleShare()}
+              onValueChange={() =>
+                void toggleShare(undefined, direct ? undefined : initialRoles.people)
+              }
               accessibilityLabel={t("sharing.direct")}
             />
           </View>
           {direct?.state === "accepted" && direct.shareId ? (
-            <View style={styles.invitationActions}>
+            <View style={[styles.invitationActions, compact && styles.invitationActionsCompact]}>
               {signedIn ? (
                 <ShareInvitationForm
                   key={JSON.stringify([center, accountId, direct.shareId])}
@@ -336,6 +379,7 @@ function ShareManagerContent({ target: initialTarget }: { target: ShareResourceT
               )}
               <Button
                 style={styles.manageInvitations}
+                textStyle={[styles.groupMeta, styles.link]}
                 variant="ghost"
                 size="sm"
                 onPress={openInvitations}
@@ -344,27 +388,23 @@ function ShareManagerContent({ target: initialTarget }: { target: ShareResourceT
               </Button>
             </View>
           ) : null}
-        </View>
-      ) : null}
-      {loadState === "loaded" && groups.length ? (
-        <View style={styles.groupList}>
           {groups.map((group) => {
             const setting = settings.find(
               (candidate) => candidate.groupId === group.groupId && candidate.state !== "revoked",
             );
             const selected = Boolean(setting);
             return (
-              <View key={group.groupId} style={styles.groupRow}>
-                <View style={styles.groupIcon}>
-                  <Users size={16} color={theme.colors.foregroundMuted} />
-                </View>
+              <View key={group.groupId} style={[styles.groupRow, styles.divider]}>
+                <Users size={16} color={theme.colors.foregroundMuted} />
                 <View style={styles.groupCopy}>
                   <Text style={styles.groupName}>{group.name}</Text>
                   <Text style={styles.groupMeta}>
                     {setting?.state === "accepted"
                       ? t("sharing.status.shared")
                       : setting?.state === "rejected"
-                        ? t("sharing.status.rejected", { code: setting.code ?? "rejected" })
+                        ? setting.code === "agent_shares_unsupported"
+                          ? t("sharing.agentUnsupported")
+                          : t("sharing.status.rejected", { code: setting.code ?? "rejected" })
                         : setting
                           ? t("sharing.status.waiting")
                           : group.myRole === "admin"
@@ -372,13 +412,32 @@ function ShareManagerContent({ target: initialTarget }: { target: ShareResourceT
                             : t("sharing.status.groupMember")}
                   </Text>
                 </View>
+                <ShareRole
+                  setting={
+                    setting ?? {
+                      resourceKind: target.resourceKind,
+                      settingId: group.groupId,
+                      permission: initialRoles[group.groupId] ?? "viewer",
+                    }
+                  }
+                  disabled={pendingAudience !== null}
+                  onChange={(permission) => {
+                    if (setting) void toggleShare(group.groupId, permission);
+                    else setInitialRoles((roles) => ({ ...roles, [group.groupId]: permission }));
+                  }}
+                />
                 {pendingAudience === group.groupId ? (
                   <LoadingSpinner size="small" color={theme.colors.foregroundMuted} />
                 ) : null}
                 <Switch
                   value={selected}
                   disabled={pendingAudience !== null}
-                  onValueChange={() => void toggleShare(group.groupId)}
+                  onValueChange={() =>
+                    void toggleShare(
+                      group.groupId,
+                      setting ? undefined : initialRoles[group.groupId],
+                    )
+                  }
                   accessibilityLabel={group.name}
                   testID={`share-group-${group.groupId}`}
                 />
@@ -387,15 +446,35 @@ function ShareManagerContent({ target: initialTarget }: { target: ShareResourceT
           })}
         </View>
       ) : null}
+      {roles.some((role) =>
+        typeof role === "string"
+          ? role !== "viewer"
+          : role.custom.create || role.custom.control === "own" || role.custom.terminal === "edit",
+      ) ? (
+        <View style={styles.riskSection}>
+          {target.resourceKind === "agent" ? (
+            <Text style={styles.description}>{t("sharing.agentWrite")}</Text>
+          ) : null}
+          <View style={styles.riskCallout}>
+            <TriangleAlert size={14} color={theme.colors.statusWarning} style={styles.riskIcon} />
+            <Text style={styles.warning}>
+              {t(roles.includes("submitter") ? "sharing.submitRisk" : "sharing.writeRisk")}
+            </Text>
+          </View>
+        </View>
+      ) : null}
+      <Text style={styles.groupMeta}>{t("sharing.defaultRole")}</Text>
       {error ? <Text style={styles.error}>{error}</Text> : null}
     </View>
   );
 }
 
 const styles = StyleSheet.create((theme) => ({
+  link: { color: theme.colors.accentText },
+  warning: { flex: 1, fontSize: theme.fontSize.sm, color: theme.colors.statusWarning },
+  content: { paddingTop: 6, paddingBottom: 18, paddingHorizontal: 20 },
   body: {
     gap: theme.spacing[4],
-    paddingBottom: theme.spacing[2],
   },
   subtitle: {
     color: theme.colors.foregroundMuted,
@@ -430,26 +509,18 @@ const styles = StyleSheet.create((theme) => ({
     overflow: "hidden",
     borderWidth: 1,
     borderColor: theme.colors.border,
+    backgroundColor: theme.colors.surface1,
     borderRadius: theme.borderRadius.xl,
   },
   groupRow: {
-    minHeight: 64,
+    minHeight: 62,
     flexDirection: "row",
     alignItems: "center",
     gap: theme.spacing[3],
     paddingHorizontal: theme.spacing[3],
     paddingVertical: theme.spacing[2],
-    borderBottomWidth: 1,
-    borderBottomColor: theme.colors.border,
   },
-  groupIcon: {
-    width: 32,
-    height: 32,
-    alignItems: "center",
-    justifyContent: "center",
-    borderRadius: theme.borderRadius.lg,
-    backgroundColor: theme.colors.surface3,
-  },
+  divider: { borderTopWidth: 1, borderTopColor: theme.colors.border },
   groupCopy: {
     minWidth: 0,
     flex: 1,
@@ -466,13 +537,33 @@ const styles = StyleSheet.create((theme) => ({
   },
   invitationActions: {
     gap: theme.spacing[2],
-    padding: theme.spacing[3],
+    paddingHorizontal: 12,
+    paddingStart: 56,
+    paddingBottom: 12,
+  },
+  invitationActionsCompact: {
+    paddingStart: 12,
+  },
+  riskSection: {
+    gap: theme.spacing[2],
+  },
+  riskCallout: {
+    flexDirection: "row",
+    alignItems: "flex-start",
+    gap: 8,
+  },
+  riskIcon: {
+    marginTop: 2,
+    flexShrink: 0,
   },
   manageInvitations: {
     alignSelf: "flex-start",
+    paddingHorizontal: 0,
+    minHeight: 20,
+    height: 20,
   },
   error: {
-    color: theme.colors.destructive,
+    color: theme.colors.statusDanger,
     fontSize: theme.fontSize.sm,
   },
 }));
