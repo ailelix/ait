@@ -46,6 +46,7 @@ PR 不提交生成部分，合并到 main 后由工作流重新生成，其间�
 
 ## Daemon 与协议
 
+- [ADR-1112：macOS 主机报告内核内存压力](daemon/adr-1112-macos-memory-pressure.md)
 - [ADR-1080：注入的 Agent MCP 使用每个会话一个的 Agent 令牌，调用者由令牌决定](daemon/adr-1080-per-agent-mcp-tokens.md)
 - [ADR-1048：分享角色、访客访问规则与输入署名](daemon/adr-1048-share-permissions.md)
 - [ADR-1042：同一工作区的访客归属与个人已读](daemon/adr-1042-hub-collaboration.md)（经 [ADR-1048](daemon/adr-1048-share-permissions.md) 修订）
@@ -63,7 +64,7 @@ PR 不提交生成部分，合并到 main 后由工作流重新生成，其间�
 - [ADR-291：单连接的活动心跳允许过载丢弃](daemon/adr-291-best-effort-activity-heartbeats.md)
 - [ADR-288：Agent 状态延迟写入 `agents.json`，启动时由 Timeline 补齐](daemon/adr-288-deferred-agent-status-writes.md)
 - [ADR-282：单连接能力提议预算随方法目录扩容](daemon/adr-282-single-connection-capability-budget.md)
-- [ADR-247：按需采样主机资源并在侧栏展示](daemon/adr-247-host-resource-monitor.md)（经 [ADR-313](daemon/adr-313-connection-cleanup-and-sampling.md) 修订）
+- [ADR-247：按需采样主机资源并在侧栏展示](daemon/adr-247-host-resource-monitor.md)（经 [ADR-313](daemon/adr-313-connection-cleanup-and-sampling.md)、[ADR-1112](daemon/adr-1112-macos-memory-pressure.md) 修订）
 - [ADR-208：群组内资源共享与访客会话](daemon/adr-208-workspace-share-guests.md)（经 [ADR-315](daemon/adr-315-direct-share-recipients.md)、[ADR-1042](daemon/adr-1042-hub-collaboration.md)、[ADR-1048](daemon/adr-1048-share-permissions.md) 修订）
 - [ADR-203：MCP 的可选 Unix socket 监听](daemon/adr-203-mcp-unix-socket.md)
 - [ADR-201：daemon 统一拥有节点发布与机器授权](daemon/adr-201-daemon-owned-publication.md)（经 [ADR-218](clients/adr-218-hub-feature-negotiation.md)、[ADR-319](daemon/adr-319-daemon-official-entry.md) 修订）
