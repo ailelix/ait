@@ -46,6 +46,7 @@ PR 不提交生成部分，合并到 main 后由工作流重新生成，其间�
 
 ## Daemon 与协议
 
+- [ADR-1133：能力清单与 feature 不再按服务安装筛选](daemon/adr-1133-capabilities-without-installation-filter.md)
 - [ADR-1112：macOS 主机报告内核内存压力](daemon/adr-1112-macos-memory-pressure.md)
 - [ADR-1080：注入的 Agent MCP 使用每个会话一个的 Agent 令牌，调用者由令牌决定](daemon/adr-1080-per-agent-mcp-tokens.md)
 - [ADR-1048：分享角色、访客访问规则与输入署名](daemon/adr-1048-share-permissions.md)
@@ -83,13 +84,13 @@ PR 不提交生成部分，合并到 main 后由工作流重新生成，其间�
 - [ADR-112：file 瘦身为 persistence，宿主专用文件归 daemon](daemon/adr-112-persistence-crate.md)（经 [ADR-294](daemon/adr-294-sqlite-creation-receipts.md) 修订）
 - [ADR-111：纯业务数据归 domain，连接协议并入 model::server](daemon/adr-111-domain-values-and-server-protocol.md)
 - [ADR-109：本地故障证据与 Harness 日志采集](daemon/adr-109-local-incident-evidence.md)（经 [ADR-112](daemon/adr-112-persistence-crate.md)、[ADR-299](providers/adr-299-runtime-reads-adapter-capabilities.md) 修订）
-- [ADR-108：Relay RPC 与基础连接方法归所属 crate](daemon/adr-108-relay-rpc-and-metadata-connection-methods.md)
+- [ADR-108：Relay RPC 与基础连接方法归所属 crate](daemon/adr-108-relay-rpc-and-metadata-connection-methods.md)（经 [ADR-1133](daemon/adr-1133-capabilities-without-installation-filter.md) 修订）
 - [ADR-107：共享组件直接从所属 crate 导入](daemon/adr-107-direct-imports-from-owning-crates.md)（经 [ADR-112](daemon/adr-112-persistence-crate.md)、[ADR-270](providers/adr-270-provider-crate-family.md) 修订）
 - [ADR-106：具体文件持久化归 file，model 仅声明契约](daemon/adr-106-concrete-file-persistence.md)（经 [ADR-107](daemon/adr-107-direct-imports-from-owning-crates.md)、[ADR-111](daemon/adr-111-domain-values-and-server-protocol.md)、[ADR-112](daemon/adr-112-persistence-crate.md)、[ADR-210](providers/adr-210-committed-runtime-read-snapshots.md)、[ADR-294](daemon/adr-294-sqlite-creation-receipts.md) 修订）
 - [ADR-105：File 工具、通用 Registry 与启动配置独立成 crate](daemon/adr-105-file-tools-and-startup-config.md)（经 [ADR-106](daemon/adr-106-concrete-file-persistence.md)、[ADR-112](daemon/adr-112-persistence-crate.md) 修订）
 - [ADR-103：Terminal 仅依赖 model 的共享契约](daemon/adr-103-terminal-model-dependency.md)（经 [ADR-111](daemon/adr-111-domain-values-and-server-protocol.md) 修订）
-- [ADR-100：功能 crate 作为完整服务安装](daemon/adr-100-crate-level-service-installation.md)（经 [ADR-108](daemon/adr-108-relay-rpc-and-metadata-connection-methods.md)、[ADR-129](providers/adr-129-provider-owned-skills.md)、[ADR-130](workspace/adr-130-workspace-methods-owned-by-metadata.md) 修订）
-- [ADR-095：组件自行声明方法元数据](daemon/adr-095-component-method-declarations.md)（经 [ADR-100](daemon/adr-100-crate-level-service-installation.md) 修订）
+- [ADR-100：功能 crate 作为完整服务安装](daemon/adr-100-crate-level-service-installation.md)（经 [ADR-108](daemon/adr-108-relay-rpc-and-metadata-connection-methods.md)、[ADR-129](providers/adr-129-provider-owned-skills.md)、[ADR-130](workspace/adr-130-workspace-methods-owned-by-metadata.md)、[ADR-1133](daemon/adr-1133-capabilities-without-installation-filter.md) 修订）
+- [ADR-095：组件自行声明方法元数据](daemon/adr-095-component-method-declarations.md)（经 [ADR-100](daemon/adr-100-crate-level-service-installation.md)、[ADR-1133](daemon/adr-1133-capabilities-without-installation-filter.md) 修订）
 - [ADR-093：以可消费 Context 逐级处理请求](daemon/adr-093-consumable-request-context.md)
 - [ADR-072：Workspace 名称与当前文档边界](daemon/adr-072-workspace-names-and-documentation.md)（经 [ADR-111](daemon/adr-111-domain-values-and-server-protocol.md)、[ADR-112](daemon/adr-112-persistence-crate.md)、[ADR-273](providers/adr-273-provider-crate-directory.md) 修订）
 - [ADR-064：默认离线语音与模型准备](daemon/adr-064-offline-speech.md)（经 [ADR-191](providers/adr-191-codex-native-realtime-voice.md) 修订）
