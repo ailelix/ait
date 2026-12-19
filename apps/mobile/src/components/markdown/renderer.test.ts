@@ -208,6 +208,41 @@ it("lets the engine own code boundaries while classifying candidate values", asy
   ]);
 });
 
+describe("bare links in Chinese prose", () => {
+  it.each([
+    [
+      "PR 已创建：https://github.com/ait-app/ait/pull/1131。现在等待 CI。",
+      ["https://github.com/ait-app/ait/pull/1131"],
+    ],
+    ["见https://example.com/a?b=1，然后", ["https://example.com/a?b=1"]],
+    ["（https://example.com/x）", ["https://example.com/x"]],
+    ["打开 https://例子.中国/文档/说明 看看", ["https://例子.中国/文档/说明"]],
+    ["“https://example.com/q”…", ["https://example.com/q"]],
+    ["CI 进行中（changes/lint/ui/mobile-unit 已通过）", ["changes/lint/ui/mobile-unit"]],
+    ["改了：docs/说明.md。", ["docs/说明.md"]],
+  ])("stops at full-width punctuation: %s", async (source, urls) => {
+    const prepared = prepareMarkdownSource(source, "/repo");
+    const tree = recognizeTextLinks(
+      await parseMarkdown(prepared.render()),
+      prepared.linkRecognition.text,
+      prepared.linkRecognition.inlineCode,
+    );
+    const links: string[] = [];
+    function collect(node: ASTNode) {
+      if (node.type === "Link") links.push(String(node.attributes?.url));
+      node.children?.forEach(collect);
+    }
+    collect(tree);
+    expect(links).toEqual(urls);
+  });
+
+  it("does not take full-width punctuation into an inline-code URL", () => {
+    const prepared = prepareMarkdownSource("`https://example.com/a`");
+    expect(prepared.linkRecognition.inlineCode?.test("https://example.com/a。")).toBe(false);
+    expect(prepared.linkRecognition.inlineCode?.test("https://example.com/中文")).toBe(true);
+  });
+});
+
 describe("bare URLs with Markdown delimiters", () => {
   it.each(["_", "__", "**", "~~"])("keeps surrounding %s outside the destination", async (mark) => {
     const url = "https://example.com/d?a=$__all&b=$__all";

@@ -14,9 +14,14 @@ import type { Link, Nodes, Paragraph, PhrasingContent, Root } from "mdast";
 
 // Keep this regex in the syntax shared by JavaScript, ICU and java.util.regex.
 // The Unicode flag makes Metro expand it to escapes rejected by native engines.
-const PATH_CHARACTER = String.raw`[a-zA-Z0-9\u0080-\uFFFF_@.%+-]`;
+// Full-width and CJK punctuation ends a bare URL or path, so "见 https://a.com/1。下一句"
+// links `https://a.com/1`. Other non-ASCII text, such as Chinese names, stays inside.
+const CJK_PUNCTUATION = String.raw`\u00B7\u2014\u2015\u2018\u2019\u201C\u201D\u2026\u3000-\u303F\u30FB\uFE10-\uFE1F\uFE30-\uFE6F\uFF00-\uFFEF`;
+const NON_ASCII_WORD = String.raw`[^\x00-\x7F${CJK_PUNCTUATION}]`;
+const BARE_URL = String.raw`https?://[^\s<>${CJK_PUNCTUATION}]+`;
+const PATH_CHARACTER = String.raw`(?:[a-zA-Z0-9_@.%+-]|${NON_ASCII_WORD})`;
 const PATH_LETTER = String.raw`[a-zA-Z]`;
-const PATH_SEGMENT = String.raw`${PATH_CHARACTER}*[a-zA-Z0-9\u0080-\uFFFF_@%+-]`;
+const PATH_SEGMENT = String.raw`${PATH_CHARACTER}*(?:[a-zA-Z0-9_@%+-]|${NON_ASCII_WORD})`;
 const LINE_SUFFIX = String.raw`(?::\d+(?::\d+)?(?:-\d+(?::\d+)?)?)?`;
 const FILE_EXTENSIONS = [...ASSISTANT_FILE_EXTENSIONS]
   .map((extension) => extension.replace(/[a-z]/g, (letter) => `[${letter}${letter.toUpperCase()}]`))
@@ -31,7 +36,7 @@ const PROSE_PATH = String.raw`(?:${PATH_PREFIX}${HAS_PATH_LETTER}${SEPARATED_PAT
 function createFilePattern(path: string): RegExp {
   // The native adapter mistakes a literal + in lookbehind for a quantifier; use its hex escape.
   return new RegExp(
-    String.raw`(?:https?://[^\s<>]+|(?<![a-zA-Z0-9\u0080-\uFFFF_@.%\x2b~:/\\-])(?:${path}|${FILE_NAME})${LINE_SUFFIX}(?![a-zA-Z0-9\u0080-\uFFFF_@%+:/\\-]|\.${PATH_CHARACTER}))`,
+    String.raw`(?:${BARE_URL}|(?<!(?:[a-zA-Z0-9_@.%\x2b~:/\\-]|${NON_ASCII_WORD}))(?:${path}|${FILE_NAME})${LINE_SUFFIX}(?![a-zA-Z0-9_@%+:/\\-]|${NON_ASCII_WORD}|\.${PATH_CHARACTER}))`,
     "g",
   );
 }
@@ -47,7 +52,7 @@ function linkMetadata(inlineCodePaths: ReadonlySet<string>) {
     linkRecognition: {
       text: FILE_PATTERN,
       inlineCode: new RegExp(
-        String.raw`^(?:https?://[^\s<>]+${alternatives.length ? `|${alternatives.join("|")}` : ""})$`,
+        String.raw`^(?:${BARE_URL}${alternatives.length ? `|${alternatives.join("|")}` : ""})$`,
       ),
     },
     linkSource: markdownLinkSource,
