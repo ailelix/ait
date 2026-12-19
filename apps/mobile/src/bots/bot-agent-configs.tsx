@@ -13,6 +13,7 @@ import {
   formatAgentModeLabel,
   formatThinkingOptionLabel,
 } from "@/agent-controls/labels";
+import { expandRoleOptions } from "@/agent-controls/model-presets";
 import { SettingsRow } from "@/components/settings";
 import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/switch";
@@ -117,7 +118,9 @@ function AgentEditor({
       if (!client) throw new Error(t("bots.disconnected"));
       const response = await client.listProviderFeatures(request);
       if (response.error) throw new Error(response.error);
-      return response.features ?? [];
+      return (response.features ?? []).map((feature) =>
+        feature.type === "select" ? { ...feature, options: expandRoleOptions(feature) } : feature,
+      );
     },
   });
   const features = ready ? (query.data ?? []) : [];
