@@ -276,6 +276,7 @@ PR 不提交生成部分，合并到 main 后由工作流重新生成，其间�
 
 ## 客户端、连接与品牌
 
+- [ADR-1159：Cargo 构建的 daemon 可执行文件也命名为 aitd](clients/adr-1159-cargo-daemon-binary-aitd.md)
 - [ADR-341：桌面应用更新不中断运行中的 Agent](clients/adr-341-desktop-daemon-survives-app-updates.md)（经 [ADR-345](daemon/adr-345-terminal-host-outlives-daemon.md) 修订）
 - [ADR-336：同一账号的 Ait Desktop 通过 Hub 协商远程桌面](clients/adr-336-remote-desktop.md)
 - [ADR-334：COS 上传拆分为独立工作流](clients/adr-334-cos-upload-workflow.md)
@@ -295,7 +296,7 @@ PR 不提交生成部分，合并到 main 后由工作流重新生成，其间�
 - [ADR-218：Hub feature 协商收敛在线连接](clients/adr-218-hub-feature-negotiation.md)（经 [ADR-305](daemon/adr-305-cross-host-mcp-peer-sessions.md)、[ADR-306](bot/adr-306-shared-bot-context-and-chat-reception.md)、[ADR-314](clients/adr-314-hub-cross-dp-routing.md)、[ADR-326](clients/adr-326-hub-only-account-downloads.md)、[ADR-1002](daemon/adr-1002-websocket-frame-compression.md) 修订）
 - [ADR-216：默认数据目录统一为 `~/.ait`](clients/adr-216-default-data-directory-ait.md)
 - [ADR-214：客户端 Workspace Bot 标签页 v2](clients/adr-214-workspace-bot-tab-v2.md)（经 [ADR-215](bot/adr-215-bot-permissions-and-scoped-mcp.md)、[ADR-221](bot/adr-221-read-only-bot-session-inspection.md) 修订）
-- [ADR-212：打包的 daemon 可执行文件统一命名为 aitd](clients/adr-212-packaged-daemon-name-aitd.md)
+- [ADR-212：打包的 daemon 可执行文件统一命名为 aitd](clients/adr-212-packaged-daemon-name-aitd.md)（经 [ADR-1159](clients/adr-1159-cargo-daemon-binary-aitd.md) 修订）
 - [ADR-211：SDK 原生使用 daemon 协议](clients/adr-211-sdk-native-daemon-protocol.md)（经 [ADR-218](clients/adr-218-hub-feature-negotiation.md) 修订）
 - [ADR-207：桌面 daemon 就绪探测与进程生命周期分离](clients/adr-207-desktop-daemon-readiness-ownership.md)
 - [ADR-204：在线业务连接只使用 Hub](clients/adr-204-hub-only-online-business-transport.md)（经 [ADR-218](clients/adr-218-hub-feature-negotiation.md)、[ADR-314](clients/adr-314-hub-cross-dp-routing.md)、[ADR-326](clients/adr-326-hub-only-account-downloads.md) 修订）
