@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- **Oh My Pi** turns that stop producing output now fail after ten minutes instead of
+  staying running forever. Extension requests Ait cannot show are cancelled so they no
+  longer leave the turn waiting.
 - Select text in a conversation and right-click it to **Quote** it. The passage is attached to
   your next message, beside what you have typed, and the agent receives it marked as a quote.
   Desktop and web only.
