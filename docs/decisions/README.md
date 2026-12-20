@@ -109,6 +109,7 @@ PR 不提交生成部分，合并到 main 后由工作流重新生成，其间�
 
 ## 工作区、文件与 Git
 
+- [ADR-1161：大 Diff 批量读取快照、按文件复用，超预算时按文件降级](workspace/adr-1161-large-diff-loading.md)
 - [ADR-1160：跨多个 Project 的 super workspace](workspace/adr-1160-super-workspace.md)
 - [ADR-1143：沙箱化 Agent 不可读取 daemon 数据目录](workspace/adr-1143-sandbox-daemon-state-read-boundary.md)
 - [ADR-1129：Workspace 目录和 PR 面板共享 Host 的当前 PR 观测](workspace/adr-1129-shared-checkout-pr-status.md)
@@ -146,7 +147,7 @@ PR 不提交生成部分，合并到 main 后由工作流重新生成，其间�
 - [ADR-083：工作区重置到 origin 的最新默认分支](workspace/adr-083-reset-workspace-to-origin-default.md)（经 [ADR-092](workspace/adr-092-reset-same-named-remote-branch.md)、[ADR-293](workspace/adr-293-archive-in-workspace-menu-reset-recommendation.md)、[ADR-330](workspace/adr-330-workspace-base-branch-record.md) 修订）
 - [ADR-082：Workspace 可空字段使用单级 Option](workspace/adr-082-canonical-nullable-workspace-fields.md)
 - [ADR-081：由状态变更唤醒 Workspace 与 Agent 目录订阅](workspace/adr-081-directory-change-push.md)（经 [ADR-126](workspace/adr-126-workspace-target-read.md)、[ADR-156](clients/adr-156-setup-and-activity-events.md)、[ADR-210](providers/adr-210-committed-runtime-read-snapshots.md) 修订）
-- [ADR-071：在 Rust checkout adapter 生成 Diff 语法 token](workspace/adr-071-checkout-diff-syntax-highlighting.md)
+- [ADR-071：在 Rust checkout adapter 生成 Diff 语法 token](workspace/adr-071-checkout-diff-syntax-highlighting.md)（经 [ADR-1161](workspace/adr-1161-large-diff-loading.md) 修订）
 - [ADR-069：活跃工作区的后台 Git fetch](workspace/adr-069-background-git-fetch.md)（经 [ADR-083](workspace/adr-083-reset-workspace-to-origin-default.md)、[ADR-104](workspace/adr-104-filesystem-model-collaboration.md)、[ADR-324](workspace/adr-324-checkout-status-push-from-runtime-cache.md) 修订）
 - [ADR-068：Workspace 侧边栏运行时摘要](workspace/adr-068-workspace-runtime-summaries.md)（经 [ADR-104](workspace/adr-104-filesystem-model-collaboration.md)、[ADR-113](workspace/adr-113-filesystem-capability-groups.md)、[ADR-217](workspace/adr-217-event-driven-workspace-runtime.md) 修订）
 - [ADR-066：通过 glab 支持 GitLab Forge](workspace/adr-066-gitlab-forge.md)（经 [ADR-287](bot/adr-287-ticket-pull-request-follow-and-answers.md)、[ADR-1008](workspace/adr-1008-cnb-forge.md) 修订）
