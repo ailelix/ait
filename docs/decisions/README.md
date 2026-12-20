@@ -46,6 +46,7 @@ PR 不提交生成部分，合并到 main 后由工作流重新生成，其间�
 
 ## Daemon 与协议
 
+- [ADR-1154：Context 持有 Runtime 与 Outbound，去掉生命周期参数](daemon/adr-1154-owned-context-resources.md)
 - [ADR-1144：bot、provider、metadata 内部执行表按方法分段匹配](daemon/adr-1144-segmented-service-tables.md)
 - [ADR-1135：按方法名分段逐级路由请求](daemon/adr-1135-segmented-method-routing.md)（经 [ADR-1144](daemon/adr-1144-segmented-service-tables.md) 修订）
 - [ADR-1133：能力清单与 feature 不再按服务安装筛选](daemon/adr-1133-capabilities-without-installation-filter.md)
@@ -100,7 +101,7 @@ PR 不提交生成部分，合并到 main 后由工作流重新生成，其间�
 - [ADR-045：移除 Hub、Chat 与 Loop 接口](daemon/adr-045-remove-hub-chat-loop.md)（经 [ADR-233](bot/adr-233-webhook-channel-center-endpoints.md) 修订）
 - [ADR-042：连接级语音、听写与双后端](daemon/adr-042-daemon-voice.md)（经 [ADR-191](providers/adr-191-codex-native-realtime-voice.md) 修订）
 - [ADR-038：protocol 仅依赖公共 model](daemon/adr-038-daemon-protocol-dependencies.md)（已由 [ADR-111](daemon/adr-111-domain-values-and-server-protocol.md) 取代）
-- [ADR-037：公共 Context 与具体 crate 分发](daemon/adr-037-daemon-model-context.md)（经 [ADR-038](daemon/adr-038-daemon-protocol-dependencies.md)、[ADR-093](daemon/adr-093-consumable-request-context.md) 修订）
+- [ADR-037：公共 Context 与具体 crate 分发](daemon/adr-037-daemon-model-context.md)（经 [ADR-038](daemon/adr-038-daemon-protocol-dependencies.md)、[ADR-093](daemon/adr-093-consumable-request-context.md)、[ADR-1154](daemon/adr-1154-owned-context-resources.md) 修订）
 - [ADR-036：请求先进入所属 crate 再分发到能力组](daemon/adr-036-daemon-crate-dispatch.md)（经 [ADR-037](daemon/adr-037-daemon-model-context.md)、[ADR-093](daemon/adr-093-consumable-request-context.md) 修订）
 - [ADR-035：能力分组与安装规则归所属 server crate](daemon/adr-035-daemon-capability-groups.md)（经 [ADR-036](daemon/adr-036-daemon-crate-dispatch.md)、[ADR-100](daemon/adr-100-crate-level-service-installation.md) 修订）
 - [ADR-033：独立 terminal 与完整 Terminal 方法分组](daemon/adr-033-daemon-terminal.md)（经 [ADR-035](daemon/adr-035-daemon-capability-groups.md)、[ADR-037](daemon/adr-037-daemon-model-context.md)、[ADR-345](daemon/adr-345-terminal-host-outlives-daemon.md) 修订）
