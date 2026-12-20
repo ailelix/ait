@@ -9,6 +9,11 @@
   above your other projects. Archiving one removes all of its worktrees from disk; the branches
   stay in each repository. The Host daemon must be updated as well.
 
+- Large diffs in **Changes** load much faster, and a diff too large to send at once no longer
+  turns into an empty "too large" message: the largest files show only their names and line
+  counts while every other file keeps its content. While Changes stays open, files that did
+  not change since the last refresh are no longer read and highlighted again.
+
 - In **Host settings → Workspaces**, you can replace `git worktree` with a compatible Git
   subcommand such as `git cow`. Enter just `cow`. Ait keeps all arguments unchanged.
 
