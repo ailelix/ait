@@ -12,6 +12,10 @@
   above your other projects. Archiving one removes all of its worktrees from disk; the branches
   stay in each repository. The Host daemon must be updated as well.
 
+- Self-contained Codex visualizations now appear directly in replies. Use their controls in
+  the conversation or open them full screen to zoom in. Your selections stay in place when
+  you switch views. If Ait cannot load a preview, it shows a file link.
+
 - On Linux, Agents in sandboxed and read-only workspaces could stop mid-turn when the Host
   reclaimed an idle worker thread. Update the Host daemon to get the fix.
 
