@@ -46,6 +46,7 @@ PR 不提交生成部分，合并到 main 后由工作流重新生成，其间�
 
 ## Daemon 与协议
 
+- [ADR-1175：API 只接受完整服务，测试使用离线服务](daemon/adr-1175-complete-services-and-offline-test-services.md)
 - [ADR-1162：客户端事件分段路由，组件内部改用封闭的操作枚举](daemon/adr-1162-segmented-events-and-closed-operations.md)
 - [ADR-1154：Context 持有 Runtime 与 Outbound，去掉生命周期参数](daemon/adr-1154-owned-context-resources.md)
 - [ADR-1144：bot、provider、metadata 内部执行表按方法分段匹配](daemon/adr-1144-segmented-service-tables.md)（经 [ADR-1162](daemon/adr-1162-segmented-events-and-closed-operations.md) 修订）
@@ -93,7 +94,7 @@ PR 不提交生成部分，合并到 main 后由工作流重新生成，其间�
 - [ADR-106：具体文件持久化归 file，model 仅声明契约](daemon/adr-106-concrete-file-persistence.md)（经 [ADR-107](daemon/adr-107-direct-imports-from-owning-crates.md)、[ADR-111](daemon/adr-111-domain-values-and-server-protocol.md)、[ADR-112](daemon/adr-112-persistence-crate.md)、[ADR-210](providers/adr-210-committed-runtime-read-snapshots.md)、[ADR-294](daemon/adr-294-sqlite-creation-receipts.md) 修订）
 - [ADR-105：File 工具、通用 Registry 与启动配置独立成 crate](daemon/adr-105-file-tools-and-startup-config.md)（经 [ADR-106](daemon/adr-106-concrete-file-persistence.md)、[ADR-112](daemon/adr-112-persistence-crate.md) 修订）
 - [ADR-103：Terminal 仅依赖 model 的共享契约](daemon/adr-103-terminal-model-dependency.md)（经 [ADR-111](daemon/adr-111-domain-values-and-server-protocol.md) 修订）
-- [ADR-100：功能 crate 作为完整服务安装](daemon/adr-100-crate-level-service-installation.md)（经 [ADR-108](daemon/adr-108-relay-rpc-and-metadata-connection-methods.md)、[ADR-129](providers/adr-129-provider-owned-skills.md)、[ADR-130](workspace/adr-130-workspace-methods-owned-by-metadata.md)、[ADR-1133](daemon/adr-1133-capabilities-without-installation-filter.md) 修订）
+- [ADR-100：功能 crate 作为完整服务安装](daemon/adr-100-crate-level-service-installation.md)（经 [ADR-108](daemon/adr-108-relay-rpc-and-metadata-connection-methods.md)、[ADR-129](providers/adr-129-provider-owned-skills.md)、[ADR-130](workspace/adr-130-workspace-methods-owned-by-metadata.md)、[ADR-1133](daemon/adr-1133-capabilities-without-installation-filter.md)、[ADR-1175](daemon/adr-1175-complete-services-and-offline-test-services.md) 修订）
 - [ADR-095：组件自行声明方法元数据](daemon/adr-095-component-method-declarations.md)（经 [ADR-100](daemon/adr-100-crate-level-service-installation.md)、[ADR-1133](daemon/adr-1133-capabilities-without-installation-filter.md) 修订）
 - [ADR-093：以可消费 Context 逐级处理请求](daemon/adr-093-consumable-request-context.md)（经 [ADR-1135](daemon/adr-1135-segmented-method-routing.md) 修订）
 - [ADR-072：Workspace 名称与当前文档边界](daemon/adr-072-workspace-names-and-documentation.md)（经 [ADR-111](daemon/adr-111-domain-values-and-server-protocol.md)、[ADR-112](daemon/adr-112-persistence-crate.md)、[ADR-273](providers/adr-273-provider-crate-directory.md) 修订）
@@ -202,7 +203,7 @@ PR 不提交生成部分，合并到 main 后由工作流重新生成，其间�
 - [ADR-275：共享模型目录刷新与选择保值](providers/adr-275-shared-model-catalog-refresh.md)（提议中；经 [ADR-339](providers/adr-339-provider-catalog-without-cold-waits.md) 修订）
 - [ADR-273：Provider crate 家族收拢到 `crates/provider/`](providers/adr-273-provider-crate-directory.md)
 - [ADR-270：Provider 拆为契约、共享工具、逐 adapter、运行时与装配 crate](providers/adr-270-provider-crate-family.md)（经 [ADR-273](providers/adr-273-provider-crate-directory.md)、[ADR-299](providers/adr-299-runtime-reads-adapter-capabilities.md)、[ADR-1040](providers/adr-1040-embedded-ait-agent.md) 修订）
-- [ADR-249：OMP 适配器独立为 `provider-omp` crate](providers/adr-249-omp-adapter-crate.md)（经 [ADR-248](providers/adr-248-omp-paseo-native-rpc.md)、[ADR-270](providers/adr-270-provider-crate-family.md) 修订）
+- [ADR-249：OMP 适配器独立为 `provider-omp` crate](providers/adr-249-omp-adapter-crate.md)（经 [ADR-248](providers/adr-248-omp-paseo-native-rpc.md)、[ADR-270](providers/adr-270-provider-crate-family.md)、[ADR-1175](daemon/adr-1175-complete-services-and-offline-test-services.md) 修订）
 - [ADR-248：OMP Provider 按 Paseo 设计直接驱动原生 RPC](providers/adr-248-omp-paseo-native-rpc.md)（经 [ADR-302](providers/adr-302-omp-command-ownership.md)、[ADR-303](providers/adr-303-native-goal-composer-track.md)、[ADR-308](providers/adr-308-omp-host-orchestration.md)、[ADR-329](providers/adr-329-provider-slash-model-ids.md) 修订）
 - [ADR-246：按 Host 记录的 Harness 用量账本](providers/adr-246-harness-usage-ledger.md)（经 [ADR-1171](providers/adr-1171-agent-chat-statistics.md) 修订）
 - [ADR-240：DSH 非活动历史只读浏览与固定截面预览](providers/adr-240-dsh-inactive-history-preview.md)（提议中）
