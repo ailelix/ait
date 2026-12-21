@@ -162,6 +162,7 @@ PR 不提交生成部分，合并到 main 后由工作流重新生成，其间�
 
 ## Provider、Agent 与会话
 
+- [ADR-1167：宿主托管输入队列投影、投递落位与队列控制](providers/adr-1167-host-owned-input-queue-projection.md)
 - [ADR-1165：AGY 同进程 harness 默认开启，仅在捕获运行期错误时关闭](providers/adr-1165-agy-harness-runtime-gating.md)
 - [ADR-1092：轮次结束时记录 Git 工作树的净改动](providers/adr-1092-turn-changes.md)
 - [ADR-1086：按轮次确定 AIT Agent 的文件和命令审批权限](providers/adr-1086-ait-agent-tool-modes.md)
@@ -171,7 +172,7 @@ PR 不提交生成部分，合并到 main 后由工作流重新生成，其间�
 - [ADR-995：Codex 使用 `thread/sample` 预测后续提示词与按 Provider 开关](providers/adr-995-codex-prompt-prediction.md)
 - [ADR-965：工作区 Agent 操作所属主机的桌面](providers/adr-965-workspace-host-computer-use.md)
 - [ADR-958：Provider 撤回已流出的输出](providers/adr-958-retract-discarded-provider-output.md)
-- [ADR-346：Agent 间消息默认 steer，steer 失败改为排队而不打断](providers/adr-346-agent-messages-steer-by-default.md)
+- [ADR-346：Agent 间消息默认 steer，steer 失败改为排队而不打断](providers/adr-346-agent-messages-steer-by-default.md)（经 [ADR-1167](providers/adr-1167-host-owned-input-queue-projection.md) 修订）
 - [ADR-343：Provider 目录落盘，daemon 重启后沿用](providers/adr-343-persisted-provider-catalog.md)
 - [ADR-339：Provider 目录不让用户等待冷发现](providers/adr-339-provider-catalog-without-cold-waits.md)（经 [ADR-343](providers/adr-343-persisted-provider-catalog.md) 修订）
 - [ADR-337：删除 Agent 预设目录](providers/adr-337-remove-agent-preset-catalog.md)
@@ -267,7 +268,7 @@ PR 不提交生成部分，合并到 main 后由工作流重新生成，其间�
 - [ADR-074：OpenCode 原生 Provider](providers/adr-074-opencode-native-provider.md)（经 [ADR-110](providers/adr-110-opencode-private-protocol-boundary.md)、[ADR-115](providers/adr-115-opencode-acp-provider.md) 修订）
 - [ADR-067：DeepSeek Harness ACP Provider](providers/adr-067-deepseek-harness-acp.md)（经 [ADR-082](providers/adr-082-deepseek-harness-native-host.md) 修订）
 - [ADR-058：Server 的有界 metadata generation](providers/adr-058-daemon-metadata-generation.md)（经 [ADR-089](providers/adr-089-provider-owned-composition.md)、[ADR-099](providers/adr-099-provider-owned-auxiliary-models.md)、[ADR-101](providers/adr-101-provider-summary-generator.md) 修订）
-- [ADR-052: Native provider capability completion](providers/adr-052-native-provider-capabilities.md)（经 [ADR-246](providers/adr-246-harness-usage-ledger.md)、[ADR-346](providers/adr-346-agent-messages-steer-by-default.md) 修订）
+- [ADR-052: Native provider capability completion](providers/adr-052-native-provider-capabilities.md)（经 [ADR-246](providers/adr-246-harness-usage-ledger.md)、[ADR-346](providers/adr-346-agent-messages-steer-by-default.md)、[ADR-1167](providers/adr-1167-host-owned-input-queue-projection.md) 修订）
 - [ADR-050：独立 server 的 Claude Code Provider](providers/adr-050-claude-code-provider.md)（经 [ADR-052](providers/adr-052-native-provider-capabilities.md) 修订）
 - [ADR-046：Codex 增量显示历史与运行中追加输入](providers/adr-046-codex-streaming-and-steering.md)
 - [ADR-041：Agent 原生控制与 Provider 诊断、用量](providers/adr-041-agent-controls-provider-inspection.md)（经 [ADR-193](providers/adr-193-codex-native-protocol-compatibility.md) 修订）
