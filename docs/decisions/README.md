@@ -163,6 +163,7 @@ PR 不提交生成部分，合并到 main 后由工作流重新生成，其间�
 ## Provider、Agent 与会话
 
 - [ADR-1174：AGY 经同进程 harness 接通主会话轮中插话与原生步骤编号对齐](providers/adr-1174-agy-harness-root-steering.md)
+- [ADR-1171：当前会话的聊天用量与生成速度](providers/adr-1171-agent-chat-statistics.md)
 - [ADR-1167：宿主托管输入队列投影、投递落位与队列控制](providers/adr-1167-host-owned-input-queue-projection.md)
 - [ADR-1165：AGY 同进程 harness 默认开启，仅在捕获运行期错误时关闭](providers/adr-1165-agy-harness-runtime-gating.md)
 - [ADR-1092：轮次结束时记录 Git 工作树的净改动](providers/adr-1092-turn-changes.md)
@@ -203,7 +204,7 @@ PR 不提交生成部分，合并到 main 后由工作流重新生成，其间�
 - [ADR-270：Provider 拆为契约、共享工具、逐 adapter、运行时与装配 crate](providers/adr-270-provider-crate-family.md)（经 [ADR-273](providers/adr-273-provider-crate-directory.md)、[ADR-299](providers/adr-299-runtime-reads-adapter-capabilities.md)、[ADR-1040](providers/adr-1040-embedded-ait-agent.md) 修订）
 - [ADR-249：OMP 适配器独立为 `provider-omp` crate](providers/adr-249-omp-adapter-crate.md)（经 [ADR-248](providers/adr-248-omp-paseo-native-rpc.md)、[ADR-270](providers/adr-270-provider-crate-family.md) 修订）
 - [ADR-248：OMP Provider 按 Paseo 设计直接驱动原生 RPC](providers/adr-248-omp-paseo-native-rpc.md)（经 [ADR-302](providers/adr-302-omp-command-ownership.md)、[ADR-303](providers/adr-303-native-goal-composer-track.md)、[ADR-308](providers/adr-308-omp-host-orchestration.md)、[ADR-329](providers/adr-329-provider-slash-model-ids.md) 修订）
-- [ADR-246：按 Host 记录的 Harness 用量账本](providers/adr-246-harness-usage-ledger.md)
+- [ADR-246：按 Host 记录的 Harness 用量账本](providers/adr-246-harness-usage-ledger.md)（经 [ADR-1171](providers/adr-1171-agent-chat-statistics.md) 修订）
 - [ADR-240：DSH 非活动历史只读浏览与固定截面预览](providers/adr-240-dsh-inactive-history-preview.md)（提议中）
 - [ADR-239：已保存 Timeline 导出与一次性客户端下载](providers/adr-239-persisted-timeline-export-downloads.md)（提议中）
 - [ADR-237：OpenCode 子会话终态只读核对](providers/adr-237-opencode-child-terminal-readback.md)
