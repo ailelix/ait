@@ -162,6 +162,7 @@ PR 不提交生成部分，合并到 main 后由工作流重新生成，其间�
 
 ## Provider、Agent 与会话
 
+- [ADR-1174：AGY 经同进程 harness 接通主会话轮中插话与原生步骤编号对齐](providers/adr-1174-agy-harness-root-steering.md)
 - [ADR-1167：宿主托管输入队列投影、投递落位与队列控制](providers/adr-1167-host-owned-input-queue-projection.md)
 - [ADR-1165：AGY 同进程 harness 默认开启，仅在捕获运行期错误时关闭](providers/adr-1165-agy-harness-runtime-gating.md)
 - [ADR-1092：轮次结束时记录 Git 工作树的净改动](providers/adr-1092-turn-changes.md)
@@ -176,12 +177,12 @@ PR 不提交生成部分，合并到 main 后由工作流重新生成，其间�
 - [ADR-343：Provider 目录落盘，daemon 重启后沿用](providers/adr-343-persisted-provider-catalog.md)
 - [ADR-339：Provider 目录不让用户等待冷发现](providers/adr-339-provider-catalog-without-cold-waits.md)（经 [ADR-343](providers/adr-343-persisted-provider-catalog.md) 修订）
 - [ADR-337：删除 Agent 预设目录](providers/adr-337-remove-agent-preset-catalog.md)
-- [ADR-331：AGY 同进程观测与经过验证的后代控制](providers/adr-331-agy-owned-harness-observation.md)（经 [ADR-1165](providers/adr-1165-agy-harness-runtime-gating.md) 修订）
+- [ADR-331：AGY 同进程观测与经过验证的后代控制](providers/adr-331-agy-owned-harness-observation.md)（经 [ADR-1165](providers/adr-1165-agy-harness-runtime-gating.md)、[ADR-1174](providers/adr-1174-agy-harness-root-steering.md) 修订）
 - [ADR-329：OMP 与 DeepSeek Harness 的模型 ID 改为 `provider/model`](providers/adr-329-provider-slash-model-ids.md)
 - [ADR-327：Provider 预测的后续提示词作为宿主持有的输入建议](providers/adr-327-provider-prompt-suggestions.md)（经 [ADR-995](providers/adr-995-codex-prompt-prediction.md) 修订）
 - [ADR-325：Antigravity 原生交互审批](providers/adr-325-antigravity-interactive-permissions.md)
 - [ADR-320：Antigravity 经 ACP 接收会话级 HTTP MCP](providers/adr-320-antigravity-agent-mcp-over-acp.md)
-- [ADR-312：Antigravity 主会话统一使用官方 ACP](providers/adr-312-antigravity-acp-migration.md)（经 [ADR-320](providers/adr-320-antigravity-agent-mcp-over-acp.md)、[ADR-325](providers/adr-325-antigravity-interactive-permissions.md)、[ADR-331](providers/adr-331-agy-owned-harness-observation.md) 修订）
+- [ADR-312：Antigravity 主会话统一使用官方 ACP](providers/adr-312-antigravity-acp-migration.md)（经 [ADR-320](providers/adr-320-antigravity-agent-mcp-over-acp.md)、[ADR-325](providers/adr-325-antigravity-interactive-permissions.md)、[ADR-331](providers/adr-331-agy-owned-harness-observation.md)、[ADR-1174](providers/adr-1174-agy-harness-root-steering.md) 修订）
 - [ADR-311：Antigravity 沙箱化 Worktree 写入隔离](providers/adr-311-antigravity-worktree-sandbox.md)（经 [ADR-312](providers/adr-312-antigravity-acp-migration.md) 修订）
 - [ADR-310：Host 账号用量按 Provider 活动刷新](providers/adr-310-activity-driven-account-usage.md)（经 [ADR-1034](workspace/adr-1034-quota-resume.md) 修订）
 - [ADR-308：OMP 的宿主编排与配置命令](providers/adr-308-omp-host-orchestration.md)
