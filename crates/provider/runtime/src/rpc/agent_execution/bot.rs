@@ -60,9 +60,16 @@ impl ExecutionState {
                     return Err(ErrorCode::AgentNotFound);
                 }
                 let mut status = self.wait_result(&agent_id)?;
-                let messages = self.manager.bot_messages(&agent_id, &after)?;
+                let output = self.manager.bot_messages(&agent_id, &after)?;
                 status["messages"] =
-                    serde_json::to_value(messages).map_err(|_| ErrorCode::AgentIo)?;
+                    serde_json::to_value(output.messages).map_err(|_| ErrorCode::AgentIo)?;
+                if let Some(cursor) = output.cursor {
+                    status["cursor"] =
+                        serde_json::to_value(cursor).map_err(|_| ErrorCode::AgentIo)?;
+                }
+                if output.replaced {
+                    status["messagesReplaced"] = json!(true);
+                }
                 Ok(status)
             }
             Action::Status { agent_id } => self.wait_result(&agent_id),
@@ -272,9 +279,11 @@ impl ExecutionState {
             .manager
             .timeline()
             .map(|timeline| {
-                timeline
-                    .tip(&agent_id)
-                    .map(|(epoch, seq)| TimelineCursor { epoch, seq })
+                timeline.tip(&agent_id).map(|(epoch, seq)| TimelineCursor {
+                    epoch,
+                    seq,
+                    client_message_id: Some(message_id.clone()),
+                })
             })
             .transpose()?;
         self.manager

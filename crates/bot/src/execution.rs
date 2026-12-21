@@ -36,7 +36,14 @@ pub(crate) async fn run(bots: Bots, executor: Arc<dyn Executor>, mut run: Run) {
         let _ = bots
             .progress(run.turn.id, TurnStatus::Cancelled, None, None)
             .await;
-    } else if result.is_err() {
+    } else if let Err(error) = &result {
+        tracing::warn!(
+            conversation_id = %conversation,
+            turn_id = %run.turn.id,
+            agent_id = %run.conversation.session_id,
+            ?error,
+            "Bot turn execution outcome could not be confirmed"
+        );
         let _ = bots.progress(run.turn.id, TurnStatus::Uncertain, None,
             Some("Native execution outcome could not be confirmed; inspect and reset this conversation".into())).await;
     }
@@ -171,13 +178,16 @@ fn review_schema(turn: &Turn, provider: &str) -> Option<serde_json::Value> {
 async fn wait_for_completion(
     bots: &Bots,
     executor: &Arc<dyn Executor>,
-    run: &Run,
+    run: &mut Run,
 ) -> Result<(), model::ErrorCode> {
     loop {
         let status = tokio::select! {
             () = run.cancel.cancelled() => return cancel(bots, executor, run).await,
             result = poll(executor, run) => result?,
         };
+        if let Ok(cursor) = serde_json::from_value(status["cursor"].clone()) {
+            run.output_cursor = Some(cursor);
+        }
         let fallback_id = run.turn.id.to_string();
         let messages = visible_messages(&status, &fallback_id)?;
         if let Some(permissions) = status["final"]["pendingPermissions"].as_array()
@@ -208,56 +218,26 @@ async fn wait_for_completion(
             }
             continue;
         }
+        let replaced = status["messagesReplaced"].as_bool().unwrap_or(false);
         match status["status"].as_str() {
             Some("idle") => {
-                let messages = completed_messages(messages, &status, &fallback_id);
-                let reply = messages
-                    .last()
-                    .map(|message| message.text.clone())
-                    .or_else(|| status["lastMessage"].as_str().map(str::to_owned))
-                    .filter(|text| text.len() <= 256 * 1024)
-                    .ok_or(model::ErrorCode::BotIo)?;
-                if !messages.is_empty() {
-                    return bots
-                        .progress_with_messages(
-                            run.turn.id,
-                            TurnStatus::Completed,
-                            Some(reply),
-                            messages,
-                            None,
-                        )
-                        .await;
-                }
-                return bots
-                    .progress(run.turn.id, TurnStatus::Completed, Some(reply), None)
-                    .await;
+                return settle_idle(bots, run, &status, messages, &fallback_id, replaced).await;
             }
             // The turn was marked running before polling began.
-            Some("running") => {
-                if !messages.is_empty() {
-                    let reply = messages
-                        .last()
-                        .map(|message| message.text.clone())
-                        .ok_or(model::ErrorCode::BotIo)?;
-                    bots.progress_with_messages(
-                        run.turn.id,
-                        TurnStatus::Running,
-                        Some(reply),
-                        messages,
-                        None,
-                    )
-                    .await?;
-                }
+            Some("running") if !messages.is_empty() || replaced => {
+                let reply = messages.last().map(|message| message.text.clone());
+                bots.progress_with_messages(
+                    run.turn.id,
+                    TurnStatus::Running,
+                    reply,
+                    messages,
+                    None,
+                )
+                .await?;
             }
+            Some("running") => {}
             Some("error") => {
-                return bots
-                    .progress(
-                        run.turn.id,
-                        TurnStatus::Failed,
-                        None,
-                        Some("Provider execution failed".into()),
-                    )
-                    .await;
+                return settle_error(bots, run, messages, replaced).await;
             }
             Some(_) | None => return Err(model::ErrorCode::BotIo),
         }
@@ -266,6 +246,74 @@ async fn wait_for_completion(
             () = tokio::time::sleep(Duration::from_millis(250)) => {}
         }
     }
+}
+
+async fn settle_error(
+    bots: &Bots,
+    run: &Run,
+    messages: Vec<TurnMessage>,
+    replaced: bool,
+) -> Result<(), model::ErrorCode> {
+    let error = Some("Provider execution failed".into());
+    if messages.is_empty() && !replaced {
+        return bots
+            .progress(run.turn.id, TurnStatus::Failed, None, error)
+            .await;
+    }
+    match bots
+        .progress_with_messages(
+            run.turn.id,
+            TurnStatus::Failed,
+            None,
+            messages,
+            error.clone(),
+        )
+        .await
+    {
+        Ok(()) => Ok(()),
+        Err(model::ErrorCode::InvalidMessage) => {
+            bots.progress_with_messages(run.turn.id, TurnStatus::Failed, None, Vec::new(), error)
+                .await
+        }
+        Err(other) => Err(other),
+    }
+}
+
+async fn settle_idle(
+    bots: &Bots,
+    run: &Run,
+    status: &serde_json::Value,
+    messages: Vec<TurnMessage>,
+    fallback_id: &str,
+    replaced: bool,
+) -> Result<(), model::ErrorCode> {
+    let messages = completed_messages(messages, status, fallback_id);
+    let Some(reply) = messages
+        .last()
+        .map(|message| message.text.clone())
+        .or_else(|| status["lastMessage"].as_str().map(str::to_owned))
+        .filter(|text| text.len() <= 256 * 1024)
+    else {
+        if replaced {
+            let _ = bots
+                .progress_with_messages(run.turn.id, TurnStatus::Running, None, Vec::new(), None)
+                .await;
+        }
+        return Err(model::ErrorCode::BotIo);
+    };
+    if !messages.is_empty() {
+        return bots
+            .progress_with_messages(
+                run.turn.id,
+                TurnStatus::Completed,
+                Some(reply),
+                messages,
+                None,
+            )
+            .await;
+    }
+    bots.progress(run.turn.id, TurnStatus::Completed, Some(reply), None)
+        .await
 }
 
 async fn poll(
