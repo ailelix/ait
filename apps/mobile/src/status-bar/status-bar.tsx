@@ -38,7 +38,7 @@ import {
   StatusBarSeparator,
   StatusBarValue,
 } from "./parts";
-import { resolveSessionItems, SessionItems, useFocusedAgentUsage } from "./session-group";
+import { contextPercentage, SessionItems, useFocusedAgentUsage } from "./session-group";
 import { TasksItems } from "./tasks-items";
 import { UsageItems } from "./usage-items";
 import { WorkspaceGroup } from "./workspace-group";
@@ -63,9 +63,7 @@ export function StatusBar() {
   const shown = (item: StatusBarItemKey) => isStatusBarItemShown(items, item);
   // Each right-zone group knows here whether it draws, so a hairline only ever sits between two.
   const sessionUsage = useFocusedAgentUsage(workspace?.serverId ?? null);
-  const session = resolveSessionItems(sessionUsage);
-  const hasSession =
-    (shown("context") && session.percentage !== null) || (shown("sessionCost") && !!session.cost);
+  const hasSession = shown("context") && contextPercentage(sessionUsage) !== null;
   const selection = useMonitorSelection();
   const usageServerId = shown("usage") ? (selection.host?.serverId ?? null) : null;
   const usageSources = useUsageSummary(usageServerId);
@@ -111,11 +109,7 @@ export function StatusBar() {
             ) : null}
             <View style={styles.spacer} />
             <View style={styles.zone}>
-              <SessionItems
-                usage={sessionUsage}
-                showContext={shown("context")}
-                showCost={shown("sessionCost")}
-              />
+              {hasSession ? <SessionItems usage={sessionUsage} /> : null}
               {hasTasks ? (
                 <>
                   {hasSession ? <StatusBarSeparator /> : null}

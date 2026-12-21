@@ -3,6 +3,7 @@
 //! Every write is queued by the ledger and never fails or delays the turn.
 
 use std::sync::Arc;
+mod statistics;
 
 use domain::agent_runtime::{
     PersistedAgentRuntimeRecord, StoredAgentConfig, StoredAgentRuntimeInfo, labels,
@@ -10,14 +11,23 @@ use domain::agent_runtime::{
 
 use super::usage::Activity;
 use crate::ports::usage_ledger::{
-    CallBegin, CallFinish, CallOutcome, CallSource, RequestRecord, UsageLedger, UsageLedgerError,
-    UsageQuery, UsageSummary,
+    AgentStatistics, CallBegin, CallFinish, CallOutcome, CallSource, RequestRecord, UsageLedger,
+    UsageLedgerError, UsageQuery, UsageSummary,
 };
 use crate::support::time::now_unix_ms;
 use provider_core::ports::agent_session::AgentTurnEvent;
 use provider_core::ports::usage_ledger::RequestUsage;
 
 impl super::AgentManager {
+    /// Return only usage observed by the current live session of `agent_id`.
+    pub(crate) fn statistics(&self, agent_id: &str) -> AgentStatistics {
+        self.live
+            .get(agent_id)
+            .filter(|live| live.registered)
+            .map(|live| live.calls.statistics.snapshot())
+            .unwrap_or_default()
+    }
+
     /// Summarize this host's ledger for `query`.
     /// # Errors
     /// Returns unavailable when the host has no ledger, or a failed storage read.
@@ -38,6 +48,7 @@ pub(super) struct Calls {
     activity: Activity,
     /// Call of the active native turn; its id is the turn id.
     active: Option<String>,
+    statistics: statistics::Session,
 }
 
 impl Calls {
@@ -49,6 +60,7 @@ impl Calls {
             ledger,
             activity,
             active: None,
+            statistics: statistics::Session::default(),
         }
     }
 
@@ -65,7 +77,13 @@ impl Calls {
         self.ledger
             .begin_call(call_begin(call_id.clone(), record, model, source));
         self.activity.mark();
+        self.statistics.begin(&call_id);
         self.active = Some(call_id);
+    }
+
+    /// Record the first nonempty assistant `text` of the current turn.
+    pub(super) fn observe_text(&mut self, text: &str) {
+        self.statistics.observe_text(text);
     }
 
     /// Open the call of `turn`, which host input to the Agent of `record` just started.
@@ -109,13 +127,14 @@ impl Calls {
     /// Attribute `usage` reported by Agent `agent_id` to the active call.
     ///
     /// Usage that arrives while no call is open, such as a late frame between turns, is dropped.
-    pub(super) fn record(&self, agent_id: &str, usage: RequestUsage) {
+    pub(super) fn record(&mut self, agent_id: &str, usage: RequestUsage) {
         // The request consumed quota whether or not a call can take it.
         self.activity.mark();
         let Some(call_id) = &self.active else {
             tracing::debug!(agent_id, "Request usage without an active call was dropped");
             return;
         };
+        self.statistics.record(&usage);
         self.ledger.record_request(RequestRecord {
             call_id: call_id.clone(),
             agent_id: agent_id.to_owned(),
@@ -129,6 +148,7 @@ impl Calls {
     /// `token_usage_available` is whether the session reports token usage at all.
     pub(super) fn finish(&mut self, outcome: CallOutcome, token_usage_available: bool) {
         if let Some(call_id) = self.active.take() {
+            self.statistics.finish(outcome);
             self.ledger.finish_call(CallFinish {
                 call_id,
                 outcome,

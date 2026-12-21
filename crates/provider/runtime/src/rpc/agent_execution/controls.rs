@@ -255,6 +255,18 @@ impl ExecutionState {
             .map_err(Into::into)
     }
 
+    /// Read the current session of the Agent selected by `params`, without resuming it.
+    /// # Errors
+    /// Rejects extra selectors and inaccessible or unknown Agents.
+    pub(super) fn statistics(&self, params: &Value) -> Result<Value, ErrorCode> {
+        only(params, &["agentId"])?;
+        let identifier = params["agentId"]
+            .as_str()
+            .ok_or(ErrorCode::InvalidMessage)?;
+        let id = self.resolve_for(Operation::Statistics, identifier)?;
+        encode(self.manager.statistics(&id), ErrorCode::AgentIo)
+    }
+
     /// Summarize this host's usage ledger for a validated `provider.usage.ledger` request.
     /// # Errors
     /// Rejects malformed or out-of-bounds queries as invalid; maps ledger read failures.

@@ -138,6 +138,7 @@ import type {
   ProviderPresetsListResponseMessage,
   ProviderPresetsMutationResponseMessage,
   ProviderUsageListResponseMessage,
+  AgentStatistics,
   ProviderUsageLedgerResponseMessage,
   UsageLedgerGroup,
   DaemonGetStatusResponse,
@@ -5978,6 +5979,23 @@ export class DaemonClient {
         ...(options?.providerId ? { providerId: options.providerId } : {}),
         ...(options?.forceRefresh ? { forceRefresh: true } : {}),
       },
+    });
+  }
+
+  /** Read counters for the current live session without starting or resuming one. */
+  async getAgentStatistics(options: {
+    agentId: string;
+    requestId?: string;
+  }): Promise<AgentStatistics> {
+    if (this.lastServerInfoMessage?.features?.agentStatistics !== true) {
+      throw Object.assign(new Error("Agent statistics unavailable"), {
+        code: "unsupported_capability",
+      });
+    }
+    const { requestId, ...params } = options;
+    return this.sendNamespacedCorrelatedSessionRequest({
+      requestId,
+      message: { type: "agent.statistics.get.request", ...params },
     });
   }
 

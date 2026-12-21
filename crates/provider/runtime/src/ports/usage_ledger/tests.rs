@@ -6,6 +6,7 @@ use super::*;
 
 fn request() -> RequestUsage {
     RequestUsage {
+        metrics: provider_core::ports::usage_ledger::RequestMetrics::default(),
         segment_id: "claude:turn-1:msg_1".into(),
         parent: None,
         model: Some("claude-sonnet".into()),

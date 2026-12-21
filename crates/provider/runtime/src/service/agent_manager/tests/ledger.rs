@@ -134,6 +134,33 @@ async fn each_turn_is_one_call_that_owns_its_requests() {
         finish.outcome == CallOutcome::Completed && finish.token_usage_available
     }));
     assert!(begins[0].started_at <= finishes[0].ended_at);
+    let stats = harness.manager.statistics(AGENT);
+    assert_eq!(stats.calls, 2);
+    assert_eq!(stats.requests, Some(2));
+    assert_eq!(stats.cache_read_tokens, Some(60));
+    assert!(stats.first_text_ms.is_some());
+    assert_eq!(stats.turn_id.as_deref(), Some(second.as_str()));
+}
+
+#[tokio::test]
+async fn resuming_the_same_agent_starts_new_statistics_without_reading_old_requests() {
+    let mut harness = harness("normal", AgentRegistration::default()).await;
+    let manager = &mut harness.manager;
+    run(manager, "request-usage").await;
+    assert_eq!(manager.statistics(AGENT).cache_read_tokens, Some(60));
+
+    manager.close(AGENT).await.unwrap();
+    assert_eq!(manager.statistics(AGENT).calls, 0);
+    assert!(manager.live_snapshot(AGENT).is_none());
+    manager.resume(AGENT).await.unwrap();
+    assert_eq!(manager.statistics(AGENT).cache_read_tokens, None);
+
+    run(manager, "request-usage").await;
+    let current = manager.statistics(AGENT);
+    assert_eq!(current.calls, 1);
+    assert_eq!(current.requests, Some(2));
+    assert_eq!(current.cache_read_tokens, Some(60));
+    assert_eq!(harness.ledger.requests().len(), 4);
 }
 
 #[tokio::test]
@@ -176,6 +203,7 @@ async fn each_terminal_event_finishes_the_call_with_its_outcome() {
         manager.active_turn(AGENT).is_none()
     })
     .await;
+    assert!(harness.manager.statistics(AGENT).first_text_ms.is_none());
     let failed = run(&mut harness.manager, "fail").await;
 
     let finishes = harness.ledger.finishes();
@@ -190,6 +218,9 @@ async fn each_terminal_event_finishes_the_call_with_its_outcome() {
         ]
     );
     assert!(finishes.iter().all(|finish| finish.token_usage_available));
+    // Failure closes the live session, even if it already produced text.
+    assert!(harness.manager.live_snapshot(AGENT).is_none());
+    assert_eq!(harness.manager.statistics(AGENT).calls, 0);
     assert_eq!(
         harness.registry.get(AGENT).unwrap().unwrap().last_status,
         AgentRuntimeStatus::Error
@@ -278,6 +309,7 @@ async fn ledger_writes_never_change_the_turn() {
 /// Request usage reported by the fake session.
 fn request_usage(segment_id: &str) -> RequestUsage {
     RequestUsage {
+        metrics: provider_core::ports::usage_ledger::RequestMetrics::default(),
         segment_id: segment_id.to_owned(),
         parent: None,
         model: None,
