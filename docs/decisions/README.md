@@ -111,6 +111,7 @@ PR 不提交生成部分，合并到 main 后由工作流重新生成，其间�
 
 ## 工作区、文件与 Git
 
+- [ADR-1195：按请求测量 Workspace 目录的磁盘占用](workspace/adr-1195-workspace-storage-usage.md)
 - [ADR-1190：Workspace 运行时缓存只依赖 Git 与 Forge 端口](workspace/adr-1190-workspace-runtime-through-ports.md)
 - [ADR-1161：大 Diff 批量读取快照、按文件复用，超预算时按文件降级](workspace/adr-1161-large-diff-loading.md)
 - [ADR-1160：跨多个 Project 的 super workspace](workspace/adr-1160-super-workspace.md)
@@ -141,7 +142,7 @@ PR 不提交生成部分，合并到 main 后由工作流重新生成，其间�
 - [ADR-136：拍平单功能区层并收口重复助手](workspace/adr-136-single-area-layer-flattening.md)（经 [ADR-283](workspace/adr-283-shared-rpc-codecs.md) 修订）
 - [ADR-132：Checkout 刷新独立准入与有界输出背压](workspace/adr-132-checkout-refresh-admission-and-backpressure.md)
 - [ADR-131：metadata 按能力组组织模块](workspace/adr-131-metadata-capability-groups.md)（经 [ADR-136](workspace/adr-136-single-area-layer-flattening.md) 修订）
-- [ADR-130：Workspace 与 Project 方法归 metadata，filesystem 只保留本地适配器](workspace/adr-130-workspace-methods-owned-by-metadata.md)（经 [ADR-131](workspace/adr-131-metadata-capability-groups.md)、[ADR-1160](workspace/adr-1160-super-workspace.md) 修订）
+- [ADR-130：Workspace 与 Project 方法归 metadata，filesystem 只保留本地适配器](workspace/adr-130-workspace-methods-owned-by-metadata.md)（经 [ADR-131](workspace/adr-131-metadata-capability-groups.md)、[ADR-1160](workspace/adr-1160-super-workspace.md)、[ADR-1195](workspace/adr-1195-workspace-storage-usage.md) 修订）
 - [ADR-126：按身份读取目标 Workspace，完整目录后台同步](workspace/adr-126-workspace-target-read.md)
 - [ADR-113：filesystem 按能力组组织模块](workspace/adr-113-filesystem-capability-groups.md)（经 [ADR-129](providers/adr-129-provider-owned-skills.md)、[ADR-130](workspace/adr-130-workspace-methods-owned-by-metadata.md)、[ADR-136](workspace/adr-136-single-area-layer-flattening.md)、[ADR-1190](workspace/adr-1190-workspace-runtime-through-ports.md) 修订）
 - [ADR-104：Filesystem 仅通过 model 契约协作](workspace/adr-104-filesystem-model-collaboration.md)（经 [ADR-111](daemon/adr-111-domain-values-and-server-protocol.md)、[ADR-113](workspace/adr-113-filesystem-capability-groups.md)、[ADR-130](workspace/adr-130-workspace-methods-owned-by-metadata.md)、[ADR-139](bot/adr-139-workspace-bots-and-owned-channels.md)、[ADR-239](providers/adr-239-persisted-timeline-export-downloads.md) 修订）
