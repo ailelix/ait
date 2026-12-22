@@ -82,6 +82,9 @@ pub(super) struct Stream {
     queued_notices: BTreeMap<String, String>,
     turn: String,
     message: usize,
+    timing: provider_native::usage::timing::StreamTiming,
+    /// Accepted steering inputs within this turn, keeping each input's keys distinct.
+    steers: usize,
     pending_summary_separators: BTreeSet<u64>,
     observation: usize,
     bytes: usize,
@@ -112,21 +115,26 @@ impl Stream {
         prompt: &provider_core::protocol::prompt::AgentPrompt,
         text: &str,
     ) -> Result<Vec<AgentTurnEvent>, AgentSessionError> {
-        let sources = prompt
-            .images
-            .iter()
-            .map(|image| {
-                images
-                    .source(&json!({"data": &image.data, "mimeType": &image.mime_type}))
-                    .map(Cow::into_owned)
-            })
-            .collect::<Result<Vec<_>, _>>()?;
+        let sources = image_sources(images, prompt)?;
         Ok(Self::user_entries(
             turn,
             prompt.client_message_id.as_deref(),
             text,
             &sources,
         ))
+    }
+
+    /// Build accepted steering rows for the active turn with a distinct per-message scope.
+    pub(super) fn steering(
+        &mut self,
+        turn: &str,
+        client_message_id: Option<&str>,
+        text: &str,
+        sources: &[String],
+    ) -> Vec<AgentTurnEvent> {
+        self.steers += 1;
+        let scope = format!("steer:{}", self.steers);
+        Self::scoped_user_entries(turn, &scope, client_message_id, text, sources)
     }
 
     /// Project user text and image references, attaching images only to the first chunk.
@@ -137,14 +145,25 @@ impl Stream {
         text: &str,
         sources: &[String],
     ) -> Vec<AgentTurnEvent> {
+        Self::scoped_user_entries(turn, "user", client_message_id, text, sources)
+    }
+
+    /// Project one scoped user input split into storage-sized rows.
+    fn scoped_user_entries(
+        turn: &str,
+        scope: &str,
+        client_message_id: Option<&str>,
+        text: &str,
+        sources: &[String],
+    ) -> Vec<AgentTurnEvent> {
         let mut remaining = text;
         let mut index = 0;
         let mut events = Vec::new();
         while !remaining.is_empty() || (index == 0 && !sources.is_empty()) {
             let end = remaining.floor_char_boundary(MAX_TEXT.min(remaining.len()));
-            let suffix = format!("user:{index}");
+            let suffix = format!("{scope}:{index}");
             let message_id = if index == 0 {
-                format!("native:pi:{turn}:user")
+                format!("native:pi:{turn}:{scope}")
             } else {
                 format!("native:pi:{turn}:{suffix}")
             };
@@ -255,6 +274,35 @@ impl Stream {
         for event in submitted {
             self.events.insert(self.input_position, event);
             self.input_position += 1;
+        }
+        Ok(())
+    }
+
+    /// Append accepted steering rows after observed output but before a queued terminal event.
+    /// Returns `Failed` if the batch cannot fit alongside terminal cleanup.
+    pub(super) fn append_steering(
+        &mut self,
+        steering: Vec<AgentTurnEvent>,
+    ) -> Result<(), AgentSessionError> {
+        self.discard_notices_at_capacity(steering.len() + 1);
+        if self.events.len() + self.tools.len() + 2 + steering.len() > self.event_limit() {
+            return Err(self.display_limit());
+        }
+        let position = if self.settled
+            && matches!(
+                self.events.back(),
+                Some(
+                    AgentTurnEvent::Completed(_)
+                        | AgentTurnEvent::Cancelled
+                        | AgentTurnEvent::Failed
+                )
+            ) {
+            self.events.len() - 1
+        } else {
+            self.events.len()
+        };
+        for (offset, event) in steering.into_iter().enumerate() {
+            self.events.insert(position + offset, event);
         }
         Ok(())
     }
@@ -559,6 +607,7 @@ impl Stream {
                 self.resume_running();
             }
             Some("message_start") if event["message"]["role"] == "assistant" => {
+                self.timing = provider_native::usage::timing::StreamTiming::default();
                 self.pending_summary_separators.clear();
                 self.message += 1;
                 if self.message > MAX_ITEMS {
@@ -697,6 +746,14 @@ impl Stream {
     }
 
     fn delta(&mut self, event: &Value) -> Result<(), AgentSessionError> {
+        if event["delta"].as_str().is_some_and(|part| !part.is_empty())
+            && matches!(
+                event["type"].as_str(),
+                Some("text_delta" | "thinking_delta" | "toolcall_delta")
+            )
+        {
+            self.timing.observe();
+        }
         let kind = match event["type"].as_str() {
             Some("text_delta") => "assistant_message",
             Some("thinking_delta") => "reasoning",
@@ -801,9 +858,12 @@ impl Stream {
     fn push_request(&mut self, message: &Value) {
         let index = self.message.to_string();
         let identity = requests::response_id(message).unwrap_or(&index);
-        let Some(request) = requests::pi_request("pi", &self.turn, identity, message) else {
+        let Some(mut request) = requests::pi_request("pi", &self.turn, identity, message) else {
             return;
         };
+        if request.metrics.generation.is_none() {
+            request.metrics.generation = self.timing.measure(request.output_tokens);
+        }
         self.discard_notices_at_capacity(2 + REQUEST_HEADROOM);
         if self.events.len() + self.tools.len() + 2 + REQUEST_HEADROOM >= self.event_limit() {
             tracing::warn!(provider = "pi", turn = %self.turn, "dropped request usage: display queue full");
@@ -1066,6 +1126,22 @@ fn edit_array_preview(edits: &[Value]) -> Option<(Value, usize)> {
         }
     }
     Some(preview_with_size(&Value::String(diff)))
+}
+
+/// Materialize prompt image references to files before exposing them to the timeline.
+pub(super) fn image_sources(
+    images: &provider_native::images::ImageStore,
+    prompt: &provider_core::protocol::prompt::AgentPrompt,
+) -> Result<Vec<String>, AgentSessionError> {
+    prompt
+        .images
+        .iter()
+        .map(|image| {
+            images
+                .source(&json!({"data": &image.data, "mimeType": &image.mime_type}))
+                .map(Cow::into_owned)
+        })
+        .collect()
 }
 
 #[cfg(test)]

@@ -1,5 +1,7 @@
 import { afterEach, describe, expect, it } from "vitest";
+import { getAgentProviderDefinition, getUnattendedModeId } from "@ait/protocol/provider-manifest";
 import { i18n } from "@/i18n/i18next";
+import { aitModeDescription } from "./ait-labels";
 import { formatAgentFeatureLabel, formatAgentModeLabel, formatThinkingOptionLabel } from "./labels";
 
 afterEach(async () => {
@@ -7,6 +9,50 @@ afterEach(async () => {
 });
 
 describe("formatAgentModeLabel", () => {
+  it("explains the AIT file and Bash permissions in the mode picker", async () => {
+    const provider = getAgentProviderDefinition("ait-agent");
+    expect(provider.defaultModeId).toBe("review");
+    expect(getUnattendedModeId(provider.id)).toBe("yolo");
+    expect(provider.modes.find((mode) => mode.id === "yolo")?.colorTier).toBe("dangerous");
+    await i18n.changeLanguage("zh-CN");
+    expect(provider.modes.map((mode) => formatAgentModeLabel(mode))).toEqual([
+      "逐次审批",
+      "规划模式",
+      "自动编辑",
+      "YOLO（跳过权限确认）",
+    ]);
+    expect(provider.modes.slice(1).map((mode) => aitModeDescription(mode, i18n.t))).toEqual([
+      "解答项目问题或制定计划，不修改文件，也不运行命令。",
+      "自动创建和编辑项目文件，每条 Bash 命令仍需你批准。",
+      "仅本次会话免审批。命令以主机用户权限运行，可访问项目外文件和网络。",
+    ]);
+  });
+
+  it("translates AIT permission modes and their descriptions without changing custom wording", async () => {
+    const review = {
+      id: "review",
+      label: "Review edits and commands",
+      description: "Approve each file change and Bash command on the host.",
+    };
+    const read = {
+      id: "read-only",
+      label: "Read only",
+      description: "List, find, read and search project files without running commands.",
+    };
+    await i18n.changeLanguage("zh-CN");
+    expect(formatAgentModeLabel(review)).toBe("逐次审批");
+    expect(formatAgentModeLabel(read)).toBe("只读");
+    expect(aitModeDescription(review, i18n.t)).toContain("每次修改文件");
+    expect(aitModeDescription(read, i18n.t)).toContain("不能修改文件或运行命令");
+    expect(formatAgentModeLabel({ ...review, label: "Custom review" })).toBe("Custom review");
+    expect(aitModeDescription({ ...read, description: "Custom limits" }, i18n.t)).toBe(
+      "Custom limits",
+    );
+    await i18n.changeLanguage("en");
+    expect(formatAgentModeLabel(review)).toBe(review.label);
+    expect(aitModeDescription(read, i18n.t)).toBe(read.description);
+  });
+
   it("sentence-cases provider mode labels", () => {
     expect(formatAgentModeLabel({ id: "plan", label: "Plan" })).toBe("Plan");
     expect(formatAgentModeLabel({ id: "full-access", label: "Full Access" })).toBe("Full access");
@@ -29,6 +75,7 @@ describe("localized OMP controls", () => {
     expect(formatAgentModeLabel({ id: "ask-cached", label: "Ask and Remember" })).toBe(
       "询问并记住",
     );
+    expect(formatThinkingOptionLabel({ id: "default", label: "Default" })).toBe("默认");
     expect(formatThinkingOptionLabel({ id: "off", label: "off" })).toBe("关闭");
     expect(formatThinkingOptionLabel({ id: "max", label: "max" })).toBe("最高");
     expect(formatThinkingOptionLabel({ id: "xhigh", label: "xhigh" })).toBe("极高");

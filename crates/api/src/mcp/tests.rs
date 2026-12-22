@@ -1,6 +1,42 @@
 use super::*;
 
 #[test]
+fn only_long_agent_waits_extend_the_ordinary_deadlines() {
+    for name in ["agent_wait", "wait_for_agent"] {
+        let (tool, _) = catalog::resolve(name).unwrap();
+        let schema = tool.schema(None);
+        let mut call = ToolCall {
+            tool,
+            arguments: json!({"agentId":"target"}),
+            caller: None,
+        };
+        assert!(validation::matches(&schema, &call.arguments));
+        assert_eq!(call.extra_wait(), Duration::ZERO);
+        for (millis, extra) in [(1, 0), (45_000, 0), (45_001, 1), (600_000, 555_000)] {
+            call.arguments["timeoutMs"] = json!(millis);
+            assert!(validation::matches(&schema, &call.arguments));
+            assert_eq!(call.extra_wait(), Duration::from_millis(extra));
+        }
+        for invalid in [0, 600_001] {
+            call.arguments["timeoutMs"] = json!(invalid);
+            assert!(!validation::matches(&schema, &call.arguments));
+        }
+    }
+
+    let (tool, _) = catalog::resolve("script_run_wait").unwrap();
+    assert_eq!(
+        tool.input_schema["properties"]["timeoutMs"]["maximum"],
+        45_000
+    );
+    let other = ToolCall {
+        tool,
+        arguments: json!({"timeoutMs":600_000}),
+        caller: None,
+    };
+    assert_eq!(other.extra_wait(), Duration::ZERO);
+}
+
+#[test]
 fn catalog_has_unique_registered_methods_and_closed_schemas() {
     let mut names = std::collections::BTreeSet::new();
     let methods: Vec<_> = crate::capabilities::implemented_methods()
@@ -216,34 +252,44 @@ fn only_archiving_killing_and_deleting_tools_are_destructive() {
 
 #[test]
 fn caller_context_follows_the_credential_and_rejects_other_headers() {
-    let scoped = |kind| Scope {
-        caller: Caller {
-            root: "wks_root".to_owned(),
-            kind,
-        },
-        grant: bot::mcp::Grant {
-            permissions: domain::bot::permissions::BotPermissions::default(),
-            workspaces: std::collections::BTreeSet::new(),
-        },
+    let scoped = |kind| {
+        Identity::Scoped(Scope {
+            caller: Caller {
+                root: "wks_root".to_owned(),
+                kind,
+            },
+            grant: bot::mcp::Grant {
+                permissions: domain::bot::permissions::BotPermissions::default(),
+                workspaces: std::collections::BTreeSet::new(),
+                access: domain::bot::permissions::ChannelAccess::Same,
+            },
+        })
     };
-    assert_eq!(claimed(None, None), Ok(None));
-    assert_eq!(claimed(None, Some("agent")), Ok(Some("agent")));
+    let agent = Identity::Agent("agent".to_owned());
+    assert_eq!(claimed(&Identity::Host, None), Ok(None));
+    assert_eq!(claimed(&Identity::Host, Some("agent")), Ok(Some("agent")));
+    assert_eq!(claimed(&agent, None), Ok(Some("agent")));
+    assert_eq!(claimed(&agent, Some("agent")), Ok(Some("agent")));
+    assert_eq!(
+        claimed(&agent, Some("other")),
+        Err((-32602, "Caller does not match credential"))
+    );
     let bot = scoped(CallerKind::Bot {
         bot_id: domain::BotId::generate(),
         conversation_id: domain::ConversationId::generate(),
         session_id: "session".to_owned(),
     });
-    assert_eq!(claimed(Some(&bot), None), Ok(None));
-    assert_eq!(claimed(Some(&bot), Some("session")), Ok(None));
+    assert_eq!(claimed(&bot, None), Ok(None));
+    assert_eq!(claimed(&bot, Some("session")), Ok(None));
     let subtree = scoped(CallerKind::Subtree {
         agent_id: "child".to_owned(),
         ticket: None,
     });
-    assert_eq!(claimed(Some(&subtree), None), Ok(Some("child")));
-    assert_eq!(claimed(Some(&subtree), Some("child")), Ok(Some("child")));
+    assert_eq!(claimed(&subtree, None), Ok(Some("child")));
+    assert_eq!(claimed(&subtree, Some("child")), Ok(Some("child")));
     for (scope, header) in [(&bot, "child"), (&subtree, "session")] {
         assert_eq!(
-            claimed(Some(scope), Some(header)),
+            claimed(scope, Some(header)),
             Err((-32602, "Caller does not match credential"))
         );
     }

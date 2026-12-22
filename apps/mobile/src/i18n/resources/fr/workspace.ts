@@ -1,4 +1,47 @@
 export const workspace = {
+  open: {
+    action: "Ouvrir l’espace de travail",
+    unavailable: "Espace de travail indisponible",
+  },
+  settings: {
+    guestTools: "Pas d’AIT MCP pour les agents invités",
+    title: "Paramètres de l’espace de travail",
+    isolation: "Niveau d’isolation",
+    writes: "Écriture de fichiers par les agents",
+    worktree: "Arbre de travail",
+    policy: {
+      local: "Selon l’hôte et l’agent",
+      worktree: "Aucune limite supplémentaire hors de l’arbre",
+      sandboxedWorktree:
+        "Arbre de travail, données Git autorisées, fichiers temporaires et état du fournisseur",
+      readOnly: "Fichiers temporaires et état du fournisseur uniquement",
+    },
+    tools: "Outils MCP",
+    sandboxTools: "Cet hôte uniquement",
+    readOnlyTools: "Consultation, collaboration et gestion des agents de cet espace",
+    sharing: "État du partage",
+    manage: "Partager l’espace…",
+    private: "Non partagé",
+    direct: "Invitation directe",
+    operate: "Peut intervenir",
+    members: "Membres sélectionnés · {{total}}",
+    missing: "Membres sans accès · {{total}}",
+    rejected: "Partage refusé",
+    permissions: "Autorisations",
+    owner: "Votre rôle · Propriétaire de l’hôte",
+    ownerHint: "Gestion de l’espace, des agents, des terminaux et du partage",
+    guest: "Votre rôle · Invité",
+    scopedGuest: "Invités de l’espace ou du projet",
+    scopedGuestHint:
+      "Édition des fichiers partagés. Contrôle des seuls agents et terminaux créés via ce partage.",
+    projectGuest: "Droits supplémentaires sur le projet",
+    projectGuestHint: "Créer, renommer et archiver des espaces",
+    nodeGuest: "Invités de l’hôte entier",
+    nodeGuestHint:
+      "Tous les espaces, agents et terminaux. Bots et planifications en lecture seule.",
+    terminal: "Terminaux indépendants",
+    terminalHint: "Compte de l’hôte, hors isolation des agents",
+  },
   computerUse: {
     label: "Contrôle du bureau",
     hint: "Afficher et contrôler les applications sur {{host}}.",
@@ -525,6 +568,8 @@ export const workspace = {
         deletedLines: "{{count}} lignes supprimées",
         unpushedCommit: "{{count}} commit non envoyé",
         unpushedCommits: "{{count}} commits non envoyés",
+        superWorkspace:
+          "Les arbres de travail de ces projets seront supprimés du disque, avec toutes les modifications non validées : {{projects}}\n\nLes commits déjà présents sur leurs branches restent dans chaque dépôt.",
       },
     },
     diff: {
@@ -582,6 +627,12 @@ export const workspace = {
     },
     pr: {
       actions: {
+        ready: "Prête à relire",
+        close: "Fermer la {{noun}}",
+        confirmClose: "Fermer la {{ref}} sans la fusionner ?",
+        confirmMerge: "Fusionner la {{ref}} ?",
+        readySuccess: "La {{ref}} est prête à être relue",
+        closeSuccess: "La {{ref}} a été fermée",
         viewPullRequest: "Voir",
         openOn: "Ouvrir sur {{brand}}",
         addAllToChat: "Tout ajouter au chat",
@@ -614,6 +665,7 @@ export const workspace = {
         threadActions: "Actions du fil de discussion",
       },
       states: {
+        draft: "Brouillon",
         open: "Ouvert",
         merged: "Fusionné",
         closed: "Fermé",
@@ -624,6 +676,7 @@ export const workspace = {
         outdated: "Obsolète",
       },
       errors: {
+        updateFailed: "Impossible de mettre à jour la demande",
         statusLoadFailed: "Impossible de charger le statut de la demande d'extraction",
         activityLoadFailed: "Impossible de charger l'activité de demande d'extraction",
       },

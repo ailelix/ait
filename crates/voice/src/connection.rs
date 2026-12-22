@@ -2,14 +2,14 @@
 
 /// Client methods implemented by this component; consumed by capability discovery.
 pub const METHODS: &[MethodSpec] = &[
-    MethodSpec::request("voice.mode.set.request"),
-    MethodSpec::request("voice.abort.request"),
-    MethodSpec::event("dictation.stream.start"),
-    MethodSpec::event("dictation.stream.finish"),
-    MethodSpec::event("dictation.stream.cancel"),
-    MethodSpec::event("voice.audio.chunk"),
-    MethodSpec::event("voice.audio.played"),
-    MethodSpec::event("dictation.stream.chunk"),
+    MethodSpec::request("voice.mode.set.request").write(GuestTarget::Legacy),
+    MethodSpec::request("voice.abort.request").write(GuestTarget::Legacy),
+    MethodSpec::event("dictation.stream.start").write(GuestTarget::Legacy),
+    MethodSpec::event("dictation.stream.finish").write(GuestTarget::Legacy),
+    MethodSpec::event("dictation.stream.cancel").write(GuestTarget::Legacy),
+    MethodSpec::event("voice.audio.chunk").write(GuestTarget::Legacy),
+    MethodSpec::event("voice.audio.played").write(GuestTarget::Legacy),
+    MethodSpec::event("dictation.stream.chunk").write(GuestTarget::Legacy),
 ];
 
 mod dictation;
@@ -19,7 +19,7 @@ mod voice;
 
 use std::{collections::BTreeMap, sync::Arc};
 
-use model::methods::MethodSpec;
+use model::methods::{GuestTarget, Method, MethodSpec, split};
 use model::{
     Runtime, ServerMessage,
     outbound::{Outbound, QueueError},
@@ -95,40 +95,44 @@ impl Connection {
     }
 
     /// Apply an already-negotiated speech notification.
+    ///
+    /// # Arguments
+    /// * `method` - The event's method, unconsumed: it spans the `dictation` and `voice` namespaces.
+    /// * `params` - Event parameters.
+    /// * `state` - Installed speech service and shared runtime.
+    /// * `outbound` - Connection output.
+    ///
     /// # Errors
     /// Returns malformed-message errors or bounded output queue failures; valid stream failures
     /// are delivered through the corresponding dictation/voice error events.
     pub fn event(
         &mut self,
-        method: &str,
+        method: &Method,
         params: Value,
         state: &crate::dispatch::State,
         outbound: &Outbound,
     ) -> Result<(), QueueError> {
         let runtime = &state.runtime;
-        let Some(service) = &state.speech else {
-            return protocol_error(outbound, model::ErrorCode::UnsupportedCapability);
-        };
+        let service = &state.speech;
         if runtime.cancellation.is_cancelled() {
             return protocol_error(outbound, model::ErrorCode::ServerDraining);
         }
-        let result = match method {
-            "dictation.stream.start"
-            | "dictation.stream.chunk"
-            | "dictation.stream.finish"
-            | "dictation.stream.cancel" => {
-                return self.dictation_event((method, params), service, runtime, outbound);
+        let (root, path) = method.split();
+        let result = match (root, split(path)) {
+            ("dictation", ("stream", operation)) => {
+                return self.dictation_event((operation, params), service, runtime, outbound);
             }
-            "voice.audio.chunk" => crate::protocol::decode(params)
+            ("voice", ("audio", "chunk")) => crate::protocol::decode(params)
                 .and_then(|chunk| self.voice_chunk(&chunk, service, runtime, outbound)),
-            "voice.audio.played" => crate::protocol::decode::<crate::protocol::Played>(params)
-                .and_then(|played| {
+            ("voice", ("audio", "played")) => {
+                crate::protocol::decode::<crate::protocol::Played>(params).and_then(|played| {
                     if !model::valid_id(&played.id) {
                         return Err(Error::Invalid);
                     }
                     self.voice.played(&played.id);
                     Ok(())
-                }),
+                })
+            }
             _ => Err(Error::Invalid),
         };
         if let Err(error) = result {

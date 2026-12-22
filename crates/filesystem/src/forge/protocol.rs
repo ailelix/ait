@@ -119,6 +119,9 @@ pub(crate) struct ForgeSearchItem {
     /// Changed files of a change request.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) changed_files: Option<u64>,
+    /// Whether a change request is a draft.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) is_draft: Option<bool>,
 }
 
 /// Neutral forge search response.
@@ -183,8 +186,32 @@ pub(crate) enum PullRequestMergeMethod {
 pub(crate) struct PullRequestMergeRequest {
     /// Checkout directory.
     pub(crate) cwd: String,
+    /// URL the user saw, absent on clients that merge by checkout alone.
+    pub(crate) expected_url: Option<String>,
     /// Requested forge merge method.
     pub(crate) merge_method: PullRequestMergeMethod,
+}
+
+/// State change for an open pull request.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum PullRequestUpdate {
+    /// Publish a draft for review.
+    Ready,
+    /// Close without merging or deleting the branch.
+    Close,
+}
+
+/// Update the current pull request only if it still matches the displayed URL.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct PullRequestUpdateRequest {
+    /// Checkout directory.
+    pub(crate) cwd: String,
+    /// Expected identity, never used to select a repository.
+    pub(crate) expected_url: String,
+    /// Requested state change.
+    pub(crate) action: PullRequestUpdate,
 }
 
 /// Enable or disable auto-merge for the current pull request.
@@ -199,11 +226,15 @@ pub(crate) struct PullRequestAutoMergeRequest {
     pub(crate) merge_method: Option<PullRequestMergeMethod>,
 }
 
-/// A checkout-scoped forge read request.
+/// A checkout-scoped pull request observation.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
-pub(crate) struct ForgePathRequest {
+#[serde(rename_all = "camelCase")]
+pub(crate) struct PullRequestStatusRequest {
     /// Checkout directory.
     pub(crate) cwd: String,
+    /// Initial panel loads may share a recent observation. Existing callers refresh.
+    #[serde(default)]
+    pub(crate) prefer_cached: bool,
 }
 
 /// Pull request timeline request.

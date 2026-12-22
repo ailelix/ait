@@ -8,9 +8,10 @@ use std::collections::BTreeSet;
 
 use bot::mcp::{Caller, CallerKind, Grant};
 use domain::ConversationId;
-use domain::bot::permissions::BotPermissions;
+use domain::bot::permissions::{BotPermissions, ManageScope, ToolAccess, ToolGroup, tool_access};
 use domain::bot::{BOT_CONVERSATION_LABEL, BOT_SCOPE_LABEL, BOT_WORKSPACES};
 use model::ErrorCode;
+use model::methods::Method;
 use serde_json::{Map, Value, json};
 
 use crate::Shared;
@@ -18,9 +19,11 @@ use crate::connection::rpc;
 
 use super::tools::{creation, recall};
 
+mod agent_configs;
+
 /// Label namespaces only Ait writes: its own, and the legacy one whose keys it rewrites.
 const RESERVED_LABEL_PREFIXES: [&str; 2] = ["ait.", "paseo."];
-/// The only native feature a scoped caller may set; others can change execution permissions.
+/// The only native feature a caller can set without an explicit owner grant.
 const ALLOWED_FEATURE: &str = "fast_mode";
 /// Refusal for running or keeping a task without a stored mode, whose native default the cap
 /// cannot vouch for.
@@ -30,6 +33,12 @@ const UNSET_MODE: &str = "This schedule has no explicit mode, so it would run at
 /// Refusal for editing a task the user created; its prompt and configuration stay the user's.
 const USER_SCHEDULE: &str = "Only schedules created by the Workspace Bot can be edited; ask the \
     user to change this schedule in Ait";
+
+/// Refusal for prompting or reconfiguring an Agent the Bot did not start, while the Bot settings
+/// limit management to the Bot's own Agents.
+const FOREIGN_AGENT: &str = "The Bot settings let you prompt and reconfigure only agents the \
+    Workspace Bot started, and this agent was started by someone else; ask the user to do it in \
+    Ait, or to allow managing all agents in the Bot settings";
 
 /// Refusal for a caller restricted to an external conversation's work; the notepad would show it
 /// what other conversations wrote.
@@ -76,9 +85,7 @@ impl Scope {
     /// Whether `tool` is granted; Bot-only tools are granted to Bot sessions, never subtrees,
     /// and worker tools only to subtree Agents working on a ticket.
     pub(super) fn allows(&self, tool: &str) -> bool {
-        self.grant
-            .permissions
-            .allows(tool, self.caller.kind.holder())
+        self.grant.allows(tool, self.caller.kind.holder())
     }
 
     /// The Bot conversation that started the caller's work: a Bot session's own conversation,
@@ -224,6 +231,7 @@ pub(super) async fn confine(
         }
         rule @ (Rule::Agent | Rule::AgentMode | Rule::UpdateAgent) => {
             let agent = reachable(state, scope, &arguments["agentId"], context).await?;
+            managed(scope, tool, &agent)?;
             let id = text(&agent["id"])?;
             retarget(
                 scope,
@@ -287,6 +295,20 @@ pub(super) async fn confine(
     Ok(confined?)
 }
 
+/// Require the target of a `ManageAgents` tool to be an Agent started in the Bot's scope when the
+/// grant limits management to those (`ManageScope::Bot`); other tools and scopes pass.
+/// # Errors
+/// Returns the foreign-Agent refusal for an Agent without the root's `BOT_SCOPE_LABEL`.
+fn managed(scope: &Scope, tool: &str, agent: &Value) -> Result<(), Failure> {
+    let limited = scope.grant.permissions.manage_scope == ManageScope::Bot
+        && tool_access(tool) == ToolAccess::Group(ToolGroup::ManageAgents);
+    if limited && agent["labels"][BOT_SCOPE_LABEL].as_str() != Some(scope.caller.root.as_str()) {
+        Err(Failure::Refused(FOREIGN_AGENT))
+    } else {
+        Ok(())
+    }
+}
+
 /// Resolve Agent target `id` for `scope`'s caller and require that its sight reaches it
 /// (ADR-280 §4): a caller whose work came from an external conversation only the Agents of
 /// that conversation's tasks, one whose work came from the owner's conversation or from none
@@ -334,12 +356,11 @@ pub(super) async fn adopt(
     if project.is_none() || created.pointer("/workspace/projectId") != project {
         return Err(ErrorCode::Forbidden);
     }
-    let bots = state
+    state
         .bot
         .bots
-        .as_ref()
-        .ok_or(ErrorCode::UnsupportedCapability)?;
-    bots.record_workspace(&scope.caller.root, workspace).await
+        .record_workspace(&scope.caller.root, workspace)
+        .await
 }
 
 /// Remove out-of-scope entries from list results that cannot be filtered at the source.
@@ -449,7 +470,6 @@ fn rewrite_create_agent(
     scope.contains(Some(&workspace))?;
     arguments["workspaceId"] = json!(workspace);
     cap_mode(&scope.grant.permissions, arguments)?;
-    features(arguments)?;
     reserved_labels(arguments)?;
     let labels = object(arguments, "labels")?;
     labels.insert(BOT_SCOPE_LABEL.to_owned(), json!(root));
@@ -472,6 +492,9 @@ fn record_origin(origin: Option<ConversationId>, arguments: &mut Value) {
 /// Returns `Forbidden` for reserved labels, features or a mode outside the cap.
 fn cap_update_agent(scope: &Scope, agent: &Value, arguments: &Value) -> Result<(), ErrorCode> {
     reserved_labels(arguments)?;
+    if let Some(configs) = &scope.grant.permissions.agent_configs {
+        return agent_configs::check_update(configs, agent, &arguments["settings"]);
+    }
     features(arguments)?;
     match arguments.pointer("/settings/modeId") {
         Some(mode) => cap_target(&scope.grant.permissions, agent, mode),
@@ -483,6 +506,9 @@ fn cap_update_agent(scope: &Scope, agent: &Value, arguments: &Value) -> Result<(
 /// # Errors
 /// Returns `Forbidden` for a mode outside the cap.
 fn cap_agent_mode(scope: &Scope, agent: &Value, arguments: &Value) -> Result<(), ErrorCode> {
+    if let Some(configs) = &scope.grant.permissions.agent_configs {
+        return agent_configs::check_update(configs, agent, arguments);
+    }
     cap_target(&scope.grant.permissions, agent, &arguments["modeId"])
 }
 
@@ -495,11 +521,14 @@ fn cap_target(permissions: &BotPermissions, agent: &Value, mode: &Value) -> Resu
         .map_err(|_| ErrorCode::Forbidden)
 }
 
-/// Require `agent_create`'s provider and `settings.modeId` to be within `permissions`' cap,
-/// selecting the provider's default mode when none is requested.
+/// Pin the approved launch settings, or apply the legacy mode and feature cap.
 /// # Errors
 /// Returns `InvalidMessage` for a malformed provider and `Forbidden` outside the cap.
 fn cap_mode(permissions: &BotPermissions, arguments: &mut Value) -> Result<(), ErrorCode> {
+    if let Some(configs) = &permissions.agent_configs {
+        return agent_configs::apply(configs, arguments);
+    }
+    features(arguments)?;
     let (provider, _) = creation::provider_model(&arguments["provider"], true)?;
     let requested = arguments
         .pointer("/settings/modeId")
@@ -511,7 +540,7 @@ fn cap_mode(permissions: &BotPermissions, arguments: &mut Value) -> Result<(), E
     Ok(())
 }
 
-/// Place a scoped `schedule_create` at its provider's default mode and in the Bot scope.
+/// Apply the same launch rules to a scoped schedule as to a direct Agent creation.
 ///
 /// The provider defaults to the subtree caller's own (`inherited`). The mode and scope are passed
 /// as `modeId` and `botScope`, which the tool schema does not let callers supply themselves.
@@ -529,6 +558,10 @@ fn rewrite_create_schedule(
             .cloned()
             .ok_or(ErrorCode::InvalidMessage)?;
     }
+    arguments["botScope"] = json!(scope.caller.root);
+    if let Some(configs) = &scope.grant.permissions.agent_configs {
+        return agent_configs::apply(configs, arguments);
+    }
     let (provider, _) = creation::provider_model(&arguments["provider"], false)?;
     let mode = scope
         .grant
@@ -536,7 +569,6 @@ fn rewrite_create_schedule(
         .mode(provider, None)
         .map_err(|_| ErrorCode::Forbidden)?;
     arguments["modeId"] = json!(mode);
-    arguments["botScope"] = json!(scope.caller.root);
     Ok(())
 }
 
@@ -574,7 +606,7 @@ fn cap_schedule(permissions: &BotPermissions, schedule: &Value) -> Result<(), Fa
     let config = &schedule["target"]["config"];
     let mode = config["modeId"].as_str();
     permissions
-        .mode(&text(&config["provider"])?, mode)
+        .schedule_mode(config)
         .map_err(|_| ErrorCode::Forbidden)?;
     if mode.is_none() && schedule.get("botScope").is_none() {
         return Err(Failure::Refused(UNSET_MODE));
@@ -596,6 +628,9 @@ fn cap_schedule_update(
     schedule: &Value,
     arguments: &mut Value,
 ) -> Result<bool, ErrorCode> {
+    if permissions.agent_configs.is_some() {
+        return agent_configs::check_schedule_patch(permissions, schedule, arguments);
+    }
     let provider = match arguments.get("provider") {
         Some(patch) => creation::provider_model(patch, false)?.0.to_owned(),
         None if arguments.get("modeId").is_some() => {
@@ -611,7 +646,7 @@ fn cap_schedule_update(
     Ok(true)
 }
 
-/// Refuse every `settings.features` entry except `fast_mode`.
+/// Only legacy grants and the unscoped caller guard use the fast-mode exception.
 /// # Errors
 /// Returns `Forbidden` when `arguments.settings.features` names another feature.
 pub(super) fn features(arguments: &Value) -> Result<(), ErrorCode> {
@@ -660,7 +695,7 @@ async fn schedule(
 ) -> Result<Value, ErrorCode> {
     let mut snapshot = rpc::execute(
         state,
-        "schedule.inspect.request",
+        Method::from("schedule.inspect.request"),
         json!({"scheduleId":arguments["scheduleId"]}),
     )
     .await?;
@@ -712,8 +747,12 @@ async fn notepad(
 /// # Errors
 /// Returns `Forbidden` for a missing or archived Workspace and propagates lookup failures.
 async fn active(state: &Shared, id: &str) -> Result<Value, ErrorCode> {
-    let mut target =
-        rpc::execute(state, "workspace.get.request", json!({"workspaceId":id})).await?;
+    let mut target = rpc::execute(
+        state,
+        Method::from("workspace.get.request"),
+        json!({"workspaceId":id}),
+    )
+    .await?;
     match target.get_mut("workspace").map(Value::take) {
         Some(workspace) if target["state"] == "ready" && workspace.is_object() => Ok(workspace),
         _ => Err(ErrorCode::Forbidden),

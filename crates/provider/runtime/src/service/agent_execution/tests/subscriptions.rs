@@ -1,7 +1,8 @@
 //! Provider-owned observations from Paseo's owned-subscriptions.e2e.test.ts.
 
+use model::methods::Method;
 use model::outbound::{Frame, Outbound, Queued};
-use model::{Context, Lifecycle, Limits, Request, Runtime, ServerInfo, VERSION};
+use model::{Context, Lifecycle, Limits, Payload, Runtime, ServerInfo, VERSION};
 use tokio::sync::mpsc;
 
 use crate::connection::Connection;
@@ -58,17 +59,20 @@ struct Peer {
     outbound: Outbound,
     receiver: mpsc::Receiver<Queued>,
     state: State,
+    _root: tempfile::TempDir,
 }
 
 impl Peer {
     fn new(execution: &AgentExecution) -> Self {
+        let root = tempfile::tempdir().unwrap();
         let (outbound, receiver) = Outbound::new();
         Self {
             connection: Connection::new("shared-logical-client"),
             outbound,
             receiver,
-            state: State {
-                runtime: Arc::new(Runtime::new(ServerInfo {
+            state: crate::test_support::state(
+                root.path(),
+                Arc::new(Runtime::new(ServerInfo {
                     server_id: "server".to_owned(),
                     instance_id: "instance".to_owned(),
                     version: None,
@@ -80,13 +84,9 @@ impl Peer {
                     features: Vec::new(),
                     limits: Limits::default(),
                 })),
-                skills: None,
-                agent_runtime: None,
-                agent_execution: Some(execution.clone()),
-                summary_source: None,
-                directory_changes: None,
-                has_terminals: false,
-            },
+                execution.clone(),
+            ),
+            _root: root,
         }
     }
 
@@ -94,13 +94,12 @@ impl Peer {
         self.connection
             .subscribe(
                 Context {
-                    request: Request {
+                    request: Payload {
                         id: "source-request".to_owned(),
-                        method: "agent.timeline.set_subscription.request".to_owned(),
                         params,
                     },
-                    runtime: &self.state.runtime,
-                    outbound: &self.outbound,
+                    runtime: self.state.runtime.clone(),
+                    outbound: self.outbound.clone(),
                     actor: model::share::Actor::Owner,
                     available_subscriptions: budget,
                 },
@@ -292,13 +291,12 @@ async fn failed_subscription_response_delivery_does_not_activate_the_observer() 
         peer.connection
             .subscribe(
                 Context {
-                    request: Request {
+                    request: Payload {
                         id: "closed".to_owned(),
-                        method: "agent.timeline.set_subscription.request".to_owned(),
                         params: json!({"agentIds":[id]})
                     },
-                    runtime: &peer.state.runtime,
-                    outbound: &peer.outbound,
+                    runtime: peer.state.runtime.clone(),
+                    outbound: peer.outbound.clone(),
                     actor: model::share::Actor::Owner,
                     available_subscriptions: 8,
                 },

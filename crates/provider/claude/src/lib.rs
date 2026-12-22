@@ -77,7 +77,7 @@ impl ClaudeClient {
         };
         let mut transport = transport::Transport::spawn(self, spec, None, None)?;
         let result = transport.initialize().await;
-        transport.close().await?;
+        transport.finish().await?;
         if let Ok(response) = &result {
             self.remember_models(response)?;
         }
@@ -171,6 +171,10 @@ impl AgentClient for ClaudeClient {
         Ok(Box::new(
             side::Runner::open(self.with_environment(&spec.environment), spec.clone()).await?,
         ))
+    }
+
+    fn supports_mcp_isolation(&self) -> bool {
+        true
     }
 
     fn supports_agent_mcp(&self) -> bool {
@@ -290,7 +294,7 @@ impl AgentClient for ClaudeClient {
         json!({"availableModes":config::modes(),"features":config::features(&self.resolved_config(config), &self.cached_models()),"capabilities":{
             "supportsMcpServers":true,"computerUseConfigured":provider_native::configuration::computer_use_configured(config),
             "supportsDynamicModes":true,"supportsRewindConversation":true,"supportsRewindFiles":true,"supportsRewindBoth":true,
-            "supportsStreaming":true,"supportsReasoningStream":true,"supportsSessionListing":true}})
+            "supportsStreaming":true,"supportsReasoningStream":true,"supportsSessionListing":true,"supportsSteer":true}})
     }
 
     async fn is_available(&self) -> Result<bool, AgentSessionError> {
@@ -305,7 +309,7 @@ impl AgentClient for ClaudeClient {
             transport.request(json!({"subtype":"mcp_status"})).await
         }
         .await;
-        transport.close().await?;
+        transport.finish().await?;
         Ok(config::mcp_servers(&status?))
     }
 
@@ -368,6 +372,25 @@ impl AgentClient for ClaudeClient {
         purpose: AgentResumePurpose,
     ) -> Result<Box<dyn AgentSession>, AgentSessionError> {
         session::open(self, spec, Some((handle, purpose))).await
+    }
+
+    fn supports_history_pages(&self) -> bool {
+        true
+    }
+
+    async fn history_page(
+        &self,
+        handle: &AgentPersistenceHandle,
+        cwd: &str,
+        older: Option<&str>,
+    ) -> Result<provider_core::ports::native_history::HistoryPage, AgentSessionError> {
+        let (client, handle, cwd, older) = (
+            self.clone(),
+            handle.clone(),
+            cwd.to_owned(),
+            older.map(str::to_owned),
+        );
+        blocking(move || history::windows::page(&client, &handle, &cwd, older.as_deref())).await
     }
 
     async fn history(

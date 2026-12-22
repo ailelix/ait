@@ -4,15 +4,15 @@
 
 /// Client methods implemented by this component; consumed by capability discovery.
 pub const METHODS: &[MethodSpec] = &[
-    MethodSpec::request("workspace.setup.status.request"),
-    MethodSpec::request("workspace.setup.summary.request"),
-    MethodSpec::request("workspace.setup.subscribe.request"),
-    MethodSpec::request("workspace.setup.run.request"),
-    MethodSpec::request("workspace.script.list.request"),
-    MethodSpec::request("workspace.script.start.request"),
-    MethodSpec::request("workspace.script.stop.request"),
-    MethodSpec::request("workspace.script.run.get.request"),
-    MethodSpec::request("workspace.script.run.wait.request"),
+    MethodSpec::request("workspace.setup.status.request").read(GuestTarget::Workspace),
+    MethodSpec::request("workspace.setup.summary.request").read(GuestTarget::Workspace),
+    MethodSpec::request("workspace.setup.subscribe.request").read(GuestTarget::Workspace),
+    MethodSpec::request("workspace.setup.run.request").write(GuestTarget::Legacy),
+    MethodSpec::request("workspace.script.list.request").read(GuestTarget::Workspace),
+    MethodSpec::request("workspace.script.start.request").write(GuestTarget::Workspace),
+    MethodSpec::request("workspace.script.stop.request").write(GuestTarget::Workspace),
+    MethodSpec::request("workspace.script.run.get.request").read(GuestTarget::Workspace),
+    MethodSpec::request("workspace.script.run.wait.request").read(GuestTarget::Workspace),
 ];
 
 /// Wait bound applied when a run wait omits `timeoutMs`.
@@ -21,7 +21,7 @@ const DEFAULT_WAIT_MS: u64 = 30_000;
 const MAX_WAIT_MS: u64 = 45_000;
 
 use domain::workspace::records::UntrustedWorkspaceSource;
-use model::methods::MethodSpec;
+use model::methods::{GuestTarget, MethodSpec};
 use serde_json::Value;
 
 use crate::automation::ports::{
@@ -42,6 +42,7 @@ use crate::automation::service::{
 };
 use crate::support::error::ErrorCode;
 use crate::support::time::now_timestamp;
+use model::methods::{Method, split};
 use model::rpc::{decode, encode};
 
 /// Decode and execute a business request.
@@ -50,25 +51,36 @@ use model::rpc::{decode, encode};
 /// Returns stable business failures for invalid or unsuccessful requests.
 pub(crate) fn execute(
     automation: &WorkspaceAutomation,
-    method: &str,
+    method: &Method,
     params: Value,
 ) -> Result<Value, ErrorCode> {
-    match method {
-        "workspace.setup.status.request" => setup_status(automation, decode(params)?),
-        "workspace.setup.summary.request" => {
+    let ("workspace", path) = method.split() else {
+        return Err(ErrorCode::MethodNotFound);
+    };
+    match split(path) {
+        ("setup", "status") => status(automation, params),
+        ("setup", "summary") => {
             let result = setup_status(automation, decode(params)?)?;
             Ok(
                 serde_json::json!({"workspaceId":result["workspaceId"], "summary":
                 result["snapshot"].is_object().then(|| setup_summary(&result["snapshot"]))}),
             )
         }
-        "workspace.setup.run.request" => setup_run(automation, decode(params)?),
-        "workspace.script.list.request" => list_scripts(automation, decode(params)?),
-        "workspace.script.start.request" => start_script(automation, &decode(params)?),
-        "workspace.script.stop.request" => stop_script(automation, &decode(params)?),
-        "workspace.script.run.get.request" => script_run(automation, &decode(params)?),
+        ("setup", "run") => setup_run(automation, decode(params)?),
+        ("script", "list") => list_scripts(automation, decode(params)?),
+        ("script", "start") => start_script(automation, &decode(params)?),
+        ("script", "stop") => stop_script(automation, &decode(params)?),
+        ("script", "run.get") => script_run(automation, &decode(params)?),
         _ => Err(ErrorCode::MethodNotFound),
     }
+}
+
+/// Decode a setup status request and read that Workspace's setup status.
+///
+/// # Errors
+/// Returns stable business failures for invalid parameters or encoding failure.
+pub(crate) fn status(automation: &WorkspaceAutomation, params: Value) -> Result<Value, ErrorCode> {
+    setup_status(automation, decode(params)?)
 }
 
 fn setup_status(

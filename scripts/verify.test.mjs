@@ -85,7 +85,7 @@ test("a crate path with no known owner fails open to the whole workspace", () =>
   assert.match(find(result, "nextest"), /--workspace/);
 });
 
-test("the runtime and Codex are linted again without the test-support their tests enable", () => {
+test("crates whose tests enable their test-support are linted again without it", () => {
   const member = (name, directory, dependencies = []) =>
     crate(name, dependencies, true, `crates/provider/${directory}`);
   const family = [
@@ -101,7 +101,9 @@ test("the runtime and Codex are linted again without the test-support their test
     );
   const both = ["cargo clippy --locked -p provider -p provider-codex --lib -- -D warnings"];
   assert.deepEqual(production(["crates/provider/runtime/src/lib.rs"]), both);
-  assert.deepEqual(production(["Cargo.lock"]), both);
+  assert.deepEqual(production(["Cargo.lock"]), [
+    "cargo clippy --locked -p api -p provider -p provider-codex --lib -- -D warnings",
+  ]);
   assert.deepEqual(production(["crates/provider/pi/src/lib.rs"]), []);
   // Only the crates in the linted set are named.
   assert.deepEqual(production(["crates/provider/runtime/src/lib.rs"], graph), [
@@ -134,13 +136,30 @@ test("static Rust checks run before the long compile", () => {
   );
 });
 
+test("CI can leave the whole mobile unit project to its own shards", () => {
+  const options = { scope: "closure", ci: true, base: "abc" };
+  const kept = commands(plan(["apps/mobile/src/app/index.tsx"], options), "ui");
+  const left = commands(
+    plan(["apps/mobile/src/app/index.tsx"], { ...options, mobileUnit: false }),
+    "ui",
+  );
+  assert.ok(kept.includes("npm run test --workspace=@ait/mobile -- --project=unit"));
+  assert.deepEqual(
+    left,
+    kept.filter((command) => !command.includes("--project=unit")),
+  );
+  // A local owners-scope run keeps its suites: only the full project moves to CI's shards.
+  const local = commands(plan(["apps/mobile/src/btw/index.ts"], { mobileUnit: false }), "ui");
+  assert.ok(local.some((command) => command.startsWith("npm run test --workspace=@ait/mobile")));
+});
+
 test("pull requests keep the whole UI suite, with builds before the suites that import them", () => {
   const result = plan(["apps/desktop/src/main.ts"], { scope: "closure", ci: true, base: "abc" });
   const steps = commands(result, "ui");
   assert.ok(steps.includes("npm run check:ui -- abc"));
   assert.ok(!steps.includes("npm run check:ui"));
   assert.ok(steps.includes("npm run test:release"));
-  assert.ok(steps.some((step) => /--workspace=@ait\/mobile -- .*src\/timeline/.test(step)));
+  assert.ok(steps.includes("npm run test --workspace=@ait/mobile -- --project=unit"));
   assert.ok(steps.includes("node --test scripts/verify.test.mjs"));
   assert.ok(
     steps.indexOf("npm run build:desktop-main") <
@@ -176,9 +195,11 @@ test("an unmapped client fails open to the whole UI suite", () => {
 });
 
 test("package changes typecheck both clients and test the package", () => {
-  const steps = commands(plan(["packages/client/src/index.ts"]), "ui");
-  assert.ok(steps.includes("npm run typecheck --workspace=@ait/desktop --workspace=@ait/mobile"));
-  assert.ok(steps.includes("npm run test --workspace=@ait/client"));
+  for (const name of ["client", "expo-two-way-audio"]) {
+    const steps = commands(plan([`packages/${name}/src/index.ts`]), "ui");
+    assert.ok(steps.includes("npm run typecheck --workspace=@ait/desktop --workspace=@ait/mobile"));
+    assert.ok(steps.includes(`npm run test --workspace=@ait/${name}`));
+  }
 });
 
 test("a script change runs its sibling test", () => {

@@ -14,15 +14,19 @@ PR 不提交生成部分，合并到 main 后由工作流重新生成，其间�
 
 ## Bot
 
-- [ADR-1046：Workspace 管理者并入 Bot：Bot 可在本项目创建 Workspace，Agent 权限拆分](bot/adr-1046-bot-workspace-creation-and-agent-groups.md)
+- [ADR-1194：Bot 输入携带图片，按会话能力内联或只给路径](bot/adr-1194-bot-input-pictures.md)
+- [ADR-1088：Bot 逐项授权 Agent 启动配置](bot/adr-1088-bot-agent-configs.md)
+- [ADR-1076：外部 Channel 可单独收窄 Bot 权限](bot/adr-1076-bot-channel-access.md)
+- [ADR-1075：Bot 可只指挥自己启动的 Agent](bot/adr-1075-bot-manage-scope.md)
+- [ADR-1046：Workspace 管理者并入 Bot：Bot 可在本项目创建 Workspace，Agent 权限拆分](bot/adr-1046-bot-workspace-creation-and-agent-groups.md)（经 [ADR-1075](bot/adr-1075-bot-manage-scope.md) 修订）
 - [ADR-323：每个 PR 只审阅最新提交](bot/adr-323-latest-github-review.md)
 - [ADR-322：GitHub App 私钥导入与安装发现](bot/adr-322-github-app-credential-setup.md)
 - [ADR-321：GitHub App Channel 执行冻结版本的 PR Review](bot/adr-321-github-app-review-channel.md)（经 [ADR-322](bot/adr-322-github-app-credential-setup.md)、[ADR-323](bot/adr-323-latest-github-review.md) 修订）
 - [ADR-309：保留旧客户端的 Bot 能力协商](bot/adr-309-bot-legacy-client-negotiation.md)
 - [ADR-307：Bot 重启换代与有限回执排空](bot/adr-307-bot-restart-recovery-and-delivery-drain.md)
-- [ADR-306：Bot 共享执行上下文与外部会话接收策略](bot/adr-306-shared-bot-context-and-chat-reception.md)（经 [ADR-307](bot/adr-307-bot-restart-recovery-and-delivery-drain.md)、[ADR-309](bot/adr-309-bot-legacy-client-negotiation.md)、[ADR-321](bot/adr-321-github-app-review-channel.md) 修订）
-- [ADR-292：按平台能力投递 Bot 图片回复](bot/adr-292-rich-media-channel-delivery.md)
-- [ADR-290：所有消息 Channel 对任意发送者开放](bot/adr-290-open-channel-senders.md)（经 [ADR-306](bot/adr-306-shared-bot-context-and-chat-reception.md) 修订）
+- [ADR-306：Bot 共享执行上下文与外部会话接收策略](bot/adr-306-shared-bot-context-and-chat-reception.md)（经 [ADR-307](bot/adr-307-bot-restart-recovery-and-delivery-drain.md)、[ADR-309](bot/adr-309-bot-legacy-client-negotiation.md)、[ADR-321](bot/adr-321-github-app-review-channel.md)、[ADR-1076](bot/adr-1076-bot-channel-access.md) 修订）
+- [ADR-292：按平台能力投递 Bot 图片回复](bot/adr-292-rich-media-channel-delivery.md)（经 [ADR-1194](bot/adr-1194-bot-input-pictures.md) 修订）
+- [ADR-290：所有消息 Channel 对任意发送者开放](bot/adr-290-open-channel-senders.md)（经 [ADR-306](bot/adr-306-shared-bot-context-and-chat-reception.md)、[ADR-1076](bot/adr-1076-bot-channel-access.md) 修订）
 - [ADR-289：QQ 群聊接纳所有成员对机器人的提及](bot/adr-289-qq-group-mention-admission.md)（已由 [ADR-290](bot/adr-290-open-channel-senders.md) 取代）
 - [ADR-287：工单跟随拉取请求、直接投递给工作者，以及结构化提问与回答](bot/adr-287-ticket-pull-request-follow-and-answers.md)（经 [ADR-338](daemon/adr-338-agent-wait-notifications.md)、[ADR-346](providers/adr-346-agent-messages-steer-by-default.md) 修订）
 - [ADR-280：Bot 按 id 回读（Chain of Recall）、内联与溢出指针](bot/adr-280-bot-recall-reads-and-spill.md)（经 [ADR-287](bot/adr-287-ticket-pull-request-follow-and-answers.md)、[ADR-296](workspace/adr-296-workspace-notepad.md)、[ADR-306](bot/adr-306-shared-bot-context-and-chat-reception.md) 修订）
@@ -34,18 +38,27 @@ PR 不提交生成部分，合并到 main 后由工作流重新生成，其间�
 - [ADR-226：通过 Photon Beta 2.0 接入 iMessage Channel](bot/adr-226-photon-imessage-channel.md)（经 [ADR-290](bot/adr-290-open-channel-senders.md) 修订）
 - [ADR-225：微信与 QQ Channel 的扫码接入](bot/adr-225-weixin-and-qq-channels.md)（经 [ADR-289](bot/adr-289-qq-group-mention-admission.md)、[ADR-290](bot/adr-290-open-channel-senders.md) 修订）
 - [ADR-224：飞书扫码接入与 daemon 保存的 Channel 凭据](bot/adr-224-feishu-scan-onboarding-and-stored-secrets.md)（经 [ADR-272](bot/adr-272-lark-channel.md)、[ADR-290](bot/adr-290-open-channel-senders.md) 修订）
-- [ADR-222：每个 Provider 单一 Agent 模式，Bot 不创建 Workspace](bot/adr-222-single-agent-mode-no-bot-workspaces.md)（经 [ADR-1046](bot/adr-1046-bot-workspace-creation-and-agent-groups.md) 修订）
+- [ADR-222：每个 Provider 单一 Agent 模式，Bot 不创建 Workspace](bot/adr-222-single-agent-mode-no-bot-workspaces.md)（经 [ADR-1046](bot/adr-1046-bot-workspace-creation-and-agent-groups.md)、[ADR-1088](bot/adr-1088-bot-agent-configs.md) 修订）
 - [ADR-221：以子 Agent 形式只读查看 Bot 内部会话](bot/adr-221-read-only-bot-session-inspection.md)
-- [ADR-215：Bot 权限与作用域 MCP 凭据](bot/adr-215-bot-permissions-and-scoped-mcp.md)（经 [ADR-222](bot/adr-222-single-agent-mode-no-bot-workspaces.md)、[ADR-271](bot/adr-271-bot-notification-inbox-and-wake-turns.md)、[ADR-274](bot/adr-274-bot-tickets-assignments-and-reports.md)、[ADR-280](bot/adr-280-bot-recall-reads-and-spill.md)、[ADR-296](workspace/adr-296-workspace-notepad.md)、[ADR-306](bot/adr-306-shared-bot-context-and-chat-reception.md)、[ADR-1001](daemon/adr-1001-mcp-caller-escalation-guard.md)、[ADR-1046](bot/adr-1046-bot-workspace-creation-and-agent-groups.md) 修订）
+- [ADR-215：Bot 权限与作用域 MCP 凭据](bot/adr-215-bot-permissions-and-scoped-mcp.md)（经 [ADR-222](bot/adr-222-single-agent-mode-no-bot-workspaces.md)、[ADR-271](bot/adr-271-bot-notification-inbox-and-wake-turns.md)、[ADR-274](bot/adr-274-bot-tickets-assignments-and-reports.md)、[ADR-280](bot/adr-280-bot-recall-reads-and-spill.md)、[ADR-296](workspace/adr-296-workspace-notepad.md)、[ADR-306](bot/adr-306-shared-bot-context-and-chat-reception.md)、[ADR-1001](daemon/adr-1001-mcp-caller-escalation-guard.md)、[ADR-1046](bot/adr-1046-bot-workspace-creation-and-agent-groups.md)、[ADR-1048](daemon/adr-1048-share-permissions.md)、[ADR-1075](bot/adr-1075-bot-manage-scope.md)、[ADR-1080](daemon/adr-1080-per-agent-mcp-tokens.md)、[ADR-1088](bot/adr-1088-bot-agent-configs.md) 修订）
 - [ADR-213：单 Workspace 管理者 Bot 与 v2 接口](bot/adr-213-single-workspace-manager-bot.md)（经 [ADR-215](bot/adr-215-bot-permissions-and-scoped-mcp.md)、[ADR-221](bot/adr-221-read-only-bot-session-inspection.md)、[ADR-227](bot/adr-227-bot-multi-message-output.md)、[ADR-233](bot/adr-233-webhook-channel-center-endpoints.md)、[ADR-271](bot/adr-271-bot-notification-inbox-and-wake-turns.md)、[ADR-274](bot/adr-274-bot-tickets-assignments-and-reports.md)、[ADR-280](bot/adr-280-bot-recall-reads-and-spill.md)、[ADR-321](bot/adr-321-github-app-review-channel.md) 修订）
 - [ADR-145：Bot 执行期间自动拒绝权限请求](bot/adr-145-bot-permission-denial.md)（经 [ADR-213](bot/adr-213-single-workspace-manager-bot.md)、[ADR-215](bot/adr-215-bot-permissions-and-scoped-mcp.md) 修订）
 - [ADR-139：Workspace Bot 与独占 Channel](bot/adr-139-workspace-bots-and-owned-channels.md)（经 [ADR-145](bot/adr-145-bot-permission-denial.md)、[ADR-213](bot/adr-213-single-workspace-manager-bot.md)、[ADR-224](bot/adr-224-feishu-scan-onboarding-and-stored-secrets.md)、[ADR-226](bot/adr-226-photon-imessage-channel.md)、[ADR-233](bot/adr-233-webhook-channel-center-endpoints.md)、[ADR-272](bot/adr-272-lark-channel.md)、[ADR-289](bot/adr-289-qq-group-mention-admission.md)、[ADR-290](bot/adr-290-open-channel-senders.md)、[ADR-306](bot/adr-306-shared-bot-context-and-chat-reception.md)、[ADR-307](bot/adr-307-bot-restart-recovery-and-delivery-drain.md)、[ADR-321](bot/adr-321-github-app-review-channel.md) 修订）
 
 ## Daemon 与协议
 
-- [ADR-1042：同一工作区的访客归属与个人已读](daemon/adr-1042-hub-collaboration.md)
+- [ADR-1175：API 只接受完整服务，测试使用离线服务](daemon/adr-1175-complete-services-and-offline-test-services.md)
+- [ADR-1162：客户端事件分段路由，组件内部改用封闭的操作枚举](daemon/adr-1162-segmented-events-and-closed-operations.md)
+- [ADR-1154：Context 持有 Runtime 与 Outbound，去掉生命周期参数](daemon/adr-1154-owned-context-resources.md)
+- [ADR-1144：bot、provider、metadata 内部执行表按方法分段匹配](daemon/adr-1144-segmented-service-tables.md)（经 [ADR-1162](daemon/adr-1162-segmented-events-and-closed-operations.md) 修订）
+- [ADR-1135：按方法名分段逐级路由请求](daemon/adr-1135-segmented-method-routing.md)（经 [ADR-1144](daemon/adr-1144-segmented-service-tables.md)、[ADR-1162](daemon/adr-1162-segmented-events-and-closed-operations.md) 修订）
+- [ADR-1133：能力清单与 feature 不再按服务安装筛选](daemon/adr-1133-capabilities-without-installation-filter.md)
+- [ADR-1112：macOS 主机报告内核内存压力](daemon/adr-1112-macos-memory-pressure.md)
+- [ADR-1080：注入的 Agent MCP 使用每个会话一个的 Agent 令牌，调用者由令牌决定](daemon/adr-1080-per-agent-mcp-tokens.md)
+- [ADR-1048：分享角色、访客访问规则与输入署名](daemon/adr-1048-share-permissions.md)
+- [ADR-1042：同一工作区的访客归属与个人已读](daemon/adr-1042-hub-collaboration.md)（经 [ADR-1048](daemon/adr-1048-share-permissions.md) 修订）
 - [ADR-1002：WebSocket 帧压缩——直连用 permessage-deflate，Hub 用会话层 deflate](daemon/adr-1002-websocket-frame-compression.md)
-- [ADR-1001：MCP 调用者 Agent 不能自行提权，`ait.`／`paseo.` 标签对全部调用者保留](daemon/adr-1001-mcp-caller-escalation-guard.md)
+- [ADR-1001：MCP 调用者 Agent 不能自行提权，`ait.`／`paseo.` 标签对全部调用者保留](daemon/adr-1001-mcp-caller-escalation-guard.md)（经 [ADR-1080](daemon/adr-1080-per-agent-mcp-tokens.md) 修订）
 - [ADR-345：终端由独立的终端宿主进程持有，跨 daemon 重启存活](daemon/adr-345-terminal-host-outlives-daemon.md)
 - [ADR-338：等待者登记与 Agent 状态通知](daemon/adr-338-agent-wait-notifications.md)（经 [ADR-1001](daemon/adr-1001-mcp-caller-escalation-guard.md) 修订）
 - [ADR-335：Agent 通过 MCP 操作桌面工作区浏览器](daemon/adr-335-agent-browser-tools.md)
@@ -58,15 +71,15 @@ PR 不提交生成部分，合并到 main 后由工作流重新生成，其间�
 - [ADR-291：单连接的活动心跳允许过载丢弃](daemon/adr-291-best-effort-activity-heartbeats.md)
 - [ADR-288：Agent 状态延迟写入 `agents.json`，启动时由 Timeline 补齐](daemon/adr-288-deferred-agent-status-writes.md)
 - [ADR-282：单连接能力提议预算随方法目录扩容](daemon/adr-282-single-connection-capability-budget.md)
-- [ADR-247：按需采样主机资源并在侧栏展示](daemon/adr-247-host-resource-monitor.md)（经 [ADR-313](daemon/adr-313-connection-cleanup-and-sampling.md) 修订）
-- [ADR-208：群组内资源共享与访客会话](daemon/adr-208-workspace-share-guests.md)（经 [ADR-315](daemon/adr-315-direct-share-recipients.md)、[ADR-1042](daemon/adr-1042-hub-collaboration.md) 修订）
+- [ADR-247：按需采样主机资源并在侧栏展示](daemon/adr-247-host-resource-monitor.md)（经 [ADR-313](daemon/adr-313-connection-cleanup-and-sampling.md)、[ADR-1112](daemon/adr-1112-macos-memory-pressure.md) 修订）
+- [ADR-208：群组内资源共享与访客会话](daemon/adr-208-workspace-share-guests.md)（经 [ADR-315](daemon/adr-315-direct-share-recipients.md)、[ADR-1042](daemon/adr-1042-hub-collaboration.md)、[ADR-1048](daemon/adr-1048-share-permissions.md) 修订）
 - [ADR-203：MCP 的可选 Unix socket 监听](daemon/adr-203-mcp-unix-socket.md)
 - [ADR-201：daemon 统一拥有节点发布与机器授权](daemon/adr-201-daemon-owned-publication.md)（经 [ADR-218](clients/adr-218-hub-feature-negotiation.md)、[ADR-319](daemon/adr-319-daemon-official-entry.md) 修订）
 - [ADR-200：Headless 独立维护 Hub、Relay 与节点租约](daemon/adr-200-headless-independent-transports.md)（经 [ADR-201](daemon/adr-201-daemon-owned-publication.md)、[ADR-218](clients/adr-218-hub-feature-negotiation.md) 修订）
 - [ADR-181：Host 向 Hub 发布事件与目录摘要](daemon/adr-181-hub-host-publication.md)
 - [ADR-180：消息 Hub 服务端点（ait-hub-v1）](daemon/adr-180-hub-serve-endpoint.md)（经 [ADR-181](daemon/adr-181-hub-host-publication.md)、[ADR-200](daemon/adr-200-headless-independent-transports.md)、[ADR-201](daemon/adr-201-daemon-owned-publication.md)、[ADR-204](clients/adr-204-hub-only-online-business-transport.md)、[ADR-218](clients/adr-218-hub-feature-negotiation.md) 修订）
 - [ADR-155：可协商的持久 Relay 数据隧道](daemon/adr-155-persistent-relay-data-tunnel.md)（经 [ADR-204](clients/adr-204-hub-only-online-business-transport.md) 修订）
-- [ADR-148：daemon 的无状态 MCP 编排接口](daemon/adr-148-daemon-mcp.md)（经 [ADR-202](providers/adr-202-agent-mcp-injection.md)、[ADR-215](bot/adr-215-bot-permissions-and-scoped-mcp.md)、[ADR-295](daemon/adr-295-mcp-tool-naming-and-aliases.md)、[ADR-305](daemon/adr-305-cross-host-mcp-peer-sessions.md)、[ADR-329](providers/adr-329-provider-slash-model-ids.md)、[ADR-338](daemon/adr-338-agent-wait-notifications.md)、[ADR-1001](daemon/adr-1001-mcp-caller-escalation-guard.md) 修订）
+- [ADR-148：daemon 的无状态 MCP 编排接口](daemon/adr-148-daemon-mcp.md)（经 [ADR-202](providers/adr-202-agent-mcp-injection.md)、[ADR-215](bot/adr-215-bot-permissions-and-scoped-mcp.md)、[ADR-295](daemon/adr-295-mcp-tool-naming-and-aliases.md)、[ADR-305](daemon/adr-305-cross-host-mcp-peer-sessions.md)、[ADR-329](providers/adr-329-provider-slash-model-ids.md)、[ADR-338](daemon/adr-338-agent-wait-notifications.md)、[ADR-1001](daemon/adr-1001-mcp-caller-escalation-guard.md)、[ADR-1080](daemon/adr-1080-per-agent-mcp-tokens.md) 修订）
 - [ADR-142：PTY 拥有基础终端设备属性回复](daemon/adr-142-terminal-primary-device-attributes.md)
 - [ADR-140：Headless daemon 自动保存本地 API 凭据](daemon/adr-140-headless-local-api-token.md)（经 [ADR-201](daemon/adr-201-daemon-owned-publication.md)、[ADR-218](clients/adr-218-hub-feature-negotiation.md) 修订）
 - [ADR-134：已接纳的普通 RPC 等待共享任务额度](daemon/adr-134-admitted-rpc-job-waiting.md)
@@ -77,21 +90,21 @@ PR 不提交生成部分，合并到 main 后由工作流重新生成，其间�
 - [ADR-112：file 瘦身为 persistence，宿主专用文件归 daemon](daemon/adr-112-persistence-crate.md)（经 [ADR-294](daemon/adr-294-sqlite-creation-receipts.md) 修订）
 - [ADR-111：纯业务数据归 domain，连接协议并入 model::server](daemon/adr-111-domain-values-and-server-protocol.md)
 - [ADR-109：本地故障证据与 Harness 日志采集](daemon/adr-109-local-incident-evidence.md)（经 [ADR-112](daemon/adr-112-persistence-crate.md)、[ADR-299](providers/adr-299-runtime-reads-adapter-capabilities.md) 修订）
-- [ADR-108：Relay RPC 与基础连接方法归所属 crate](daemon/adr-108-relay-rpc-and-metadata-connection-methods.md)
+- [ADR-108：Relay RPC 与基础连接方法归所属 crate](daemon/adr-108-relay-rpc-and-metadata-connection-methods.md)（经 [ADR-1133](daemon/adr-1133-capabilities-without-installation-filter.md) 修订）
 - [ADR-107：共享组件直接从所属 crate 导入](daemon/adr-107-direct-imports-from-owning-crates.md)（经 [ADR-112](daemon/adr-112-persistence-crate.md)、[ADR-270](providers/adr-270-provider-crate-family.md) 修订）
 - [ADR-106：具体文件持久化归 file，model 仅声明契约](daemon/adr-106-concrete-file-persistence.md)（经 [ADR-107](daemon/adr-107-direct-imports-from-owning-crates.md)、[ADR-111](daemon/adr-111-domain-values-and-server-protocol.md)、[ADR-112](daemon/adr-112-persistence-crate.md)、[ADR-210](providers/adr-210-committed-runtime-read-snapshots.md)、[ADR-294](daemon/adr-294-sqlite-creation-receipts.md) 修订）
 - [ADR-105：File 工具、通用 Registry 与启动配置独立成 crate](daemon/adr-105-file-tools-and-startup-config.md)（经 [ADR-106](daemon/adr-106-concrete-file-persistence.md)、[ADR-112](daemon/adr-112-persistence-crate.md) 修订）
 - [ADR-103：Terminal 仅依赖 model 的共享契约](daemon/adr-103-terminal-model-dependency.md)（经 [ADR-111](daemon/adr-111-domain-values-and-server-protocol.md) 修订）
-- [ADR-100：功能 crate 作为完整服务安装](daemon/adr-100-crate-level-service-installation.md)（经 [ADR-108](daemon/adr-108-relay-rpc-and-metadata-connection-methods.md)、[ADR-129](providers/adr-129-provider-owned-skills.md)、[ADR-130](workspace/adr-130-workspace-methods-owned-by-metadata.md) 修订）
-- [ADR-095：组件自行声明方法元数据](daemon/adr-095-component-method-declarations.md)（经 [ADR-100](daemon/adr-100-crate-level-service-installation.md) 修订）
-- [ADR-093：以可消费 Context 逐级处理请求](daemon/adr-093-consumable-request-context.md)
+- [ADR-100：功能 crate 作为完整服务安装](daemon/adr-100-crate-level-service-installation.md)（经 [ADR-108](daemon/adr-108-relay-rpc-and-metadata-connection-methods.md)、[ADR-129](providers/adr-129-provider-owned-skills.md)、[ADR-130](workspace/adr-130-workspace-methods-owned-by-metadata.md)、[ADR-1133](daemon/adr-1133-capabilities-without-installation-filter.md)、[ADR-1175](daemon/adr-1175-complete-services-and-offline-test-services.md) 修订）
+- [ADR-095：组件自行声明方法元数据](daemon/adr-095-component-method-declarations.md)（经 [ADR-100](daemon/adr-100-crate-level-service-installation.md)、[ADR-1133](daemon/adr-1133-capabilities-without-installation-filter.md) 修订）
+- [ADR-093：以可消费 Context 逐级处理请求](daemon/adr-093-consumable-request-context.md)（经 [ADR-1135](daemon/adr-1135-segmented-method-routing.md) 修订）
 - [ADR-072：Workspace 名称与当前文档边界](daemon/adr-072-workspace-names-and-documentation.md)（经 [ADR-111](daemon/adr-111-domain-values-and-server-protocol.md)、[ADR-112](daemon/adr-112-persistence-crate.md)、[ADR-273](providers/adr-273-provider-crate-directory.md) 修订）
 - [ADR-064：默认离线语音与模型准备](daemon/adr-064-offline-speech.md)（经 [ADR-191](providers/adr-191-codex-native-realtime-voice.md) 修订）
 - [ADR-047：移除 Plugin 接口并独立实现 Schedule 与 Browser](daemon/adr-047-daemon-schedule-browser.md)（经 [ADR-138](workspace/adr-138-workspace-owned-schedules.md)、[ADR-335](daemon/adr-335-agent-browser-tools.md) 修订）
 - [ADR-045：移除 Hub、Chat 与 Loop 接口](daemon/adr-045-remove-hub-chat-loop.md)（经 [ADR-233](bot/adr-233-webhook-channel-center-endpoints.md) 修订）
 - [ADR-042：连接级语音、听写与双后端](daemon/adr-042-daemon-voice.md)（经 [ADR-191](providers/adr-191-codex-native-realtime-voice.md) 修订）
 - [ADR-038：protocol 仅依赖公共 model](daemon/adr-038-daemon-protocol-dependencies.md)（已由 [ADR-111](daemon/adr-111-domain-values-and-server-protocol.md) 取代）
-- [ADR-037：公共 Context 与具体 crate 分发](daemon/adr-037-daemon-model-context.md)（经 [ADR-038](daemon/adr-038-daemon-protocol-dependencies.md)、[ADR-093](daemon/adr-093-consumable-request-context.md) 修订）
+- [ADR-037：公共 Context 与具体 crate 分发](daemon/adr-037-daemon-model-context.md)（经 [ADR-038](daemon/adr-038-daemon-protocol-dependencies.md)、[ADR-093](daemon/adr-093-consumable-request-context.md)、[ADR-1154](daemon/adr-1154-owned-context-resources.md) 修订）
 - [ADR-036：请求先进入所属 crate 再分发到能力组](daemon/adr-036-daemon-crate-dispatch.md)（经 [ADR-037](daemon/adr-037-daemon-model-context.md)、[ADR-093](daemon/adr-093-consumable-request-context.md) 修订）
 - [ADR-035：能力分组与安装规则归所属 server crate](daemon/adr-035-daemon-capability-groups.md)（经 [ADR-036](daemon/adr-036-daemon-crate-dispatch.md)、[ADR-100](daemon/adr-100-crate-level-service-installation.md) 修订）
 - [ADR-033：独立 terminal 与完整 Terminal 方法分组](daemon/adr-033-daemon-terminal.md)（经 [ADR-035](daemon/adr-035-daemon-capability-groups.md)、[ADR-037](daemon/adr-037-daemon-model-context.md)、[ADR-345](daemon/adr-345-terminal-host-outlives-daemon.md) 修订）
@@ -99,45 +112,52 @@ PR 不提交生成部分，合并到 main 后由工作流重新生成，其间�
 
 ## 工作区、文件与 Git
 
+- [ADR-1195：按请求测量 Workspace 目录的磁盘占用](workspace/adr-1195-workspace-storage-usage.md)
+- [ADR-1190：Workspace 运行时缓存只依赖 Git 与 Forge 端口](workspace/adr-1190-workspace-runtime-through-ports.md)
+- [ADR-1161：大 Diff 批量读取快照、按文件复用，超预算时按文件降级](workspace/adr-1161-large-diff-loading.md)
+- [ADR-1160：跨多个 Project 的 super workspace](workspace/adr-1160-super-workspace.md)
+- [ADR-1143：沙箱化 Agent 不可读取 daemon 数据目录](workspace/adr-1143-sandbox-daemon-state-read-boundary.md)
+- [ADR-1129：Workspace 目录和 PR 面板共享 Host 的当前 PR 观测](workspace/adr-1129-shared-checkout-pr-status.md)
+- [ADR-1089：将 PR 面板的写操作绑定到用户看到的变更请求](workspace/adr-1089-pull-request-actions.md)
 - [ADR-1034：订阅额度接力绑定原 Agent 的一次中断](workspace/adr-1034-quota-resume.md)
 - [ADR-1008：通过 cnb CLI 支持 CNB Forge](workspace/adr-1008-cnb-forge.md)
 - [ADR-956：文件工具拒绝访问 daemon 数据目录](workspace/adr-956-file-access-excludes-daemon-state.md)
 - [ADR-344：Agent 进程通过 `AIT_WORKSPACE_ID` 得知自己的 Workspace](workspace/adr-344-agent-workspace-id-environment.md)
 - [ADR-342：新建 worktree 按 `.worktreeinclude` 复制被忽略的本地文件](workspace/adr-342-worktreeinclude-local-files.md)
-- [ADR-340：只读 Workspace 隔离级别](workspace/adr-340-read-only-workspace-isolation.md)
+- [ADR-340：只读 Workspace 隔离级别](workspace/adr-340-read-only-workspace-isolation.md)（经 [ADR-1080](daemon/adr-1080-per-agent-mcp-tokens.md) 修订）
 - [ADR-330：Workspace 的基础分支记录在 worktree 的 Git 目录中](workspace/adr-330-workspace-base-branch-record.md)
-- [ADR-324：Workspace 运行时缓存的变化触发 checkout 状态推送，并携带 PR 状态](workspace/adr-324-checkout-status-push-from-runtime-cache.md)（经 [ADR-330](workspace/adr-330-workspace-base-branch-record.md) 修订）
-- [ADR-304：Git 控制合并为一个始终可按的主按钮与分组面板，分叉用 rebase 修复](workspace/adr-304-workspace-git-control-grouped-panel-and-rebase.md)
+- [ADR-324：Workspace 运行时缓存的变化触发 checkout 状态推送，并携带 PR 状态](workspace/adr-324-checkout-status-push-from-runtime-cache.md)（经 [ADR-330](workspace/adr-330-workspace-base-branch-record.md)、[ADR-1129](workspace/adr-1129-shared-checkout-pr-status.md) 修订）
+- [ADR-304：Git 控制合并为一个始终可按的主按钮与分组面板，分叉用 rebase 修复](workspace/adr-304-workspace-git-control-grouped-panel-and-rebase.md)（经 [ADR-1089](workspace/adr-1089-pull-request-actions.md) 修订）
 - [ADR-297：记事本是数据目录下的 Markdown 文件，由文件编辑器打开](workspace/adr-297-notepad-file-in-data-directory.md)
 - [ADR-296：每个 Workspace 一份由 daemon 保存的记事本](workspace/adr-296-workspace-notepad.md)（经 [ADR-297](workspace/adr-297-notepad-file-in-data-directory.md) 修订）
 - [ADR-293：归档移入 Workspace 菜单，交付完成后主按钮推荐重置](workspace/adr-293-archive-in-workspace-menu-reset-recommendation.md)（经 [ADR-304](workspace/adr-304-workspace-git-control-grouped-panel-and-rebase.md) 修订）
 - [ADR-283：RPC JSON 编解码统一归 model](workspace/adr-283-shared-rpc-codecs.md)
 - [ADR-230：归档 Worktree 时运行 teardown](workspace/adr-230-worktree-teardown.md)
 - [ADR-229：Workspace 脚本运行记录、输出与参数](workspace/adr-229-workspace-script-runs.md)
-- [ADR-223：Linux 沙箱化 Worktree](workspace/adr-223-linux-worktree-sandbox.md)（经 [ADR-248](providers/adr-248-omp-paseo-native-rpc.md)、[ADR-311](providers/adr-311-antigravity-worktree-sandbox.md)、[ADR-340](workspace/adr-340-read-only-workspace-isolation.md) 修订）
+- [ADR-223：Linux 沙箱化 Worktree](workspace/adr-223-linux-worktree-sandbox.md)（经 [ADR-248](providers/adr-248-omp-paseo-native-rpc.md)、[ADR-311](providers/adr-311-antigravity-worktree-sandbox.md)、[ADR-340](workspace/adr-340-read-only-workspace-isolation.md)、[ADR-1143](workspace/adr-1143-sandbox-daemon-state-read-boundary.md) 修订）
 - [ADR-217：事件驱动的 Workspace 运行时事实与低能耗 Git 读取](workspace/adr-217-event-driven-workspace-runtime.md)（经 [ADR-324](workspace/adr-324-checkout-status-push-from-runtime-cache.md) 修订）
-- [ADR-215：沙箱化 Worktree 隔离级别](workspace/adr-215-sandboxed-worktree-isolation.md)（经 [ADR-223](workspace/adr-223-linux-worktree-sandbox.md)、[ADR-248](providers/adr-248-omp-paseo-native-rpc.md)、[ADR-311](providers/adr-311-antigravity-worktree-sandbox.md)、[ADR-340](workspace/adr-340-read-only-workspace-isolation.md) 修订）
+- [ADR-215：沙箱化 Worktree 隔离级别](workspace/adr-215-sandboxed-worktree-isolation.md)（经 [ADR-223](workspace/adr-223-linux-worktree-sandbox.md)、[ADR-248](providers/adr-248-omp-paseo-native-rpc.md)、[ADR-311](providers/adr-311-antigravity-worktree-sandbox.md)、[ADR-340](workspace/adr-340-read-only-workspace-isolation.md)、[ADR-1143](workspace/adr-1143-sandbox-daemon-state-read-boundary.md) 修订）
 - [ADR-168：Setup 全局摘要与面板日志订阅分离](workspace/adr-168-scoped-setup-observation.md)
 - [ADR-146：Workspace 重置清除变更请求关联](workspace/adr-146-reset-workspace-change-request-association.md)
 - [ADR-138：定时任务固定归属于 Workspace](workspace/adr-138-workspace-owned-schedules.md)（经 [ADR-271](bot/adr-271-bot-notification-inbox-and-wake-turns.md)、[ADR-1034](workspace/adr-1034-quota-resume.md) 修订）
 - [ADR-136：拍平单功能区层并收口重复助手](workspace/adr-136-single-area-layer-flattening.md)（经 [ADR-283](workspace/adr-283-shared-rpc-codecs.md) 修订）
 - [ADR-132：Checkout 刷新独立准入与有界输出背压](workspace/adr-132-checkout-refresh-admission-and-backpressure.md)
 - [ADR-131：metadata 按能力组组织模块](workspace/adr-131-metadata-capability-groups.md)（经 [ADR-136](workspace/adr-136-single-area-layer-flattening.md) 修订）
-- [ADR-130：Workspace 与 Project 方法归 metadata，filesystem 只保留本地适配器](workspace/adr-130-workspace-methods-owned-by-metadata.md)（经 [ADR-131](workspace/adr-131-metadata-capability-groups.md) 修订）
+- [ADR-130：Workspace 与 Project 方法归 metadata，filesystem 只保留本地适配器](workspace/adr-130-workspace-methods-owned-by-metadata.md)（经 [ADR-131](workspace/adr-131-metadata-capability-groups.md)、[ADR-1160](workspace/adr-1160-super-workspace.md)、[ADR-1195](workspace/adr-1195-workspace-storage-usage.md) 修订）
 - [ADR-126：按身份读取目标 Workspace，完整目录后台同步](workspace/adr-126-workspace-target-read.md)
-- [ADR-113：filesystem 按能力组组织模块](workspace/adr-113-filesystem-capability-groups.md)（经 [ADR-129](providers/adr-129-provider-owned-skills.md)、[ADR-130](workspace/adr-130-workspace-methods-owned-by-metadata.md)、[ADR-136](workspace/adr-136-single-area-layer-flattening.md) 修订）
+- [ADR-113：filesystem 按能力组组织模块](workspace/adr-113-filesystem-capability-groups.md)（经 [ADR-129](providers/adr-129-provider-owned-skills.md)、[ADR-130](workspace/adr-130-workspace-methods-owned-by-metadata.md)、[ADR-136](workspace/adr-136-single-area-layer-flattening.md)、[ADR-1190](workspace/adr-1190-workspace-runtime-through-ports.md) 修订）
 - [ADR-104：Filesystem 仅通过 model 契约协作](workspace/adr-104-filesystem-model-collaboration.md)（经 [ADR-111](daemon/adr-111-domain-values-and-server-protocol.md)、[ADR-113](workspace/adr-113-filesystem-capability-groups.md)、[ADR-130](workspace/adr-130-workspace-methods-owned-by-metadata.md)、[ADR-139](bot/adr-139-workspace-bots-and-owned-channels.md)、[ADR-239](providers/adr-239-persisted-timeline-export-downloads.md) 修订）
 - [ADR-092：工作区重置同步 origin 同名分支](workspace/adr-092-reset-same-named-remote-branch.md)
 - [ADR-084：工作区主按钮按提交与 PR 生命周期推进](workspace/adr-084-workspace-primary-git-action.md)（经 [ADR-293](workspace/adr-293-archive-in-workspace-menu-reset-recommendation.md)、[ADR-304](workspace/adr-304-workspace-git-control-grouped-panel-and-rebase.md) 修订）
 - [ADR-083：工作区重置到 origin 的最新默认分支](workspace/adr-083-reset-workspace-to-origin-default.md)（经 [ADR-092](workspace/adr-092-reset-same-named-remote-branch.md)、[ADR-293](workspace/adr-293-archive-in-workspace-menu-reset-recommendation.md)、[ADR-330](workspace/adr-330-workspace-base-branch-record.md) 修订）
 - [ADR-082：Workspace 可空字段使用单级 Option](workspace/adr-082-canonical-nullable-workspace-fields.md)
 - [ADR-081：由状态变更唤醒 Workspace 与 Agent 目录订阅](workspace/adr-081-directory-change-push.md)（经 [ADR-126](workspace/adr-126-workspace-target-read.md)、[ADR-156](clients/adr-156-setup-and-activity-events.md)、[ADR-210](providers/adr-210-committed-runtime-read-snapshots.md) 修订）
-- [ADR-071：在 Rust checkout adapter 生成 Diff 语法 token](workspace/adr-071-checkout-diff-syntax-highlighting.md)
+- [ADR-071：在 Rust checkout adapter 生成 Diff 语法 token](workspace/adr-071-checkout-diff-syntax-highlighting.md)（经 [ADR-1161](workspace/adr-1161-large-diff-loading.md) 修订）
 - [ADR-069：活跃工作区的后台 Git fetch](workspace/adr-069-background-git-fetch.md)（经 [ADR-083](workspace/adr-083-reset-workspace-to-origin-default.md)、[ADR-104](workspace/adr-104-filesystem-model-collaboration.md)、[ADR-324](workspace/adr-324-checkout-status-push-from-runtime-cache.md) 修订）
-- [ADR-068：Workspace 侧边栏运行时摘要](workspace/adr-068-workspace-runtime-summaries.md)（经 [ADR-104](workspace/adr-104-filesystem-model-collaboration.md)、[ADR-113](workspace/adr-113-filesystem-capability-groups.md)、[ADR-217](workspace/adr-217-event-driven-workspace-runtime.md) 修订）
+- [ADR-068：Workspace 侧边栏运行时摘要](workspace/adr-068-workspace-runtime-summaries.md)（经 [ADR-104](workspace/adr-104-filesystem-model-collaboration.md)、[ADR-113](workspace/adr-113-filesystem-capability-groups.md)、[ADR-217](workspace/adr-217-event-driven-workspace-runtime.md)、[ADR-1190](workspace/adr-1190-workspace-runtime-through-ports.md) 修订）
 - [ADR-066：通过 glab 支持 GitLab Forge](workspace/adr-066-gitlab-forge.md)（经 [ADR-287](bot/adr-287-ticket-pull-request-follow-and-answers.md)、[ADR-1008](workspace/adr-1008-cnb-forge.md) 修订）
 - [ADR-065：Paseo 目录、时间线与会话 API 兼容行为](workspace/adr-065-paseo-directory-and-timeline-projections.md)（经 [ADR-082](workspace/adr-082-canonical-nullable-workspace-fields.md) 修订）
-- [ADR-060：统一 Workspace 创建入口支持 Worktree](workspace/adr-060-workspace-create-worktree.md)
+- [ADR-060：统一 Workspace 创建入口支持 Worktree](workspace/adr-060-workspace-create-worktree.md)（经 [ADR-1160](workspace/adr-1160-super-workspace.md) 修订）
 - [ADR-043：独立 server 的 Skills 选择与文件安装](workspace/adr-043-daemon-skills.md)（经 [ADR-056](clients/adr-056-paseo-coexistence.md)、[ADR-129](providers/adr-129-provider-owned-skills.md)、[ADR-199](providers/adr-199-bundled-skill-distribution.md) 修订）
 - [ADR-030：纵向拆出 filesystem](workspace/adr-030-daemon-filesystem.md)（经 [ADR-031](providers/adr-031-daemon-provider.md)、[ADR-035](daemon/adr-035-daemon-capability-groups.md)、[ADR-037](daemon/adr-037-daemon-model-context.md)、[ADR-113](workspace/adr-113-filesystem-capability-groups.md) 修订）
 - [ADR-029：统一 Paseo Project 并纵向拆出 metadata](workspace/adr-029-daemon-metadata.md)（经 [ADR-030](workspace/adr-030-daemon-filesystem.md)、[ADR-031](providers/adr-031-daemon-provider.md)、[ADR-034](providers/adr-034-agent-config-session-events.md)、[ADR-035](daemon/adr-035-daemon-capability-groups.md)、[ADR-037](daemon/adr-037-daemon-model-context.md)、[ADR-337](providers/adr-337-remove-agent-preset-catalog.md) 修订）
@@ -146,20 +166,28 @@ PR 不提交生成部分，合并到 main 后由工作流重新生成，其间�
 
 ## Provider、Agent 与会话
 
+- [ADR-1174：AGY 经同进程 harness 接通主会话轮中插话与原生步骤编号对齐](providers/adr-1174-agy-harness-root-steering.md)
+- [ADR-1171：当前会话的聊天用量与生成速度](providers/adr-1171-agent-chat-statistics.md)
+- [ADR-1167：宿主托管输入队列投影、投递落位与队列控制](providers/adr-1167-host-owned-input-queue-projection.md)
+- [ADR-1165：AGY 同进程 harness 默认开启，仅在捕获运行期错误时关闭](providers/adr-1165-agy-harness-runtime-gating.md)
+- [ADR-1092：轮次结束时记录 Git 工作树的净改动](providers/adr-1092-turn-changes.md)
+- [ADR-1086：按轮次确定 AIT Agent 的文件和命令审批权限](providers/adr-1086-ait-agent-tool-modes.md)
+- [ADR-1062：Codex 按需读取展示历史，独立恢复原生会话](providers/adr-1062-codex-on-demand-history.md)
 - [ADR-1055：主机系统提示作为会话私有的启动覆盖层](providers/adr-1055-host-system-prompt.md)
+- [ADR-1040：在 daemon 内运行 AIT Agent，由工作区主机管理模型连接](providers/adr-1040-embedded-ait-agent.md)（经 [ADR-1086](providers/adr-1086-ait-agent-tool-modes.md) 修订）
 - [ADR-995：Codex 使用 `thread/sample` 预测后续提示词与按 Provider 开关](providers/adr-995-codex-prompt-prediction.md)
 - [ADR-965：工作区 Agent 操作所属主机的桌面](providers/adr-965-workspace-host-computer-use.md)
 - [ADR-958：Provider 撤回已流出的输出](providers/adr-958-retract-discarded-provider-output.md)
-- [ADR-346：Agent 间消息默认 steer，steer 失败改为排队而不打断](providers/adr-346-agent-messages-steer-by-default.md)
+- [ADR-346：Agent 间消息默认 steer，steer 失败改为排队而不打断](providers/adr-346-agent-messages-steer-by-default.md)（经 [ADR-1167](providers/adr-1167-host-owned-input-queue-projection.md) 修订）
 - [ADR-343：Provider 目录落盘，daemon 重启后沿用](providers/adr-343-persisted-provider-catalog.md)
 - [ADR-339：Provider 目录不让用户等待冷发现](providers/adr-339-provider-catalog-without-cold-waits.md)（经 [ADR-343](providers/adr-343-persisted-provider-catalog.md) 修订）
 - [ADR-337：删除 Agent 预设目录](providers/adr-337-remove-agent-preset-catalog.md)
-- [ADR-331：AGY 同进程观测与经过验证的后代控制](providers/adr-331-agy-owned-harness-observation.md)
+- [ADR-331：AGY 同进程观测与经过验证的后代控制](providers/adr-331-agy-owned-harness-observation.md)（经 [ADR-1165](providers/adr-1165-agy-harness-runtime-gating.md)、[ADR-1174](providers/adr-1174-agy-harness-root-steering.md) 修订）
 - [ADR-329：OMP 与 DeepSeek Harness 的模型 ID 改为 `provider/model`](providers/adr-329-provider-slash-model-ids.md)
 - [ADR-327：Provider 预测的后续提示词作为宿主持有的输入建议](providers/adr-327-provider-prompt-suggestions.md)（经 [ADR-995](providers/adr-995-codex-prompt-prediction.md) 修订）
 - [ADR-325：Antigravity 原生交互审批](providers/adr-325-antigravity-interactive-permissions.md)
 - [ADR-320：Antigravity 经 ACP 接收会话级 HTTP MCP](providers/adr-320-antigravity-agent-mcp-over-acp.md)
-- [ADR-312：Antigravity 主会话统一使用官方 ACP](providers/adr-312-antigravity-acp-migration.md)（经 [ADR-320](providers/adr-320-antigravity-agent-mcp-over-acp.md)、[ADR-325](providers/adr-325-antigravity-interactive-permissions.md)、[ADR-331](providers/adr-331-agy-owned-harness-observation.md) 修订）
+- [ADR-312：Antigravity 主会话统一使用官方 ACP](providers/adr-312-antigravity-acp-migration.md)（经 [ADR-320](providers/adr-320-antigravity-agent-mcp-over-acp.md)、[ADR-325](providers/adr-325-antigravity-interactive-permissions.md)、[ADR-331](providers/adr-331-agy-owned-harness-observation.md)、[ADR-1174](providers/adr-1174-agy-harness-root-steering.md) 修订）
 - [ADR-311：Antigravity 沙箱化 Worktree 写入隔离](providers/adr-311-antigravity-worktree-sandbox.md)（经 [ADR-312](providers/adr-312-antigravity-acp-migration.md) 修订）
 - [ADR-310：Host 账号用量按 Provider 活动刷新](providers/adr-310-activity-driven-account-usage.md)（经 [ADR-1034](workspace/adr-1034-quota-resume.md) 修订）
 - [ADR-308：OMP 的宿主编排与配置命令](providers/adr-308-omp-host-orchestration.md)
@@ -177,10 +205,10 @@ PR 不提交生成部分，合并到 main 后由工作流重新生成，其间�
 - [ADR-276：Ait 生成的输入使用统一信封并在投影中拆出 origin](providers/adr-276-ait-input-envelope-and-origin.md)（经 [ADR-287](bot/adr-287-ticket-pull-request-follow-and-answers.md)、[ADR-338](daemon/adr-338-agent-wait-notifications.md) 修订）
 - [ADR-275：共享模型目录刷新与选择保值](providers/adr-275-shared-model-catalog-refresh.md)（提议中；经 [ADR-339](providers/adr-339-provider-catalog-without-cold-waits.md) 修订）
 - [ADR-273：Provider crate 家族收拢到 `crates/provider/`](providers/adr-273-provider-crate-directory.md)
-- [ADR-270：Provider 拆为契约、共享工具、逐 adapter、运行时与装配 crate](providers/adr-270-provider-crate-family.md)（经 [ADR-273](providers/adr-273-provider-crate-directory.md)、[ADR-299](providers/adr-299-runtime-reads-adapter-capabilities.md) 修订）
-- [ADR-249：OMP 适配器独立为 `provider-omp` crate](providers/adr-249-omp-adapter-crate.md)（经 [ADR-248](providers/adr-248-omp-paseo-native-rpc.md)、[ADR-270](providers/adr-270-provider-crate-family.md) 修订）
+- [ADR-270：Provider 拆为契约、共享工具、逐 adapter、运行时与装配 crate](providers/adr-270-provider-crate-family.md)（经 [ADR-273](providers/adr-273-provider-crate-directory.md)、[ADR-299](providers/adr-299-runtime-reads-adapter-capabilities.md)、[ADR-1040](providers/adr-1040-embedded-ait-agent.md) 修订）
+- [ADR-249：OMP 适配器独立为 `provider-omp` crate](providers/adr-249-omp-adapter-crate.md)（经 [ADR-248](providers/adr-248-omp-paseo-native-rpc.md)、[ADR-270](providers/adr-270-provider-crate-family.md)、[ADR-1175](daemon/adr-1175-complete-services-and-offline-test-services.md) 修订）
 - [ADR-248：OMP Provider 按 Paseo 设计直接驱动原生 RPC](providers/adr-248-omp-paseo-native-rpc.md)（经 [ADR-302](providers/adr-302-omp-command-ownership.md)、[ADR-303](providers/adr-303-native-goal-composer-track.md)、[ADR-308](providers/adr-308-omp-host-orchestration.md)、[ADR-329](providers/adr-329-provider-slash-model-ids.md) 修订）
-- [ADR-246：按 Host 记录的 Harness 用量账本](providers/adr-246-harness-usage-ledger.md)
+- [ADR-246：按 Host 记录的 Harness 用量账本](providers/adr-246-harness-usage-ledger.md)（经 [ADR-1171](providers/adr-1171-agent-chat-statistics.md) 修订）
 - [ADR-240：DSH 非活动历史只读浏览与固定截面预览](providers/adr-240-dsh-inactive-history-preview.md)（提议中）
 - [ADR-239：已保存 Timeline 导出与一次性客户端下载](providers/adr-239-persisted-timeline-export-downloads.md)（提议中）
 - [ADR-237：OpenCode 子会话终态只读核对](providers/adr-237-opencode-child-terminal-readback.md)
@@ -193,7 +221,7 @@ PR 不提交生成部分，合并到 main 后由工作流重新生成，其间�
 - [ADR-209：通过只读登记统一子 Agent 展示](providers/adr-209-observed-subagent-normalization.md)（经 [ADR-300](providers/adr-300-parent-owned-subagent-controls.md) 修订）
 - [ADR-206：OpenCode 的 ACP 子 Agent 观测与历史归属](providers/adr-206-opencode-acp-subagents.md)（经 [ADR-237](providers/adr-237-opencode-child-terminal-readback.md) 修订）
 - [ADR-205：Provider 执行归属与公共端口契约](providers/adr-205-provider-execution-contracts.md)（经 [ADR-337](providers/adr-337-remove-agent-preset-catalog.md) 修订）
-- [ADR-202：Agent MCP 运行时自动注入](providers/adr-202-agent-mcp-injection.md)（经 [ADR-215](bot/adr-215-bot-permissions-and-scoped-mcp.md)、[ADR-232](providers/adr-232-agent-mcp-session-delivery.md)、[ADR-274](bot/adr-274-bot-tickets-assignments-and-reports.md) 修订）
+- [ADR-202：Agent MCP 运行时自动注入](providers/adr-202-agent-mcp-injection.md)（经 [ADR-215](bot/adr-215-bot-permissions-and-scoped-mcp.md)、[ADR-232](providers/adr-232-agent-mcp-session-delivery.md)、[ADR-274](bot/adr-274-bot-tickets-assignments-and-reports.md)、[ADR-1080](daemon/adr-1080-per-agent-mcp-tokens.md) 修订）
 - [ADR-199：内置 Skill 随 daemon 启动分发](providers/adr-199-bundled-skill-distribution.md)
 - [ADR-198：OMP 交互等待期间持续发布事件](providers/adr-198-omp-interaction-progress.md)（经 [ADR-248](providers/adr-248-omp-paseo-native-rpc.md) 修订）
 - [ADR-197：MiniMax Code 原生 ACP Provider](providers/adr-197-minimax-code-acp.md)
@@ -201,7 +229,7 @@ PR 不提交生成部分，合并到 main 后由工作流重新生成，其间�
 - [ADR-195：OpenCode 独立取消信号与确认期限](providers/adr-195-opencode-independent-cancellation.md)
 - [ADR-194：OMP 原生空闲状态核对与有界取消](providers/adr-194-omp-settlement-reconciliation.md)（经 [ADR-198](providers/adr-198-omp-interaction-progress.md)、[ADR-248](providers/adr-248-omp-paseo-native-rpc.md) 修订）
 - [ADR-193：Codex 原生策略、事件与恢复兼容](providers/adr-193-codex-native-protocol-compatibility.md)
-- [ADR-192：Codex 历史按页投影后计算展示预算](providers/adr-192-codex-incremental-history-projection.md)
+- [ADR-192：Codex 历史按页投影后计算展示预算](providers/adr-192-codex-incremental-history-projection.md)（经 [ADR-1062](providers/adr-1062-codex-on-demand-history.md) 修订）
 - [ADR-191：Codex Provider 拥有原生实时语音](providers/adr-191-codex-native-realtime-voice.md)（经 [ADR-192](providers/adr-192-codex-incremental-history-projection.md) 修订）
 - [ADR-190：Ait ACP 桥接官方 OMP 与通用插件接口](providers/adr-190-omp-acp-settlement.md)（已由 [ADR-248](providers/adr-248-omp-paseo-native-rpc.md) 取代）
 - [ADR-189：Pi 不暴露 Host 模式](providers/adr-189-pi-without-host-mode.md)
@@ -226,9 +254,9 @@ PR 不提交生成部分，合并到 main 后由工作流重新生成，其间�
 - [ADR-143：OpenCode 2.0.25 兼容与 ACP 审批边界](providers/adr-143-opencode-2-0-25-compatibility.md)
 - [ADR-140：Codex MCP 超大字段使用展示预览](providers/adr-140-codex-mcp-display-previews.md)
 - [ADR-135：OpenCode 目录就绪与配置确认](providers/adr-135-opencode-catalog-readiness.md)（经 [ADR-143](providers/adr-143-opencode-2-0-25-compatibility.md)、[ADR-153](providers/adr-153-opencode-acp-cold-start-budget.md) 修订）
-- [ADR-133：先显示持久 Timeline 页面，后台校验原生历史](providers/adr-133-cached-timeline-first.md)
+- [ADR-133：先显示持久 Timeline 页面，后台校验原生历史](providers/adr-133-cached-timeline-first.md)（经 [ADR-1062](providers/adr-1062-codex-on-demand-history.md) 修订）
 - [ADR-129：Agent Skills 能力组归 provider](providers/adr-129-provider-owned-skills.md)
-- [ADR-125：持久化展示投影索引与按页读取 Timeline](providers/adr-125-durable-timeline-projection-pages.md)（经 [ADR-209](providers/adr-209-observed-subagent-normalization.md) 修订）
+- [ADR-125：持久化展示投影索引与按页读取 Timeline](providers/adr-125-durable-timeline-projection-pages.md)（经 [ADR-209](providers/adr-209-observed-subagent-normalization.md)、[ADR-1062](providers/adr-1062-codex-on-demand-history.md) 修订）
 - [ADR-122：Codex Auto-review 的 computer use 工具批准](providers/adr-122-codex-computer-use-approval.md)（经 [ADR-149](providers/adr-149-codex-computer-use-access-auto-approval.md) 修订）
 - [ADR-121：ACP 轮次关联与原生历史结算](providers/adr-121-acp-turn-history-reconciliation.md)
 - [ADR-119：原生账号用量与 Codex 速度目录](providers/adr-119-native-account-usage-and-codex-speed.md)（经 [ADR-167](providers/adr-167-account-scoped-successful-usage.md) 修订）
@@ -246,7 +274,7 @@ PR 不提交生成部分，合并到 main 后由工作流重新生成，其间�
 - [ADR-074：OpenCode 原生 Provider](providers/adr-074-opencode-native-provider.md)（经 [ADR-110](providers/adr-110-opencode-private-protocol-boundary.md)、[ADR-115](providers/adr-115-opencode-acp-provider.md) 修订）
 - [ADR-067：DeepSeek Harness ACP Provider](providers/adr-067-deepseek-harness-acp.md)（经 [ADR-082](providers/adr-082-deepseek-harness-native-host.md) 修订）
 - [ADR-058：Server 的有界 metadata generation](providers/adr-058-daemon-metadata-generation.md)（经 [ADR-089](providers/adr-089-provider-owned-composition.md)、[ADR-099](providers/adr-099-provider-owned-auxiliary-models.md)、[ADR-101](providers/adr-101-provider-summary-generator.md) 修订）
-- [ADR-052: Native provider capability completion](providers/adr-052-native-provider-capabilities.md)（经 [ADR-246](providers/adr-246-harness-usage-ledger.md)、[ADR-346](providers/adr-346-agent-messages-steer-by-default.md) 修订）
+- [ADR-052: Native provider capability completion](providers/adr-052-native-provider-capabilities.md)（经 [ADR-246](providers/adr-246-harness-usage-ledger.md)、[ADR-346](providers/adr-346-agent-messages-steer-by-default.md)、[ADR-1167](providers/adr-1167-host-owned-input-queue-projection.md) 修订）
 - [ADR-050：独立 server 的 Claude Code Provider](providers/adr-050-claude-code-provider.md)（经 [ADR-052](providers/adr-052-native-provider-capabilities.md) 修订）
 - [ADR-046：Codex 增量显示历史与运行中追加输入](providers/adr-046-codex-streaming-and-steering.md)
 - [ADR-041：Agent 原生控制与 Provider 诊断、用量](providers/adr-041-agent-controls-provider-inspection.md)（经 [ADR-193](providers/adr-193-codex-native-protocol-compatibility.md) 修订）
@@ -259,6 +287,7 @@ PR 不提交生成部分，合并到 main 后由工作流重新生成，其间�
 
 ## 客户端、连接与品牌
 
+- [ADR-1159：Cargo 构建的 daemon 可执行文件也命名为 aitd](clients/adr-1159-cargo-daemon-binary-aitd.md)
 - [ADR-341：桌面应用更新不中断运行中的 Agent](clients/adr-341-desktop-daemon-survives-app-updates.md)（经 [ADR-345](daemon/adr-345-terminal-host-outlives-daemon.md) 修订）
 - [ADR-336：同一账号的 Ait Desktop 通过 Hub 协商远程桌面](clients/adr-336-remote-desktop.md)
 - [ADR-334：COS 上传拆分为独立工作流](clients/adr-334-cos-upload-workflow.md)
@@ -278,7 +307,7 @@ PR 不提交生成部分，合并到 main 后由工作流重新生成，其间�
 - [ADR-218：Hub feature 协商收敛在线连接](clients/adr-218-hub-feature-negotiation.md)（经 [ADR-305](daemon/adr-305-cross-host-mcp-peer-sessions.md)、[ADR-306](bot/adr-306-shared-bot-context-and-chat-reception.md)、[ADR-314](clients/adr-314-hub-cross-dp-routing.md)、[ADR-326](clients/adr-326-hub-only-account-downloads.md)、[ADR-1002](daemon/adr-1002-websocket-frame-compression.md) 修订）
 - [ADR-216：默认数据目录统一为 `~/.ait`](clients/adr-216-default-data-directory-ait.md)
 - [ADR-214：客户端 Workspace Bot 标签页 v2](clients/adr-214-workspace-bot-tab-v2.md)（经 [ADR-215](bot/adr-215-bot-permissions-and-scoped-mcp.md)、[ADR-221](bot/adr-221-read-only-bot-session-inspection.md) 修订）
-- [ADR-212：打包的 daemon 可执行文件统一命名为 aitd](clients/adr-212-packaged-daemon-name-aitd.md)
+- [ADR-212：打包的 daemon 可执行文件统一命名为 aitd](clients/adr-212-packaged-daemon-name-aitd.md)（经 [ADR-1159](clients/adr-1159-cargo-daemon-binary-aitd.md) 修订）
 - [ADR-211：SDK 原生使用 daemon 协议](clients/adr-211-sdk-native-daemon-protocol.md)（经 [ADR-218](clients/adr-218-hub-feature-negotiation.md) 修订）
 - [ADR-207：桌面 daemon 就绪探测与进程生命周期分离](clients/adr-207-desktop-daemon-readiness-ownership.md)
 - [ADR-204：在线业务连接只使用 Hub](clients/adr-204-hub-only-online-business-transport.md)（经 [ADR-218](clients/adr-218-hub-feature-negotiation.md)、[ADR-314](clients/adr-314-hub-cross-dp-routing.md)、[ADR-326](clients/adr-326-hub-only-account-downloads.md) 修订）

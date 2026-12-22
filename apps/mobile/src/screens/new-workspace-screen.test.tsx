@@ -4,6 +4,7 @@ import { act, cleanup, configure, fireEvent, render, within } from "@testing-lib
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AgentSnapshotPayload, TerminalProfile } from "@ait/protocol/messages";
+import { SUPER_WORKSPACE_PROJECT_KEY } from "@ait/protocol/super-workspace";
 import { i18n } from "@/i18n/i18next";
 import type { HostProjectListItem } from "@/projects/host-projects";
 import type { MessagePayload } from "@/composer/types";
@@ -81,6 +82,9 @@ const h = vi.hoisted(() => ({
   openAddProject: vi.fn(),
   keyboard: { current: null as unknown },
   checkoutStatus: { current: null as unknown },
+  checkoutStatusByCwd: new Map<string, unknown>(),
+  checkoutStatusInput: { current: null as unknown },
+  refreshCheckoutStatus: vi.fn(),
   ensureCheckoutStatus: vi.fn(),
   forgeSearch: { current: { data: undefined as unknown, isFetching: false } },
   forgeSearchInput: { current: null as unknown },
@@ -148,7 +152,13 @@ vi.mock("@/hooks/use-daemon-config", () => ({
 }));
 vi.mock("@/constants/layout", () => ({ useIsCompactFormFactor: () => h.compact.current }));
 vi.mock("@/git/use-status-query", () => ({
-  useCheckoutStatusQuery: () => ({ status: h.checkoutStatus.current }),
+  useCheckoutStatusQuery: (input: { cwd: string }) => {
+    h.checkoutStatusInput.current = input;
+    return {
+      status: h.checkoutStatusByCwd.get(input.cwd) ?? h.checkoutStatus.current,
+      refresh: h.refreshCheckoutStatus,
+    };
+  },
 }));
 vi.mock("@/git/checkout-status-cache", () => ({ ensureCheckoutStatus: h.ensureCheckoutStatus }));
 vi.mock("@/git/use-forge-search-query", () => ({
@@ -408,6 +418,21 @@ function workspacePayload(id = "ws-1", directory = "/worktrees/ws-1") {
   };
 }
 
+function gitStatus(overrides: Record<string, unknown> = {}) {
+  return {
+    isGit: true,
+    error: null,
+    currentBranch: "main",
+    upstreamRef: null,
+    branchStatus: { headSha: "abc123", hasConflicts: false, remoteRef: null, aheadBehind: null },
+    ...overrides,
+  };
+}
+
+function notGitStatus() {
+  return { isGit: false, error: null, currentBranch: null, branchStatus: null };
+}
+
 function agentPayload(id = "agent-1"): AgentSnapshotPayload {
   return { id, provider: "codex", cwd: "/worktrees/ws-1" } as unknown as AgentSnapshotPayload;
 }
@@ -486,6 +511,7 @@ beforeEach(async () => {
   h.lastSelection.current = null;
   h.lastWorkspace.current = null;
   h.checkoutStatus.current = null;
+  h.checkoutStatusByCwd = new Map();
   h.forgeSearch.current = { data: undefined, isFetching: false };
   h.compact.current = false;
   h.agents.current = [];
@@ -664,6 +690,99 @@ describe("NewWorkspaceScreen form", () => {
     expect(unsandboxed.queryByTestId("workspace-create-isolation-sandboxed-worktree")).toBeNull();
   });
 
+  it.each([
+    ["sandboxed-worktree", "worktree"],
+    ["readonly", "local"],
+  ])("requires a new placement for AIT Agent after %s", async (previous, choice) => {
+    h.features = new Map([
+      ["local", new Set(["workspaceMultiplicity", "workspaceSandbox", "workspaceReadOnly"])],
+    ]);
+    h.preferences.current = { isolation: previous };
+    h.composerState.current = composerState({
+      selectedProvider: "ait-agent",
+      selectedMode: "review",
+    });
+    const view = renderScreen();
+    expect(view.getByRole("alert").textContent).toContain("AIT Agent");
+    await expect(composer().onCreateVoiceAgent?.()).rejects.toThrow("AIT Agent");
+    await submit({ text: "keep my draft" });
+    expect(local.createWorkspace).not.toHaveBeenCalled();
+    expect(local.createAgent).not.toHaveBeenCalled();
+    expect(h.updatePreferences).not.toHaveBeenCalledWith({ isolation: choice });
+    const menu = within(view.getByRole("dialog", { name: "Isolation" }));
+    expect(menu.getByTestId("workspace-create-isolation-local")).toBeTruthy();
+    expect(menu.getByTestId("workspace-create-isolation-worktree")).toBeTruthy();
+    expect(menu.queryByTestId("workspace-create-isolation-sandboxed-worktree")).toBeNull();
+    expect(menu.queryByTestId("workspace-create-isolation-readonly")).toBeNull();
+    fireEvent.click(menu.getByTestId(`workspace-create-isolation-${choice}`));
+    expect(view.queryByRole("alert")).toBeNull();
+    await submit({ text: "keep my draft" });
+    expect(local.createWorkspace).toHaveBeenCalledTimes(1);
+    const request = local.createWorkspace.mock.calls[0][0];
+    expect(request.source.kind).toBe(choice === "local" ? "directory" : "worktree");
+    expect(request.source.sandbox).toBeUndefined();
+    expect(request.agent.config.provider).toBe("ait-agent");
+    expect(request.agent.initialPrompt).toBe("keep my draft");
+  });
+
+  it("restores the previous isolation when switching back from AIT Agent", () => {
+    h.features = new Map([
+      ["local", new Set(["workspaceMultiplicity", "workspaceSandbox", "workspaceReadOnly"])],
+    ]);
+    const view = renderScreen();
+    const trigger = () => view.getByTestId("workspace-create-isolation-trigger");
+    fireEvent.click(trigger());
+    fireEvent.click(view.getByTestId("workspace-create-isolation-sandboxed-worktree"));
+    h.composerState.current = composerState({ selectedProvider: "ait-agent" });
+    fireEvent.click(trigger());
+    expect(view.queryByTestId("workspace-create-isolation-sandboxed-worktree")).toBeNull();
+    expect(view.queryByTestId("workspace-create-isolation-readonly")).toBeNull();
+    expect(view.getByRole("alert").textContent).toContain("AIT Agent");
+    fireEvent.click(view.getByTestId("workspace-create-isolation-worktree"));
+    expect(view.queryByRole("alert")).toBeNull();
+    expect(within(trigger()).getByText("New worktree")).toBeTruthy();
+    h.composerState.current = composerState({ selectedProvider: "codex" });
+    view.rerender(
+      <QueryClientProvider client={queryClient}>
+        <NewWorkspaceScreen serverId="local" draftId="draft-1" />
+      </QueryClientProvider>,
+    );
+    expect(view.queryByRole("alert")).toBeNull();
+    expect(within(trigger()).getByText("Sandboxed worktree")).toBeTruthy();
+    fireEvent.click(trigger());
+    expect(view.getByTestId("workspace-create-isolation-readonly")).toBeTruthy();
+    expect(h.updatePreferences).not.toHaveBeenCalledWith({ isolation: "worktree" });
+  });
+
+  it("lets AIT Agent explicitly choose local for a non-Git project", async () => {
+    h.projects = [project("p1", "Plain", "local", "unsupported")];
+    h.preferences.current = { isolation: "readonly" };
+    h.composerState.current = composerState({ selectedProvider: "ait-agent" });
+    const view = renderScreen();
+    await submit();
+    expect(local.createWorkspace).not.toHaveBeenCalled();
+    expect(view.queryByTestId("workspace-create-isolation-worktree")).toBeNull();
+    fireEvent.click(view.getByTestId("workspace-create-isolation-local"));
+    expect(view.queryByTestId("workspace-create-isolation-trigger")).toBeNull();
+    expect(view.queryByRole("alert")).toBeNull();
+    await submit();
+    expect(local.createWorkspace.mock.calls[0][0].source.kind).toBe("directory");
+  });
+
+  it("keeps the host options for a terminal launch with an inactive AIT draft", () => {
+    h.features = new Map([
+      ["local", new Set(["workspaceMultiplicity", "workspaceSandbox", "workspaceReadOnly"])],
+    ]);
+    h.terminalProfiles.current = profiles;
+    h.preferences.current = { launchTarget: { kind: "terminal", profileId: "claude" } };
+    h.composerState.current = composerState({ selectedProvider: "ait-agent" });
+    const view = renderScreen();
+    expect(composer().inputMode).toBe("terminal");
+    fireEvent.click(view.getByTestId("workspace-create-isolation-trigger"));
+    expect(view.getByTestId("workspace-create-isolation-readonly")).toBeTruthy();
+    expect(view.getByTestId("workspace-create-isolation-sandboxed-worktree")).toBeTruthy();
+  });
+
   it("offers read-only only where the host supports it, including non-git projects", () => {
     h.features = new Map([["local", new Set(["workspaceMultiplicity", "workspaceReadOnly"])]]);
     h.projects = [project("p1", "Plain", "local", "unsupported")];
@@ -694,6 +813,93 @@ describe("NewWorkspaceScreen form", () => {
     ).toBeTruthy();
     fireEvent.click(unsupported.getByTestId("workspace-create-isolation-trigger"));
     expect(unsupported.queryByTestId("workspace-create-isolation-readonly")).toBeNull();
+  });
+
+  it("lists the isolation levels the selected directory supports now, whatever its record says", () => {
+    h.features = new Map([["local", new Set(["workspaceMultiplicity", "workspaceReadOnly"])]]);
+    // Alpha is recorded as a Git project but its repository is gone; Beta was recorded as a
+    // plain directory before it became a repository.
+    h.projects = [project("p1", "Alpha"), project("p2", "Beta", "local", "unsupported")];
+    h.checkoutStatusByCwd = new Map<string, unknown>([
+      ["/work/p1", notGitStatus()],
+      ["/work/p2", gitStatus()],
+    ]);
+    const view = renderScreen();
+    expect(h.checkoutStatusInput.current).toEqual({
+      serverId: "local",
+      cwd: "/work/p1",
+      refreshOnWatch: true,
+    });
+    fireEvent.click(view.getByTestId("workspace-create-isolation-trigger"));
+    const levels = () =>
+      within(view.getByRole("dialog", { name: "Isolation" }))
+        .getAllByTestId(/^workspace-create-isolation-/)
+        .map((option) => option.getAttribute("data-testid"));
+    expect(levels()).toEqual([
+      "workspace-create-isolation-local",
+      "workspace-create-isolation-readonly",
+    ]);
+    fireEvent.click(view.getByTestId("workspace-create-isolation-local"));
+
+    fireEvent.click(view.getByTestId("new-workspace-project-picker-trigger"));
+    fireEvent.click(view.getByTestId("new-workspace-project-picker-option-view-p2"));
+    expect(h.checkoutStatusInput.current).toMatchObject({ cwd: "/work/p2" });
+    fireEvent.click(view.getByTestId("workspace-create-isolation-trigger"));
+    expect(levels()).toEqual([
+      "workspace-create-isolation-local",
+      "workspace-create-isolation-worktree",
+      "workspace-create-isolation-readonly",
+    ]);
+  });
+
+  it("reads the directory again when the selected project is picked again", () => {
+    const view = renderScreen();
+    fireEvent.click(view.getByTestId("new-workspace-project-picker-trigger"));
+    // A different project is read through its own directory, not through this request.
+    fireEvent.click(view.getByTestId("new-workspace-project-picker-option-view-p2"));
+    expect(h.refreshCheckoutStatus).not.toHaveBeenCalled();
+    fireEvent.click(view.getByTestId("new-workspace-project-picker-trigger"));
+    fireEvent.click(view.getByTestId("new-workspace-project-picker-option-view-p2"));
+    expect(h.refreshCheckoutStatus).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps the recorded levels while the selected directory is still being read", () => {
+    h.projects = [project("p1", "Alpha"), project("p2", "Plain", "local", "unsupported")];
+    const view = renderScreen();
+    fireEvent.click(view.getByTestId("workspace-create-isolation-trigger"));
+    expect(view.getByTestId("workspace-create-isolation-worktree")).toBeTruthy();
+    fireEvent.click(view.getByTestId("workspace-create-isolation-local"));
+    fireEvent.click(view.getByTestId("new-workspace-project-picker-trigger"));
+    fireEvent.click(view.getByTestId("new-workspace-project-picker-option-view-p2"));
+    // A plain directory on a host without read-only support has nothing to choose.
+    expect(view.queryByTestId("workspace-create-isolation-trigger")).toBeNull();
+  });
+
+  it("creates a local workspace when a remembered worktree choice no longer fits the directory", async () => {
+    h.preferences.current = { isolation: "worktree" };
+    h.features = new Map([["local", new Set(["workspaceMultiplicity", "workspaceReadOnly"])]]);
+    const view = renderScreen();
+    expect(
+      within(view.getByTestId("workspace-create-isolation-trigger")).getByText("New worktree"),
+    ).toBeTruthy();
+
+    // The read arrives: the repository has no commit to branch a worktree from.
+    h.checkoutStatus.current = gitStatus({
+      branchStatus: { headSha: null, hasConflicts: false, remoteRef: null, aheadBehind: null },
+    });
+    view.rerender(
+      <QueryClientProvider client={queryClient}>
+        <NewWorkspaceScreen serverId="local" draftId="draft-1" />
+      </QueryClientProvider>,
+    );
+    expect(
+      within(view.getByTestId("workspace-create-isolation-trigger")).getByText("Local"),
+    ).toBeTruthy();
+    expect(view.queryByTestId("new-workspace-ref-picker-trigger")).toBeNull();
+    await submit();
+    expect(local.createWorkspace.mock.calls[0][0].source.kind).toBe("directory");
+    // The remembered choice is kept for the next project that can host a worktree.
+    expect(h.updatePreferences).not.toHaveBeenCalledWith({ isolation: "local" });
   });
 
   it("locks every control while a draft handoff to a workspace is in flight", () => {
@@ -846,6 +1052,8 @@ describe("NewWorkspaceScreen base ref picker", () => {
   beforeEach(() => {
     h.preferences.current = { isolation: "worktree" };
     h.checkoutStatus.current = {
+      isGit: true,
+      error: null,
       currentBranch: "main",
       upstreamRef: "refs/remotes/origin/main",
     };
@@ -1584,5 +1792,153 @@ describe("NewWorkspaceScreen host selection", () => {
     const view = renderScreen({ serverId: "" });
     expect(within(view.getByTestId("host-picker-trigger")).getByText("Remote")).toBeTruthy();
     expect(composer().serverId).toBe("remote");
+  });
+});
+
+describe("NewWorkspaceScreen super workspace", () => {
+  function superWorkspacePayload() {
+    return {
+      ...workspacePayload("ws-super", "/data/worktrees/holy-gorilla"),
+      projectId: "super",
+      projectKind: "non_git",
+      workspaceKind: "directory",
+      superWorkspace: { members: [] },
+    };
+  }
+
+  function superProject(): HostProjectListItem {
+    return {
+      ...project("super", "Super Workspaces", "local", "unsupported"),
+      projectKey: SUPER_WORKSPACE_PROJECT_KEY,
+    };
+  }
+
+  beforeEach(() => {
+    h.features = new Map([["local", new Set(["workspaceMultiplicity", "workspaceSuper"])]]);
+    h.projects = [superProject(), project("p1", "Alpha"), project("p2", "Beta")];
+  });
+
+  const projectTrigger = (view: ReturnType<typeof renderScreen>) =>
+    view.getByTestId("new-workspace-project-picker-trigger");
+  const projectOption = (view: ReturnType<typeof renderScreen>, id: string) =>
+    view.getByTestId(`new-workspace-project-picker-option-view-${id}`);
+
+  it("is offered only by a host that supports it and has a Git project", () => {
+    const offered = () => {
+      const view = renderScreen();
+      const trigger = view.queryByTestId("workspace-create-isolation-trigger");
+      if (trigger) fireEvent.click(trigger);
+      const option = view.queryByTestId("workspace-create-isolation-super-workspace");
+      cleanup();
+      return option?.textContent ?? null;
+    };
+    expect(offered()).toBe("Super workspace");
+    h.projects = [superProject(), project("p1", "Plain", "local", "unsupported")];
+    expect(offered()).toBeNull();
+    h.projects = [project("p1", "Alpha")];
+    h.features = new Map([["local", new Set(["workspaceMultiplicity"])]]);
+    expect(offered()).toBeNull();
+  });
+
+  it("creates one workspace from the projects that were picked", async () => {
+    local.createWorkspace.mockResolvedValue({
+      workspace: superWorkspacePayload(),
+      agent: agentPayload(),
+    });
+    const view = renderScreen();
+    fireEvent.click(view.getByTestId("workspace-create-isolation-trigger"));
+    fireEvent.click(view.getByTestId("workspace-create-isolation-super-workspace"));
+    expect(h.updatePreferences).toHaveBeenCalledWith({ isolation: "super-workspace" });
+    expect(view.queryByTestId("new-workspace-ref-picker-trigger")).toBeNull();
+
+    fireEvent.click(projectTrigger(view));
+    expect(view.queryByTestId("new-workspace-project-picker-option-view-super")).toBeNull();
+    expect(projectOption(view, "p1").getAttribute("aria-selected")).toBe("true");
+    fireEvent.click(projectOption(view, "p2"));
+    expect(projectOption(view, "p2").getAttribute("aria-selected")).toBe("true");
+    expect(within(projectTrigger(view)).getByText("Alpha, Beta")).toBeTruthy();
+
+    await submit({ text: "Ship it" });
+    const request = local.createWorkspace.mock.calls[0][0];
+    expect(request.source).toEqual({
+      kind: "super_workspace",
+      projectIds: ["p1", "p2"],
+      worktreeSlug: expect.any(String),
+    });
+    expect(request.agent).toMatchObject({
+      initialPrompt: "Ship it",
+      config: { provider: "codex", cwd: "/work/p1" },
+    });
+    expect(h.ensureCheckoutStatus).not.toHaveBeenCalled();
+  });
+
+  it("keeps the composer on a member when the selected project is removed", () => {
+    h.preferences.current = { isolation: "super-workspace" };
+    const view = renderScreen();
+    fireEvent.click(projectTrigger(view));
+    fireEvent.click(projectOption(view, "p2"));
+    expect(composer().cwd).toBe("/work/p1");
+    fireEvent.click(projectOption(view, "p1"));
+    expect(composer().cwd).toBe("/work/p2");
+    expect(within(projectTrigger(view)).getByText("Beta")).toBeTruthy();
+  });
+
+  it("asks for a project instead of submitting an empty super workspace", async () => {
+    h.preferences.current = { isolation: "super-workspace" };
+    const view = renderScreen();
+    fireEvent.click(projectTrigger(view));
+    fireEvent.click(projectOption(view, "p1"));
+    expect(view.getByRole("alert").textContent).toBe("Choose at least one project");
+    fireEvent.click(view.getByRole("button", { name: "Close Projects" }));
+    await submit();
+    expect(local.createWorkspace).not.toHaveBeenCalled();
+    fireEvent.click(projectOption(view, "p2"));
+    expect(view.queryByRole("alert")).toBeNull();
+  });
+
+  it("opens with the super type from the super project's row, whatever is remembered", async () => {
+    h.preferences.current = { isolation: "local" };
+    const view = renderScreen({
+      projectId: "super",
+      sourceDirectory: "/work/super",
+      displayName: "Super Workspaces",
+    });
+    expect(
+      within(view.getByTestId("workspace-create-isolation-trigger")).getByText("Super workspace"),
+    ).toBeTruthy();
+    expect(within(projectTrigger(view)).getByText("Alpha")).toBeTruthy();
+    await submit();
+    expect(local.createWorkspace.mock.calls[0][0].source).toMatchObject({
+      kind: "super_workspace",
+      projectIds: ["p1"],
+    });
+    expect(h.updatePreferences).not.toHaveBeenCalledWith({ isolation: "super-workspace" });
+  });
+
+  it("starts a forked Agent at the root of the super workspace", async () => {
+    h.preferences.current = { isolation: "super-workspace" };
+    useWorkspaceDraftSubmissionStore.getState().setDraftSetup({
+      draftId: "draft-1",
+      sourceDirectory: "/work/p1",
+      setup: {
+        provider: "codex",
+        cwd: "/work/p1/src",
+        modeId: null,
+        model: null,
+        thinkingOptionId: null,
+        featureValues: {},
+      },
+    });
+    local.createWorkspace.mockImplementation(
+      async (request: { onEvent: (snapshot: unknown) => void }) => {
+        request.onEvent({ workspace: superWorkspacePayload() });
+        return { workspace: superWorkspacePayload(), agent: agentPayload() };
+      },
+    );
+    renderScreen();
+    await submit({ text: "Continue" });
+    expect(h.navigateToWorkspace.mock.calls[0][0].target.setup.cwd).toBe(
+      "/data/worktrees/holy-gorilla",
+    );
   });
 });

@@ -1,5 +1,208 @@
 # Ait changelog
 
+## Unreleased
+
+- **Host settings → Storage** shows how much disk space each workspace's folder takes. Click
+  **Calculate** and the Host measures every workspace in the background, then lists them
+  largest first. Archive a workspace from its row, or select several and archive them
+  together; the page first tells you which folders are deleted and how much space that frees.
+  Workspaces on your own checkout or folder are listed too, marked as keeping their files when
+  archived. Update the Host daemon to use it.
+
+- Links to a pull request or issue in the workspace's repository now show its state in front of
+  the link text: draft, ready, merged or closed for pull requests, open or closed for issues.
+  This works whatever the link's text says, so `[PR #12](…)` gets the icon and the hover card
+  just like a bare URL, and the card no longer waits for the Git panel to have been opened.
+  Update the Host daemon to tell drafts from ready pull requests.
+
+- You can now send pictures to a workspace Bot. Attach, paste or drop them in the Bot tab, with
+  or without text, and the Bot also receives pictures sent to it on Telegram, Feishu, Lark and
+  QQ. A message can carry up to 8 pictures of 10 MiB each. When the Bot's model cannot take
+  pictures, the Bot gets each picture's file path on the Host instead and can hand it to an
+  agent it starts. Feishu and Lark apps need the `im:message:readonly` permission to download
+  pictures. Update the Host daemon to use this; once a Bot has received a picture, an older
+  daemon can no longer load that Bot's history.
+
+## 0.3.25 - 2026-12-22
+
+- Hover over or click the context indicator in a chat or on the desktop status bar to see
+  token usage and cache reads and writes for the current session, plus generation speed
+  and response times for the current or last turn. On mobile, tap the context ring.
+  Update the Host daemon for details. Available metrics depend on the provider.
+
+- When a tool needs approval during a scheduled run, Ait now explains why the run stopped
+  in the agent's conversation. The message stays visible after you reopen the conversation.
+
+- **New workspace** has a new type, **Super workspace**, for work that spans repositories. Pick
+  several Git projects and Ait creates one workspace folder holding a worktree of each project,
+  all on a new branch with the same name. Each project's `worktree.setup` and
+  `worktree.teardown` from its `ait.json` run in its own worktree. Super workspaces are listed
+  above your other projects. Archiving one removes all of its worktrees from disk; the branches
+  stay in each repository. The Host daemon must be updated as well.
+
+- Self-contained Codex visualizations now appear directly in replies. Use their controls in
+  the conversation or open them full screen to zoom in. Your selections stay in place when
+  you switch views. If Ait cannot load a preview, it shows a file link.
+
+- On Linux, Agents in sandboxed and read-only workspaces could stop mid-turn when the Host
+  reclaimed an idle worker thread. Update the Host daemon to get the fix.
+
+- Large diffs in **Changes** load much faster, and a diff too large to send at once no longer
+  turns into an empty "too large" message: the largest files show only their names and line
+  counts while every other file keeps its content. While Changes stays open, files that did
+  not change since the last refresh are no longer read and highlighted again.
+
+- In **Host settings → Workspaces**, you can replace `git worktree` with a compatible Git
+  subcommand such as `git cow`. Enter just `cow`. Ait keeps all arguments unchanged.
+
+- After an app update restarts the built-in daemon on the new version, **Settings › About**,
+  the Host page and the sidebar version list show the daemon's new version, and features the
+  new daemon adds appear without restarting Ait again. They kept the old version until the
+  next restart, which made the daemon look as if it had not been updated.
+
+## 0.3.24 - 2026-12-20
+
+- Agents in a sandboxed Workspace can no longer read the Host's daemon data directory:
+  `local-api.token`, Bot and Hub credentials and timeline databases are hidden. Managed
+  worktrees, uploaded files, provider images and notepads stay readable. Restart running
+  Agents after upgrading the Host daemon.
+- **Oh My Pi** turns that stop producing output now fail after ten minutes instead of
+  staying running forever. Extension requests Ait cannot show are cancelled so they no
+  longer leave the turn waiting.
+- Select text in a conversation and right-click it to **Quote** it. The passage is attached to
+  your next message, beside what you have typed, and the agent receives it marked as a quote.
+  Desktop and web only.
+- **New workspace** now checks the selected project's directory before listing isolation
+  levels. A directory that is not a Git repository, or a repository whose current branch has
+  no commits yet, offers only **Local** and **Read-only**; a directory that became a
+  repository after it was added offers the worktree levels without a restart.
+
+- Codex web searches now list the pages they found under the search row, with title
+  and link, instead of showing only the query. Older transcripts keep their saved
+  output.
+- Host settings no longer show **Enable terminal agent hooks**. The switch installed no hooks
+  and had no effect; existing `config.json` files with `enableTerminalAgentHooks` still load.
+
+- **MiniMax Code** can now steer a running turn with a text message. If the installed
+  `mcode` lacks native steering, Ait queues the message until the turn finishes.
+
+## 0.3.23 - 2026-12-20
+
+- Refreshing a PR updates Workspace badges and PR panels across clients connected to the
+  same Host. Badges also show drafts and identify checks that need manual action.
+
+- The Host daemon no longer fails to start with `Bot initialization failed` after a workspace
+  Bot was woken by a notification in a Feishu or Lark chat. Stored Bot data needs no change.
+
+## 0.3.22 - 2026-12-19
+
+- You can merge a PR from the Git menu or PR panel while you have uncommitted changes.
+  Those changes stay local, and the main Git button still offers **Commit**.
+
+## 0.3.21 - 2026-12-18
+
+- Ait now renews active Authing sign-ins on supported services. Desktop, mobile and web
+  clients keep their existing Hub connection when the login is renewed.
+
+- New shares start with the Viewer role. Choose Submitter to receive tasks or Collaborator to
+  work together. Hosts can set access rules and share an individual conversation for viewing.
+  Account settings show registered devices and let you revoke another device.
+
+- Usage history hides rows with zero tokens and excludes those model rows from the totals.
+
+- **MiniMax Code** now shows subscription usage and reset times in Settings and live agent
+  details. Plans without a five-hour limit show the weekly allowance. Update the Host daemon
+  and use the npm installation of `mcode`.
+
+- Completed turns in Git workspaces show the net file changes, including edits made by
+  scripts and changes committed during the turn. Open a file to review the recorded diff.
+  Upgrade the Host daemon to record changes for new turns.
+
+## 0.3.20 - 2026-12-17
+
+- Ait's `agent_wait` MCP tool can now wait up to 10 minutes per call. The default is still 30
+  seconds. For a full 10-minute wait, set `timeoutMs` to `600000` and allow at least 630 seconds
+  in your MCP client. Upgrade the Host daemon on both ends for cross-host waits.
+
+- Claude Code processes that Ait starts briefly, to list models or MCP servers, write a summary or
+  rewind files, now get up to two seconds to exit before they are killed. Killing one while it
+  renewed its sign-in could sign you out of Claude Code.
+- New workspace Bots start with an empty **Agents the Bot can start** list. Add each model,
+  reasoning level, permission mode and session options together. Changing permission levels
+  keeps your list. Upgrade both the Host and the client to use this feature. Existing provider
+  grants stay in effect until you clear them or save the first configuration.
+
+- **Merge PR** stays available when the base branch advances and GitHub still allows the
+  merge. The Git menu uses the target repository's merge methods and checks that your branch
+  is in sync with its remote.
+- The PR tab now labels drafts. Mark a draft ready for review, merge with the method selected
+  in the Git menu, or close the request from the sidebar. Upgrade the Host daemon to use
+  these actions.
+- Stopping a Codex agent that does not react no longer leaves it refusing new messages: press
+  Stop again after a couple of seconds and Ait ends the stuck Codex process, then continues the
+  same conversation with your next message. A Codex agent can be reloaded before its first
+  message. Archived Codex agents keep their thinking level after their history loads. Codex
+  `sleep` steps appear in the timeline, and a failed Codex command shows its exit code.
+- An agent that waits on another agent is now told when that agent is deleted, instead of
+  waiting for a result that never comes.
+- An agent is no longer told that an agent it started has finished while that agent is itself
+  still waiting on agents of its own. It is told when that agent finishes for good.
+- A reply is no longer split in two when a notice or plugin item is recorded while it streams;
+  a reply recorded after the upgrade shows as one message once the conversation reloads.
+- Retrying a plain agent creation (no initial prompt, new worktree, model preset or
+  auto-archive) that a daemon restart interrupted now returns the agent that was already saved
+  instead of failing.
+- Each agent now connects to Ait's built-in tools with a credential of its own. It works only
+  while that agent's session is open and only acts as that agent, so one agent can no longer
+  call the tools as another agent. The Host daemon must be upgraded for this to take effect.
+
+## 0.3.19 - 2026-12-16
+
+- A workspace Bot's **Prompt and configure agents** permission now has three levels: **Off**,
+  **Only agents the Bot started** and **All agents**. New Bots start with only the agents they
+  started, so a Bot no longer prompts or reconfigures agents you started yourself; existing Bots
+  keep reaching every agent until you change the setting. Reading, stopping and archiving are
+  unaffected. The Host daemon must be upgraded for the narrower scope to be enforced.
+
+## 0.3.18 - 2026-12-16
+
+- Set up AIT Agent under Settings → Providers. Save named connections to OpenAI, DeepSeek,
+  Anthropic, Azure OpenAI, Google Gemini, Vertex AI Express or Amazon Bedrock. Choose a
+  provider and model in chat. Ait can fetch the model list where supported, or you can
+  enter a model ID or deployment name manually.
+  List directories, find files by glob and search their contents without installing another
+  coding agent. Review each file change and host Bash command, or choose Read only to disable both.
+  Choose a thinking level on supported models. AIT Agent summarizes older turns automatically
+  as context fills up, or you can use `/compact` to summarize them sooner.
+  It loads project rules from the workspace root's `AGENTS.md`, reads large files in pages
+  and shows individual edits for approval. Model errors distinguish authentication failures,
+  exhausted credit, rate limits and context limits.
+- Existing Claude Code, Oh My Pi, DeepSeek Harness and OpenCode agents can accept messages
+  without waiting for the full conversation to render. Older messages load as you scroll.
+  Pi can reopen a renamed session file even when its history exceeds the import limit.
+- Sent messages and session previews now show Markdown headings, lists, tables and code
+  blocks in your prompts. **Copy message** keeps the original Markdown.
+- Chat now renders inline formulas written with `\(...\)` and display equations written
+  with `\[...\]` in both prompts and replies. Code examples stay literal.
+- Existing Codex agents can resume and accept messages while their history loads. Older messages
+  load as you scroll, including conversations over 32 MiB. The host upgrades the timeline database
+  to version 9. Earlier hosts cannot open the upgraded database.
+- Open **Workspace settings** from the workspace menu or the new tab menu to check isolation,
+  sharing and permissions. Set up and manage the workspace Bot on the same page, below permissions.
+  The Bot tab is available only while the workspace Bot is enabled. Turning it off pauses
+  the Bot and closes the tab. Turn it back on to continue the conversation.
+- Antigravity can leave a server or file watcher running after it replies. Ait now keeps the
+  session open for commands AGY explicitly starts as daemons and shows later exit results on
+  the original tool card. Ordinary commands still need a final result. Update the Host daemon
+  to get this fix.
+- **Merge PR** is now available for an otherwise mergeable pull request when you pushed
+  without setting an upstream and your branch matches the same-named remote branch.
+- Making a terminal shorter no longer loses the prompt and the latest output. The daemon kept
+  the top rows of the old screen and dropped the bottom ones, so a window, tab or device that
+  redrew the terminal after the resize showed old output without the prompt. Rows that no longer
+  fit above the cursor now scroll into history, as in other terminals. The Host daemon must be
+  upgraded.
+
 ## 0.3.17 - 2026-12-15
 
 - After **Restart to update**, the desktop app reconnects to its running local daemon reliably.

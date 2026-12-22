@@ -7,6 +7,8 @@
 ## 结构
 
 Workspace 是 Project 之下的一个具体工作目录：仓库的主 checkout、一个 linked worktree，或一个普通目录。
+super workspace 是其中一种普通目录：daemon 在托管根目录下新建它，并在里面为选中的每个 Project 各建一个
+worktree（[ADR-1160](../decisions/workspace/adr-1160-super-workspace.md)）。
 它是 [Agent](agent.md)、[终端](terminal.md)、[定时任务](schedule.md)、[Bot](bot.md) 和记事本的归属单位，
 也是侧边栏里的一行。
 
@@ -52,6 +54,8 @@ Workspace 是 Project 之下的一个具体工作目录：仓库的主 checkout�
 - 信任与隔离：`untrustedSource` 记录需要显式信任决定的来源（目前是来自变更请求的 checkout）；
   操作系统级的写入限制等级记在 `sandbox`（沙箱化 worktree）或 `readOnly`（只读 Workspace）上，
   未沙箱化和历史记录两个字段都没有。
+- 成员：`superWorkspace.members` 只出现在 super workspace 上，每个成员记下所属 Project、目录名和它自己的
+  checkout 事实。此时记录本身的 `kind` 是 `directory`，`worktreeRoot`、`branch` 等字段为空。
 - 时间：`createdAt`、`updatedAt`、`archivedAt`；`autoArchivedChangeRequestUrl` 记录已经触发过自动归档的变更请求。
 
 线路投影 `WorkspaceDescriptorPayload` 在此之上增加：
@@ -60,6 +64,7 @@ Workspace 是 Project 之下的一个具体工作目录：仓库的主 checkout�
 - `status`、`statusEnteredAt`、`activityAt`：活动状态及其进入时间。
 - `diffStat`、`gitRuntime`、`githubRuntime`、`forge`：来自 checkout 快照。
 - `scripts`：Workspace 脚本与服务的运行状态。
+- `superWorkspace`：成员的 Project、目录名、checkout 根和分支，不含主机上的其他位置信息。
 
 ### 活动状态
 
@@ -75,8 +80,8 @@ Workspace 是 Project 之下的一个具体工作目录：仓库的主 checkout�
 
 ### 不变量与生命周期
 
-- 创建有两种来源：登记一个已有目录，或新建一个 linked worktree。worktree 先执行 Git 再登记记录，
-  登记失败时移除刚建的 worktree。
+- 创建有三种来源：登记一个已有目录，新建一个 linked worktree，或新建一个 super workspace。
+  后两种先执行 Git 再登记记录，登记失败时移除刚建的 checkout。
 - 归档是软删除：记录保留并写入 `archivedAt`，之后才清理托管 worktree 的 checkout。
   `worktreeRoot`、`baseBranch` 等字段在归档后保留，供恢复时使用。
 - 移除 Project 会归档它名下所有未归档的 Workspace。
@@ -88,8 +93,14 @@ Workspace 是 Project 之下的一个具体工作目录：仓库的主 checkout�
 - **`kind: worktree` 与 `isPaseoOwnedWorktree`**：前者只说这个目录是一个 linked worktree；后者才说它由本 daemon
   创建和管理。用户自己建好再登记进来的 worktree 是前者而不是后者，归档时不会被清理。
 - **`cwd` 与 `worktreeRoot`**：用户选中的目录和 checkout 的根。选中的是仓库子目录时两者不同。
+- **super workspace 与 `kind`**：super workspace 没有自己的 `kind`，判断依据是记录或描述符上有没有
+  `superWorkspace`。它的 `cwd` 不在任何仓库里，所以没有 checkout 快照；Git 事实在各成员自己的目录里。
 - **`baseBranch` 与 `baseRefName`**：记录上的 `baseBranch` 是创建时定下的比较基准；checkout 快照里变更请求的
   `baseRefName` 是那个变更请求的目标分支。两者可以不同。
+- **Project 的 `kind` 与目录此刻的 Git 状态**：`kind` 是 daemon 创建、打开或恢复该 Project 的 Workspace 时写下的记录，
+  之后在目录里执行 `git init` 或删掉 `.git` 都不会更新它。判断此刻能否新建 worktree 要读
+  `checkout.status.get`：新建 Workspace 页选中 Project 后重新读取其目录，据此列出隔离级别
+  （[`isolation.ts`](../../apps/mobile/src/screens/new-workspace/isolation.ts)），读取返回前暂用记录的 `kind`。
 - **`PullSnapshot` 与 `WorkspacePullRequestSnapshot`**：前者是 Forge 适配器对一个变更请求的一次读取，
   后者是 checkout 快照里“这个 Workspace 当前的变更请求”。
 - **Workspace 标签与 Agent 标签**：Workspace 的 `labels` 是一组标签名，名字和颜色的目录在整台 Host 上共用，
@@ -109,11 +120,13 @@ Workspace 是 Project 之下的一个具体工作目录：仓库的主 checkout�
   `LocalGithubProjects`、`LocalForge`），由 daemon 注入 metadata
   （[ADR-130](../decisions/workspace/adr-130-workspace-methods-owned-by-metadata.md)）。
 - 两个 crate 都按能力组组织（filesystem 为 `git`、`forge`、`files`），组之间只能引用对方的
-  `ports` 与 `protocol`，`support` 不依赖任何组；各自的 `tests/module_boundaries.rs` 强制执行
+  `ports` 与 `protocol`，`support` 不依赖任何组，filesystem 顶层的 `workspace_runtime` 不引用任何组的
+  `local` 层；各自的 `tests/module_boundaries.rs` 强制执行
   （[ADR-113](../decisions/workspace/adr-113-filesystem-capability-groups.md)、
   [ADR-131](../decisions/workspace/adr-131-metadata-capability-groups.md)、
   [ADR-136](../decisions/workspace/adr-136-single-area-layer-flattening.md)、
-  [ADR-283](../decisions/workspace/adr-283-shared-rpc-codecs.md)）。RPC JSON 编解码统一从
+  [ADR-283](../decisions/workspace/adr-283-shared-rpc-codecs.md)、
+  [ADR-1190](../decisions/workspace/adr-1190-workspace-runtime-through-ports.md)）。RPC JSON 编解码统一从
   `model::rpc` 导入。
 - 单连接调度中，只有归属 crate 已声明的 `workspace.worktree.`、`workspace.recovery.`、
   `workspace.github.`、`project.github.` 方法进入文件操作队列，长时间 clone/checkout 不阻塞目录读取
@@ -140,6 +153,17 @@ Workspace 是 Project 之下的一个具体工作目录：仓库的主 checkout�
 - 只有首次成功创建 worktree 才启动 metadata `workspace_automation` 中的 setup；setup 失败不撤销创建，
   创建完成也不表示 setup 已完成（[ADR-060](../decisions/workspace/adr-060-workspace-create-worktree.md)、
   [ADR-130](../decisions/workspace/adr-130-workspace-methods-owned-by-metadata.md)）。
+- `source.kind: "super_workspace"` 带 1 到 16 个互不相同的 `projectIds`，Host 以 feature
+  `workspace-super-v1` 声明。目录是 `<data-dir>/worktrees/<name>`，名字必须含连字符，以此与同一层的仓库
+  哈希目录和点开头的内部目录区分；成员在 `<name>/<仓库目录名>`，各自从默认基准新建与目录同名的分支。
+  名字已被目录占用、或在任一成员仓库里不能再建成本地分支时加数字后缀，成员不会接着已有分支继续。
+  未知、已归档、不在 Git 中或指向同一仓库的 Project 在创建目录之前拒绝；任何成员或登记失败时移除整个
+  目录、注销已建成员并删除这次创建新建的分支。同一请求创建的初始 Agent 在这个目录中启动，忽略草稿的
+  `cwd`（[ADR-1160](../decisions/workspace/adr-1160-super-workspace.md)）。
+- super workspace 的 setup 与 teardown 按成员执行：读每个成员 checkout 里的 `ait.json`，在该成员目录中
+  运行并使用该成员的变量；super workspace 目录自身的 `ait.json` 不执行。某个成员的配置读不出来时两个
+  阶段都只跳过那个成员，结束后报告这个配置错误；运行时一个成员在第一条失败的命令处停止，其余成员继续，
+  报告第一处失败（[ADR-1160](../decisions/workspace/adr-1160-super-workspace.md)）。
 - `workspace.get.request` 按准确 ID 读取单个 Workspace，返回 `ready`、`archived` 或 `missing`；
   不创建、不恢复，也不枚举完整目录（[ADR-126](../decisions/workspace/adr-126-workspace-target-read.md)）。
 - 打开 Workspace 的目录读取（`project.list`、同步模式 `workspace.list` 的冷读取与续读、`workspace.get`）
@@ -149,9 +173,19 @@ Workspace 是 Project 之下的一个具体工作目录：仓库的主 checkout�
 - 归档托管 worktree 时先把 Workspace 记录标记为已归档，再由宿主实现的 `WorktreeArchiveCleanup` 关闭
   相关资源；清理失败保留 checkout，仍有未归档 Workspace 引用时也不删除 checkout
   （[ADR-130](../decisions/workspace/adr-130-workspace-methods-owned-by-metadata.md)）。
+  删除 checkout 时先把目录改名移入托管根目录下的 `.trash/`，执行 `git worktree prune` 注销后立即返回，
+  文件在后台线程删除；大型 checkout 因此不再让归档请求超时，也不会长期占用 worktree 服务与任务额度。
+  daemon 启动时清空上次未删完的 `.trash/`；无法改名（跨卷、Windows 上文件被占用）时退回原地同步删除。
+- super workspace 按整个目录清理：`cwd` 在这个目录之内的任何 Workspace 归档时，只有目录内已没有未归档的
+  Workspace 才移除目录并注销每个成员，此时每个成员的 teardown 都会执行，成员分支保留。
+  `workspace.worktree.archive.request` 以 `scope: worktree` 指向目录之内的路径时拒绝；目录移除后，其中的
+  Workspace 都不能恢复（[ADR-1160](../decisions/workspace/adr-1160-super-workspace.md)）。
 
 ## Git 操作与重置
 
+- Host 的[工作树子命令设置](../operations/daemon.md#git-工作树子命令)同时用于托管工作树的创建、列举、
+  归档和恢复，以及切换分支和合并时对分支占用情况的查询。只替换 `git worktree` 中的 `worktree`，
+  参数顺序和输出解析保持不变。单次创建或恢复过程中，清理操作沿用开始时选定的子命令。
 - Workspace 的基础分支是 worktree 的属性，记在该 checkout 私有 Git 目录的 `ait-base` 文件中
   （[ADR-330](../decisions/workspace/adr-330-workspace-base-branch-record.md)）。checkout 状态的 `baseRef`、侧边栏计数、
   提交历史、未指定基准的 diff 与本地合并、未指定目标的 PR 创建和重置都先读它，没有记录、内容不合法或记录的分支在本地和 `origin` 都不存在时才用仓库默认分支
@@ -199,10 +233,24 @@ Workspace 是 Project 之下的一个具体工作目录：仓库的主 checkout�
   冲突、提交、分叉时的变基到远端、仅落后时的拉取、状态未知、打开的 PR 上的推送或合并 PR、查看 PR、创建 PR、基础分支上的推送、重置工作区。
   冲突、状态未知以及一键修复不适用的分叉与落后只显示状态名并打开面板；动作不能执行时落到下一行（需要推送而推送不可用的打开 PR 显示“查看 PR”，不显示“合并 PR”）。
   按钮上的拉取要求 `upstreamRef` 等于 `branchStatus.remoteRef`，否则显示的计数与拉取的引用会不一致。合并方式按宿主和项目记在设备上，不进入项目设置。
+  “合并 PR”要求当前分支与上游同步。没有上游时，只有同名远端分支存在且领先、落后计数均为零才算同步。
+  本地有未提交的修改时，主按钮仍优先推荐“提交”，用户可以从 Git 菜单或 PR 面板合并远端已推送的提交。
+  本地有未解决的冲突或 PR 存在冲突时，两个入口都禁止直接合并。
+  是否要求跟上目标分支由 Forge 判定，工作区选作比较基准的分支前进不单独阻止合并。
+  GitHub 的合并状态随 PR 刷新，允许的合并方式取自 PR 目标仓库。读不到仓库设置时仍按 PR 状态判断，并提供全部合并方式。
+  只有宿主未提供详细合并能力时，客户端才回退到 PR 的 `mergeable` 标记。
   PR 已合并、工作区干净、与同名远端分支一致且没有活动 Agent 时推荐重置，但只限可以执行重置的托管 worktree
   （[ADR-084](../decisions/workspace/adr-084-workspace-primary-git-action.md)、
   [ADR-293](../decisions/workspace/adr-293-archive-in-workspace-menu-reset-recommendation.md)）。
   归档不属于 Git 操作：入口在左侧栏的 Workspace 菜单、标题左侧的 Workspace 操作菜单、命令面板和快捷键，非 Git Workspace 同样可用。
+- Workspace 列表的 PR 徽标只读取目录摘要，PR 面板读取 checkout 详情。两者由同一份 Host 观测生成，
+  客户端共用草稿状态和 CI 判断规则，包括需手动操作的检查。
+- 宿主公布 `checkout.pr.update.request` 时，面板允许把草稿转为可评审、
+  合并非草稿或关闭仍开放的变更请求。合并沿用 Git 控件的条件与方式，面板在合并和关闭前要求确认。
+  宿主在写入前重新解析当前分支的变更请求，拒绝 URL 与面板不符、已关闭、已合并或状态不允许的操作。
+  操作成功后客户端刷新 checkout 与 PR 状态。旧客户端的合并请求可以省略预期 URL
+  （[ADR-304](../decisions/workspace/adr-304-workspace-git-control-grouped-panel-and-rebase.md)、
+  [ADR-1089](../decisions/workspace/adr-1089-pull-request-actions.md)）。
 - `checkout.rebase.request` 把分支变基到 `branchStatus` 使用的优先远端同名分支，客户端不传引用，从公布的方法列表判断支持。
   宿主在进行中的操作、不在分支上、没有远端、已跟踪文件有改动、推送会发往该远端分支以外的位置（按 `push` 的解析追到回退到 `origin`）、fetch 后远端分支不存在时拒绝，
   各用独立错误。它执行 `git rebase --rebase-merges --no-fork-point`，关闭 `rebase.updateRefs`；成功后若被替换的提交已被远端跟踪引用包含，就重置回原位并拒绝，
@@ -220,7 +268,7 @@ Workspace 是 Project 之下的一个具体工作目录：仓库的主 checkout�
   自动附加使用）。可选的 `state: "all"` 同时返回已合并和已关闭的条目（GitHub 为 `--state all`，GitLab 为 `--all`，CNB 为 `--state all`），
   供客户端按编号查找对话中链接指向的条目；不识别该字段的旧 daemon 仍只搜索打开的条目。条目可带作者登录名与头像地址，
   PR 另带增删行数与变更文件数（GitHub 取自 `gh` 列表字段，头像为 `https://<host>/<login>.png`，应用账号无头像；
-  GitLab 与 CNB 列表不提供行数与文件数）。CNB 的 Issue 由 `--keyword` 搜索，变更请求没有服务端关键字过滤，由 daemon 按标题、正文与编号过滤（带关键字时按最近更新最多读 3 页、每页 100 条）。这些字段均可缺省，旧客户端忽略它们。
+  GitLab 与 CNB 列表不提供行数与文件数），以及是否为草稿 `isDraft`（GitHub 取 `isDraft`，GitLab 取 `draft`，CNB 取 `is_wip`；Issue 不带）。CNB 的 Issue 由 `--keyword` 搜索，变更请求没有服务端关键字过滤，由 daemon 按标题、正文与编号过滤（带关键字时按最近更新最多读 3 页、每页 100 条）。这些字段均可缺省，旧客户端忽略它们。
 - 后台 fetch 只服务于已激活的目录订阅，按规范化 `git-common-dir` 合并仓库，每 180 秒执行一次
   `git fetch origin --prune --quiet`。全进程最多两个并发，单次限 120 秒并禁用凭据提示；
   它从不修改 HEAD、索引或工作树。无 origin 的目录跳过
@@ -231,11 +279,11 @@ Workspace 是 Project 之下的一个具体工作目录：仓库的主 checkout�
   距同一目录的上一次读取至少 60 秒；缓存报告的是已经发生的变化，距上一次读取至少 5 秒，
   因为客户端按推送来的 `isDirty` 选择变更面板的比较方式，除重连和界面内的 Git 操作外不会自行刷新。同一目录待执行的请求合并为
   一次读取，按其中最早到期的时间执行；与后台 fetch 共用“上次发布”记录，任一来源只在状态变化时发布。
-- 运行时缓存读到的当前 PR 与上一次成功读取不同时，daemon 立即读取该目录的状态，并在同一条
+- 后台轮询或前台查询读到的当前 PR 与上一次成功读取不同时，daemon 立即读取该目录的状态，并在同一条
   `checkout.status.update` 中以 `prStatus` 携带新的 PR 状态，Git 控件和 PR 面板据此更新。
   比较时忽略检查的耗时（运行中的检查每次读取都不同）；缓存条目的首次读取和失败的 Forge 读取不触发推送，
   首次读取失败之后的第一次成功读取照常推送。并发的状态读取按开始的先后排序，较早开始的读取不覆盖已发布的
-  较新状态。没有目录订阅的 checkout 不刷新
+  较新状态。没有目录订阅的 checkout 不做周期性刷新
   （[ADR-324](../decisions/workspace/adr-324-checkout-status-push-from-runtime-cache.md)）。
 
 ## Checkout 刷新与背压
@@ -248,12 +296,24 @@ Workspace 是 Project 之下的一个具体工作目录：仓库的主 checkout�
   （[ADR-132](../decisions/workspace/adr-132-checkout-refresh-admission-and-backpressure.md)）。
 - Diff 语法 token 由 filesystem 的 checkout adapter 生成，只携带与主题无关的语法角色，颜色由客户端决定
   （[ADR-071](../decisions/workspace/adr-071-checkout-diff-syntax-highlighting.md)）。
+- 一次 Diff 的已提交快照由两个 `git cat-file` 批量读取，文件并行解析；adapter 按 patch 文本记住每个文件的
+  结果，订阅轮询只处理变化的文件。快照超出输出预算时先去掉 token，再从最大的文件起折叠为 `too_large`，
+  文件列表本身超预算才返回 `diffTooLarge`（[ADR-1161](../decisions/workspace/adr-1161-large-diff-loading.md)）。
+  服务端耗时用 `cargo bench -p filesystem --bench checkout_diff` 跟踪。
 
 ## 运行时摘要与唤醒
 
 - 目录服务只从 `model::workspace::runtime::WorkspaceRuntimeSource` 读取缓存，不阻塞也不执行 Git。
-  daemon 在组合根安装一个共享的 `filesystem::workspace_runtime::LocalWorkspaceRuntime`
-  （[ADR-068](../decisions/workspace/adr-068-workspace-runtime-summaries.md)）。
+  daemon 在组合根安装一个共享的 `filesystem::workspace_runtime::WorkspaceRuntime`，并注入它使用的
+  `LocalCheckout` 与 `LocalForge`；缓存本身只依赖 Git 与 Forge 端口
+  （[ADR-068](../decisions/workspace/adr-068-workspace-runtime-summaries.md)、
+  [ADR-1190](../decisions/workspace/adr-1190-workspace-runtime-through-ports.md)）。
+- 当前 PR 的完整结果由运行时缓存持有。后台轮询和 `checkout.pr.status.request` 在同一处更新目录摘要与推送，
+  主动查询在返回前写入。首次加载面板可以传 `preferCached: true`，按规范化目录、分支、HEAD 和远端匹配，
+  复用未失效且不足 30 秒的成功结果或共用正在读取的结果。手动刷新、重连、操作后重新查询和未传该字段的
+  旧客户端直接查询 Forge。相同结果的提前刷新不推迟后台轮询。成功写入使旧观测失效，较早开始的读取
+  不能覆盖新结果。临时错误保留同一 Git 身份下的上次成功摘要，确认没有 PR 则清除
+  （[ADR-1129](../decisions/workspace/adr-1129-shared-checkout-pr-status.md)）。
 - 缓存按规范化 cwd 最多保留 1024 项。Git 与 Forge 各最多两个后台 worker，按 FIFO 读取；超过 5 秒
   无人请求的排队任务跳过，没有读者时不刷新
   （[ADR-068](../decisions/workspace/adr-068-workspace-runtime-summaries.md)）。
@@ -282,7 +342,7 @@ Workspace 是 Project 之下的一个具体工作目录：仓库的主 checkout�
   按记录的 `workspaceId` 写入 `AgentSessionSpec.workspace_id`，不随 Agent 持久化；adapter 在会话进程上
   调用 `provider_native::workspace::export`，宿主的值优先于调用方的环境覆盖
   （[ADR-344](../decisions/workspace/adr-344-agent-workspace-id-environment.md)）。
-- 该变量只用于定位，不是凭据：MCP 调用仍按 `X-Ait-Agent-Id` 与 MCP 令牌鉴别调用者。
+- 该变量只用于定位，不是凭据：MCP 调用仍按凭据（主机凭据下再加 `X-Ait-Agent-Id`）鉴别调用者。
 
 ## 沙箱
 
@@ -311,10 +371,18 @@ Workspace 是 Project 之下的一个具体工作目录：仓库的主 checkout�
   `supports_write_confinement` 时拒绝启动；目前声明支持的有 Claude Code、Codex、Pi、Oh My Pi、
   OpenCode、MiniMax Code、Antigravity（[ADR-215](../decisions/workspace/adr-215-sandboxed-worktree-isolation.md)、
   [ADR-311](../decisions/providers/adr-311-antigravity-worktree-sandbox.md)）。
-- `provider_native::sandbox::command` 是唯一平台接缝：macOS 用 `/usr/bin/sandbox-exec -p` 加内联
-  profile，Linux 用 `/usr/bin/bwrap`（需支持 `--disable-userns`），其他平台返回 `Unavailable`。
+- `provider_native::sandbox::command` 构造平台命令，适配器配置完命令后用 `sandbox::spawn` 启动。
+  macOS 用 `/usr/bin/sandbox-exec -p` 加内联 profile，Linux 用 `/usr/bin/bwrap`（需支持
+  `--disable-userns`），其他平台返回 `Unavailable`。Linux 的 `--die-with-parent` 绑定创建进程的
+  线程。daemon 用[常驻线程](../../crates/provider/native/src/sandbox/linux/launcher.rs)启动
+  bubblewrap，避免 Tokio 回收空闲线程时中断会话，同时保留 daemon 退出时的进程清理。
   任何失败都不退化为不受限运行（[ADR-215](../decisions/workspace/adr-215-sandboxed-worktree-isolation.md)、
   [ADR-223](../decisions/workspace/adr-223-linux-worktree-sandbox.md)）。
+- 沙箱化进程还禁止读取 daemon 数据目录，包括 `local-api.token`、Bot 与 Hub 凭据和 Timeline 数据库；
+  `worktrees`、`uploads`、`agents/provider-images` 与 `notepads` 四个用户内容子树保持可读，隐藏树内的可写目录也
+  自动可读。daemon 把数据目录注入 `AgentManager`，macOS 追加 `file-read*` 拒绝与例外放行，Linux 用
+  `--tmpfs` 或 `--ro-bind /dev/null` 遮盖其余条目，隐藏区域中的符号链接使启动失败
+  （[ADR-1143](../decisions/workspace/adr-1143-sandbox-daemon-state-read-boundary.md)）。
 - `domain::workspace::sandbox::WritePolicy::worktree` 允许写 worktree、私有与公共 Git 目录，并保持
   `.git` 指针、公共 `config`/`hooks`/`config.worktree`、私有 `config.worktree` 与 `commondir` 只读。
   公共目录的 `worktrees` 与 `modules` 整体只读，因为其他检出的配置、hooks 与 `commondir` 指针在那里；
@@ -329,8 +397,10 @@ Workspace 是 Project 之下的一个具体工作目录：仓库的主 checkout�
 - 只读 Workspace 中的 MCP 调用者只能使用只读工具、写 daemon 协作记录的工具，以及作用于自身
   Workspace 内 Agent 的工具；终端、脚本、Workspace 与 Schedule 的创建和修改被拒绝，Provider 查询工具
   不能指定 `cwd`。沙箱化 worktree 和
-  只读 Workspace 的调用者都不能调用其他主机。两者都按 `X-Ait-Agent-Id` 判断，不是权限边界
-  （[ADR-340](../decisions/workspace/adr-340-read-only-workspace-isolation.md)）。
+  只读 Workspace 的调用者都不能调用其他主机。两者都按调用者 Agent 判断：注入的 Agent 令牌确定调用者，
+  主机凭据下由 `X-Ait-Agent-Id` 指明，不是权限边界
+  （[ADR-340](../decisions/workspace/adr-340-read-only-workspace-isolation.md)、
+  [ADR-1080](../decisions/daemon/adr-1080-per-agent-mcp-tokens.md)）。
 - 受限会话中 Codex sandbox 固定为 `danger-full-access`，Claude Code 合并 `sandbox.enabled: false`，
   Antigravity 传入 `--settings {"enableTerminalSandbox":false}`，以避免嵌套沙箱失败；写入边界由外层沙箱提供
   （[ADR-215](../decisions/workspace/adr-215-sandboxed-worktree-isolation.md)、
@@ -352,13 +422,71 @@ Workspace 是 Project 之下的一个具体工作目录：仓库的主 checkout�
 - `write` 的 `replace`（默认）要求 `expected` 等于当前 `revision`（记事本为空时可省略），允许空文本；`append` 在末尾追加一段并由服务端写入
   `[作者 · 时间]`，不需要 `expected`。修订号不符或写入后超过 256 KiB 返回 `accepted: false`、`error` 与当前 `revision`。
   写入以临时文件加重命名完成，重命名前发现文件已被别人改动时按新的内容重新决定。
-- 作者为可选的 `author`，缺省为 `user`，只用于 `append` 的署名；MCP 层按凭据或 `X-Ait-Agent-Id` 填写，主机凭据下只是说明而不是身份证明。
+- 作者为可选的 `author`，缺省为 `user`，只用于 `append` 的署名；MCP 层按凭据填写，主机凭据下取 `X-Ait-Agent-Id`，只是说明而不是身份证明。
 - 访客按 Workspace 分享使用这两个方法，请求中的 `author` 被移除；访客的 `fs.explorer.request`、`fs.file.subscribe.request` 与
   `fs.file.write.request` 还可以把所分享 Workspace 的记事本目录作为 `cwd`。Bot 作用域内两个工具总是可用，受限于外部对话的调用者除外，
   见 [Bot 规格](bot.md#工具分组与模式上限)；工具见 [MCP 手册](../operations/mcp.md#workspace-记事本)。
 - 客户端提供一个由 `experimentalFeatures` 开关保护的 `notebook` Workspace tab，每个 Workspace 最多一个，tab 布局保留在客户端。
   它用 `get` 取得记事本文件的位置，然后用与打开文件相同的文件面板打开它：实时更新、带条件的保存、冲突提示和 Markdown 预览都来自文件面板。
   Web 与桌面端默认进入编辑，原生移动端的文件面板没有编辑器，只显示渲染后的预览。主机没有 `workspaceNotepad` 特性时提示需要更新主机。
+
+## 存储占用
+
+Host 按请求测量每个未归档 Workspace 的目录占用，客户端在主机设置的“存储”分区按大小列出并从列表归档
+（[ADR-1195](../decisions/workspace/adr-1195-workspace-storage-usage.md)）。
+
+- `workspace.storage.scan.request` 启动一次扫描，`workspace.storage.get.request` 只读取；参数都是空对象，都立即返回同一份快照：
+  `state`（`idle`、`scanning`、`complete`）、`startedAt`、`completedAt` 与 `entries`。已有扫描在运行时 `scan` 不再启动，返回正在
+  运行的那一次；没有未归档的 Workspace 时直接返回 `complete`。两个方法归 `metadata` 的 `worktrees` 能力组，由独立的
+  `WorkspaceStorage` 服务实现：它自己持有登记表与托管 worktree 的句柄，不等待创建 worktree 时持有的 `Worktrees` 锁。
+- 每个条目对应扫描开始时未归档的一个 Workspace，按登记顺序排列：`workspaceId`、`path`（`worktreeRoot`，没有时为 `cwd`；
+  Git checkout 的路径是解析后的根目录，可能与 `workspaceDirectory` 不同）、`reclaimPath`、`status`（`pending`、`measured`、
+  `missing`、`failed`）、仅在 `measured` 时存在的 `bytes`，以及 `truncated`。扫描开始后归档的 Workspace 仍留在快照里，由客户端
+  按自己的 Workspace 列表过滤。
+- `reclaimPath` 是归档会删除的目录，来自归档使用的同一个归属判断（`archive_ownership` 的根目录）；归档从不删除文件时为 `null`
+  （用户自己的 checkout、自建的 worktree 或普通目录）。托管 worktree 是它自己的目录，与 `path` 逐字节相同；super workspace 以及
+  `cwd` 在 super workspace 目录之内的 Workspace 是整个 super workspace 目录，后者因此是 `path` 的上级目录，即使 super workspace
+  记录本身已经归档、不在快照里。归档会删除同一个目录的条目带有相同的字符串，客户端据此分组，不访问文件系统；几条记录对同一个
+  会被删除的目录写法不同（例如经过符号链接）时，它们的 `path` 也统一成其中第一条的写法，只在同一次扫描内保证一致。它不保证归档这一个
+  Workspace 就释放空间：目录在最后一个引用它的未归档 Workspace 归档之后才删除（见[登记与生命周期](#登记与生命周期)）。
+  协议要求这个字段必须出现，缺失的条目被客户端拒绝，避免把“缺字段”读成“文件会保留”。
+- 测量口径与 `du` 相同：Unix 上累加已分配的块（`st_blocks × 512`），硬链接的文件只计一次，不跟随目录之下的符号链接
+  （`path` 自身是链接时解析），不进入其他文件系统，读不出的子目录跳过；其他平台累加文件长度。APFS 上的写时复制克隆按完整
+  大小计入，删除后实际释放的空间可能更少。一个目录最多访问 4,000,000 个条目，超出时 `truncated: true`，`bytes` 是下限。
+- 多个 Workspace 共用同一个 `path` 时只遍历一次，各条目报告同一个值；一个 `path` 在另一个之内（在 super workspace 目录里
+  打开的 Workspace）时两个条目各自报告完整大小。汇总因此不能对各行求和：按不同的路径计数，并去掉位于另一个路径之内的。
+- 遍历在 `Runtime::tasks` 跟踪的阻塞线程上进行，同时最多 4 个目录，不占短任务额度，期间不持有任何服务锁；`get` 不取任务
+  额度，`scan` 只在读取登记表和归属时排队一个额度。daemon 排空时遍历在 256 个条目之内停止，快照停在 `scanning`。结果只保存在
+  内存里：daemon 重启后回到 `idle`，不写盘，也不发事件，客户端在 `scanning` 期间轮询 `get`。
+- 两个方法的访客目标都是 `Legacy`，只有整机操作者可用，按 Workspace 或 Project 分享的访客看不到所有 Workspace 的路径和大小。
+  不新增 `features` 字符串：客户端在两个方法名都被声明、且自己不是受限访客时得出 `workspaceStorage`；主机没有声明这两个方法时
+  提示更新主机，受限访客看到的说明见本节最后一条。
+  SDK 把它们放在拆分连接的第五条连接上，因为前四条已用满每条连接 64 个能力的预算。没有对应的 MCP 工具。
+- 客户端的“存储”分区（`/settings/hosts/<serverId>/storage`）进入时读取上一次结果，点击后才开始扫描，扫描期间每秒读取一次。
+  列表从大到小排列，尚在测量的排在其后，目录不存在或读不出的排在最后；归档不会删除文件的行照常列出并标明。
+- 这个页面上的每一次归档都先确认一次，不沿用侧边栏“干净的 worktree 直接归档”的规则：行被归档后下面的行上移，第二次点击会落在
+  另一个 Workspace 上，所以单行归档的确认以 Workspace 名称为标题，并写明会删除的目录与释放的大小，不删除文件时也确认。扫描期间
+  大小陆续到达会让行重新排序，这期间选择与批量归档不可用，单行归档仍然可用，因此一次不结束的扫描不会挡住归档。一次归档进行中
+  不再开始另一次。
+- 批量归档只确认一次，然后逐个发送 `workspace.archive.request`，因为每条连接的请求队列容不下一次突发，失败的行保持选中。
+  `reclaimPath` 为 `null` 的行先发送：先归档外层的托管 worktree 时它仍被里面的 Workspace 引用而保留，之后再没有 Workspace 会
+  删除它。出于同样的原因，里面的 Workspace 归档失败后，外层的行不再发送，与失败的行一起报告为未归档。
+- 客户端按“会删除哪些目录”来措辞，不按大小：一个 `reclaimPath` 在所有引用它的 Workspace（同一 `reclaimPath` 或 `path` 在其内的
+  行，以及扫描之后才出现、`workspaceDirectory` 在其内的 Workspace）都被选中时算作删除。目录没有测出大小时仍然说明会删除、大小
+  未知；被截断或只测到其中一部分时写成“超过”。扫描时不存在（`missing`）的目录不计入释放的大小，但仍然提示：归档时它若已经
+  回来（例如扫描期间拔掉的磁盘），Host 照样删除。未提交的更改对所有可能被删除的目录提示，不看 Workspace 的种类。
+- “不会删除任何文件”只在 `reclaimPath` 为 `null` 时说，因为那是 Host 自己的归属判断。客户端认为目录仍被其他 Workspace 占用时
+  只说“只要这些 Workspace 还在其中，目录就保留，否则归档会删除它”，不作保证（单行归档列出它们的名字，批量归档列出这些目录）：客户端按文本比较路径，Host 按
+  解析后的路径和自己的登记表判断，两者可以不一致（经符号链接打开的 Workspace 实际位于目录之外，或另一个客户端刚归档了最后
+  一个占用者），而且不一致时 Host 会删除。
+- 提交是否保留取决于它在哪里：worktree 里分支上的提交留在所属的仓库，未推送的也不算丢失；游离 HEAD 上的提交在 worktree 删除
+  后没有引用，确认因此只对“分支上的提交”作保证。`local_checkout` 是自带 `.git` 的独立仓库，它在会被删除的目录里时，确认写明它
+  连同全部提交一并删除，包括从未推送的。会被删除的目录不只是这一行自己的 worktree 时（打开在 super workspace 目录上的普通
+  Workspace、`path` 在 `reclaimPath` 之下的行，或里面还有别的 checkout 的 worktree），确认写明目录里的所有内容都会删除，包括
+  每个 worktree 及其未提交的更改和克隆在其中的仓库及其提交，因为客户端看不到其他成员的更改，也看不到没有作为 Workspace 打开的
+  内容。super workspace 自己的行在这句之后再接侧边栏的文案，列出成员项目。
+- 按 Project 或 Workspace 分享的访客看到“仅整机操作者可见”的说明而不是“更新主机”；客户端的 Workspace 列表尚未加载完时不显示
+  “没有 Workspace”，扫描之后新增的 Workspace 以一行提示说明需要重新计算。
 
 ## 定时任务归属
 

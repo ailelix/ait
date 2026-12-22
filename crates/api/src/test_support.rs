@@ -5,24 +5,19 @@ use std::sync::Arc;
 
 use domain::workspace::records::PersistedWorkspaceRecord;
 use domain::workspace::registry::{WorkspaceMutationContext, generate_workspace_id};
-use filesystem::git::local::provisioning::LocalDirectorySource;
-use metadata::directory::service::directory::{Directory, DirectoryDependencies};
-use metadata::notepad::service::WorkspaceNotepads;
 use model::share::{Accepted, Outcome, ResourceKind, Visitor};
 use model::workspace::registry::WorkspaceRegistry;
-use persistence::storage::notepad::FileNotepadStore;
-use persistence::storage::project_config::LocalProjectConfigStore;
-use persistence::storage::project_icon::LocalProjectIconStore;
-use persistence::storage::registry::{FileBackedProjectRegistry, FileBackedWorkspaceRegistry};
+use persistence::storage::registry::FileBackedWorkspaceRegistry;
 use serde_json::json;
 use uuid::Uuid;
 
-use crate::{Api, Services};
+use crate::Api;
+use crate::testing::{self, Registries};
 
 pub(crate) const TOKEN: &str = "in-process-test-token-at-least-32-characters";
 
 /// An API whose directory holds two projects in separate directories and whose notepad files
-/// are kept under `notepads` in the fixture root. The shared project
+/// are kept under [`Workspaces::notepads`]. The shared project
 /// owns the `shared` workspace at its root and a `sibling` workspace outside its root, the
 /// way managed worktrees live; the other project owns the `other` workspace.
 pub(crate) struct Workspaces {
@@ -34,6 +29,8 @@ pub(crate) struct Workspaces {
     pub(crate) project: String,
     pub(crate) other_project: String,
     pub(crate) group: Uuid,
+    /// The directory's own registry handle, for records no creation path writes in a test.
+    registry: FileBackedWorkspaceRegistry,
 }
 
 impl Workspaces {
@@ -44,17 +41,9 @@ impl Workspaces {
             std::fs::create_dir(root.path().join(name)).unwrap();
         }
         let registry = root.path().join("registry");
-        let workspaces = FileBackedWorkspaceRegistry::new(registry.join("workspaces.json"));
-        let directory = Directory::new(DirectoryDependencies {
-            projects: Box::new(FileBackedProjectRegistry::new(
-                registry.join("projects.json"),
-            )),
-            workspaces: Box::new(workspaces.clone()),
-            source: Box::new(LocalDirectorySource),
-            config_store: Box::new(LocalProjectConfigStore),
-            icon_store: Box::new(LocalProjectIconStore::new(registry.join("icons"))),
-            server_id: "test-server".into(),
-        });
+        let registries = Registries::new(&registry);
+        let workspaces = registries.workspaces.clone();
+        let directory = testing::directory(&registry, &registries);
         // Register canonical paths so macOS temp directories under the `/var` symlink match.
         let base = root.path().canonicalize().unwrap();
         let path = |name: &str| base.join(name).to_str().unwrap().to_owned();
@@ -75,23 +64,14 @@ impl Workspaces {
         workspaces
             .upsert(&sibling, WorkspaceMutationContext::default())
             .unwrap();
-        let mut api = Api::new(
+        let api = Api::new(
             address,
             "test-server".into(),
             "instance".into(),
             TOKEN.into(),
-            Services::default(),
+            testing::services_with(&root.path().join("services"), &registries, directory),
         )
         .unwrap();
-        let state = Arc::get_mut(&mut api.shared).unwrap();
-        let metadata = Arc::get_mut(&mut state.metadata).unwrap();
-        metadata.directory = Some(crate::shared_service(directory));
-        metadata.workspace_notepads = Some(crate::shared_service(WorkspaceNotepads::new(
-            Arc::new(FileNotepadStore::new(root.path().join("notepads"))),
-            Box::new(FileBackedWorkspaceRegistry::new(
-                registry.join("workspaces.json"),
-            )),
-        )));
         Self {
             root,
             api,
@@ -101,12 +81,31 @@ impl Workspaces {
             project: shared.project_id,
             other_project: other.project_id,
             group: Uuid::new_v4(),
+            registry: workspaces,
         }
+    }
+
+    /// Rewrite the stored record of workspace `id` with `update`.
+    pub(crate) fn update_workspace(
+        &self,
+        id: &str,
+        update: &dyn Fn(&PersistedWorkspaceRecord) -> PersistedWorkspaceRecord,
+    ) {
+        self.registry.update(id, update).unwrap().unwrap();
     }
 
     /// Canonical directory of `name` below the fixture root.
     pub(crate) fn path(&self, name: &str) -> std::path::PathBuf {
         self.root.path().join(name).canonicalize().unwrap()
+    }
+
+    /// Where the notepad files of every workspace are kept.
+    pub(crate) fn notepads(&self) -> std::path::PathBuf {
+        self.root
+            .path()
+            .join("services")
+            .join("data")
+            .join("notepads")
     }
 
     /// Canonical directory of the shared workspace and root of the shared project.
@@ -120,8 +119,6 @@ impl Workspaces {
             .shared
             .metadata
             .directory
-            .as_ref()
-            .unwrap()
             .lock()
             .unwrap()
             .archive_workspace(id, "2026-10-30T01:00:00Z")
@@ -163,12 +160,14 @@ impl Workspaces {
         Visitor {
             user_id: Uuid::new_v4(),
             display_name: Some("Guest".into()),
+            owner_id: None,
+            client: None,
             username: None,
             group_id: Some(self.group),
             share_id,
             resource_kind: kind,
             resource_key: key.to_owned(),
-            permission: "operate".into(),
+            permission: model::share::ShareRole::Operate,
         }
     }
 }

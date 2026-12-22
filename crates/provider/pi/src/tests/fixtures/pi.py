@@ -54,6 +54,8 @@ thinking_rejected = False
 control_conflict = False
 model = {'provider': 'fixture', 'id': 'model', 'name': 'Fixture Model', 'input': ['text', 'image'],
          'reasoning': scenario != 'no-reasoning'}
+if scenario == 'text-only-model':
+    model['input'] = ['text']
 thinking = 'medium'
 if scenario == 'low-thinking':
     thinking = 'low'
@@ -598,6 +600,11 @@ for line in stdin_lines:
         # Fast native events may precede the admission response.
         emit({'type': 'agent_start'})
         response(command, {'disposition': 'started'})
+        if text == 'stream-flood':
+            emit({'type': 'message_start', 'message': {'role': 'assistant'}})
+            for _ in range(150):
+                emit({'type': 'message_update', 'assistantMessageEvent': {'type': 'text_delta', 'contentIndex': 0, 'delta': 'x'}})
+            continue
         if text == 'frame-boundary':
             record = json.dumps({'type': 'entry_appended'})
             sys.stdout.write(record + ' ' * (2 * 1024 * 1024 - len(record) - 1) + '\n')
@@ -627,12 +634,28 @@ for line in stdin_lines:
         if scenario == 'control-notices':
             for _ in range(300):
                 emit({'type': 'extension_ui_request', 'method': 'notify', 'message': 'notice'})
+        if scenario == 'abort-flood':
+            emit({'type': 'message_start', 'message': {'role': 'assistant'}})
+            for _ in range(150):
+                emit({'type': 'message_update', 'assistantMessageEvent': {'type': 'text_delta', 'contentIndex': 0, 'delta': 'x'}})
         if running:
             running = False
             emit({'type': 'tool_execution_end', 'toolCallId': 'pending', 'toolName': 'bash', 'result': {}, 'isError': True})
         emit({'type': 'agent_end', 'messages': []})
         emit({'type': 'agent_settled', 'aborted': True})
         response(command)
+    elif kind == 'steer':
+        message = command['message']
+        if message == 'steer-reject':
+            response(command, success=False, error='steer rejected')
+            continue
+        disposition = 'handled' if message == 'steer-handled' else 'queued'
+        response(command, {'disposition': disposition})
+        if message == 'steer-finish':
+            emit({'type': 'message_start', 'message': {'role': 'assistant'}})
+            emit({'type': 'message_end', 'message': {'role': 'assistant',
+                 'content': [{'type': 'text', 'text': 'Steered'}], 'stopReason': 'stop'}})
+            emit({'type': 'agent_settled', 'aborted': False})
     elif kind == 'fork':
         fork(command)
     elif kind == 'extension_ui_response':

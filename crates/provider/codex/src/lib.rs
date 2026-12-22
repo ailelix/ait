@@ -23,6 +23,7 @@ mod subagents;
 mod terminal;
 #[cfg(all(unix, any(test, feature = "test-support")))]
 pub mod testing;
+mod timing;
 mod transport;
 mod user_images;
 mod voice_transcript;
@@ -238,22 +239,22 @@ impl CodexClient {
                 let native = native_config(&mut transport, &spec.config, &spec.cwd).await?;
                 launch_params(&mut params, spec, confined, native);
             }
-            let response = if method == "thread/resume" {
-                native_sessions::resume(&mut transport, params).await?
-            } else {
-                transport.request(method, params).await?
-            };
+            let (response, replaced) =
+                native_sessions::open_thread(&mut transport, method, params, resume).await?;
             sandbox.observe(&response);
             let id = native_sessions::text(&response["thread"], "id")?.to_owned();
-            if resume.is_some_and(|(handle, _)| handle.session_id != id) {
+            if !replaced && resume.is_some_and(|(handle, _)| handle.session_id != id) {
                 return Err(AgentSessionError::Failed);
             }
+            // A resumed session has started no turn either, so its handle keeps saying so.
+            let unsaved =
+                replaced || resume.is_none_or(|(handle, _)| native_sessions::unsaved(handle));
             let info = runtime_info(&response, &id, spec);
-            Ok((id, info, history, sandbox))
+            Ok((id, info, history, sandbox, unsaved))
         }
         .await;
         match result {
-            Ok((id, info, history, sandbox)) => {
+            Ok((id, info, history, sandbox, unsaved)) => {
                 if history {
                     transport.close().await?;
                 }
@@ -265,6 +266,8 @@ impl CodexClient {
                     voice_timeline: realtime_timeline::Timeline::default(),
                     sandbox,
                     active_turn: None,
+                    stop: Stop::Idle,
+                    unsaved,
                     last_message: None,
                     last_failure: None,
                     history,
@@ -287,6 +290,7 @@ impl CodexClient {
                     manual_compactions: 0,
                     pending_goal_start: false,
                     requests: provider_native::usage::requests::CodexRequests::default(),
+                    timing: timing::ContentTiming::default(),
                     child_requests: std::collections::BTreeMap::new(),
                     prediction: prediction::Prediction::new(spec.prompt_suggestions && !history),
                     config: spec.config.clone(),
@@ -313,6 +317,10 @@ impl AgentClient for CodexClient {
         Ok(Box::new(
             side_questions::Runner::open(client, spec.clone()).await?,
         ))
+    }
+
+    fn supports_mcp_isolation(&self) -> bool {
+        true
     }
 
     fn supports_agent_mcp(&self) -> bool {
@@ -410,7 +418,7 @@ impl AgentClient for CodexClient {
     fn settings(&self, config: &StoredAgentConfig) -> Value {
         json!({"availableModes":self.modes(),"features":self.features(config),
             "capabilities":{"supportsDynamicModes":true,"supportsRewindConversation":true,"supportsMcpServers":true,"computerUseConfigured":provider_native::configuration::computer_use_configured(config),
-                "supportsRealtimeVoice":cfg!(feature = "voice"),"supportsStreaming":true,"supportsReasoningStream":true,"supportsSessionListing":true}})
+                "supportsRealtimeVoice":cfg!(feature = "voice"),"supportsStreaming":true,"supportsReasoningStream":true,"supportsSessionListing":true,"supportsSteer":true}})
     }
 
     async fn draft_features(
@@ -589,6 +597,33 @@ impl AgentClient for CodexClient {
         self.discover_native(cwd).await
     }
 
+    fn supports_history_pages(&self) -> bool {
+        true
+    }
+
+    async fn history_page(
+        &self,
+        handle: &AgentPersistenceHandle,
+        cwd: &str,
+        older: Option<&str>,
+    ) -> Result<provider_core::ports::native_history::HistoryPage, AgentSessionError> {
+        if handle.provider != "codex" {
+            return Err(AgentSessionError::Unavailable);
+        }
+        let (mut history, next) = self
+            .inspect_window(handle, cwd, realtime_history::Read::Page(older))
+            .await?;
+        restore_annotations(
+            handle,
+            &mut history.entries,
+            older.is_some() || next.is_some(),
+        )?;
+        Ok(provider_core::ports::native_history::HistoryPage {
+            entries: history.entries,
+            older: next,
+        })
+    }
+
     async fn history(
         &self,
         handle: &AgentPersistenceHandle,
@@ -597,21 +632,8 @@ impl AgentClient for CodexClient {
         if handle.provider != "codex" {
             return Err(AgentSessionError::Unavailable);
         }
-        let mut entries = self.read_history(&handle.session_id, cwd).await?;
-        provider_native::notes::Notes::restore(
-            handle
-                .metadata
-                .as_ref()
-                .and_then(|metadata| metadata.get("controlNotes")),
-        )?
-        .history(&mut entries);
-        async_questions::Questions::restore(
-            handle
-                .metadata
-                .as_ref()
-                .and_then(|metadata| metadata.get("asyncQuestions")),
-        )?
-        .history(&mut entries)?;
+        let mut entries = self.read_history(handle, cwd).await?;
+        restore_annotations(handle, &mut entries, false)?;
         Ok(entries)
     }
 
@@ -638,7 +660,7 @@ impl AgentClient for CodexClient {
         if handle.provider != "codex" {
             return Err(AgentSessionError::Unavailable);
         }
-        let mut history = self.inspect_native(&handle.session_id, cwd).await?;
+        let mut history = self.inspect_native(handle, cwd).await?;
         if let Some(plan) = plans::Plan::restore(
             handle
                 .metadata
@@ -695,6 +717,9 @@ struct CodexSession {
     realtime: Option<realtime::Realtime>,
     voice_timeline: realtime_timeline::Timeline,
     active_turn: Option<String>,
+    stop: Stop,
+    /// The thread has had no turn, so Codex has not saved it ([`native_sessions::UNSAVED`]).
+    unsaved: bool,
     last_message: Option<String>,
     last_failure: Option<String>,
     history: bool,
@@ -716,6 +741,7 @@ struct CodexSession {
     pending_goal_start: bool,
     /// Live per-request usage deduplicated by the thread's running token total.
     requests: provider_native::usage::requests::CodexRequests,
+    timing: timing::ContentTiming,
     /// Live per-request usage of each sub-agent thread, keyed by its thread id.
     child_requests:
         std::collections::BTreeMap<String, provider_native::usage::requests::CodexRequests>,
@@ -789,6 +815,9 @@ impl CodexSession {
         }
         self.last_anchor.clone_from(&self.active_turn);
         self.active_turn = None;
+        if self.stop != Stop::Retired {
+            self.stop = Stop::Idle;
+        }
         self.permissions
             .retain(|_, pending| pending.request["input"]["threadId"] != self.id);
         let queued = std::mem::take(&mut self.stream.events);
@@ -874,7 +903,8 @@ impl CodexSession {
         &mut self,
         config: &StoredAgentConfig,
     ) -> Result<(), AgentSessionError> {
-        if self.config.provider_options == config.provider_options
+        if self.stop != Stop::Retired
+            && self.config.provider_options == config.provider_options
             && self.config.mcp_servers == config.mcp_servers
             && self.config.tool_policy == config.tool_policy
             && self.config.system_prompt == config.system_prompt
@@ -886,6 +916,15 @@ impl CodexSession {
         if self.realtime.is_some() {
             return Err(AgentSessionError::Rejected);
         }
+        self.relaunch(config).await
+    }
+
+    /// Start a new app-server and resume this thread in it under `config`.
+    ///
+    /// # Errors
+    /// Returns the close, launch or resume failure; the session then has no app-server and a
+    /// retired one stays retired, so the next prompt tries again.
+    async fn relaunch(&mut self, config: &StoredAgentConfig) -> Result<(), AgentSessionError> {
         if let Some(mut transport) = self.transport.take() {
             transport.close().await?;
         }
@@ -926,12 +965,79 @@ impl CodexSession {
             return Err(error);
         }
         self.transport = Some(transport);
+        self.stop = Stop::Idle;
         // The new process may restart the thread's running total; ledger ids stay idempotent.
         self.requests = provider_native::usage::requests::CodexRequests::default();
         self.child_requests.clear();
         self.prediction.reset_transport();
         Ok(())
     }
+
+    /// Bring back the app-server a stop retired, for work that does not start a turn.
+    ///
+    /// # Errors
+    /// Returns the launch or resume failure of [`Self::relaunch`].
+    async fn revive(&mut self) -> Result<(), AgentSessionError> {
+        if self.stop != Stop::Retired {
+            return Ok(());
+        }
+        let config = self.config.clone();
+        self.relaunch(&config).await
+    }
+
+    /// Settle the active turn as cancelled without its native terminal event, closing the
+    /// app-server that did not deliver one.
+    ///
+    /// The thread stays saved in Codex; [`Self::relaunch`] resumes it before the next prompt.
+    ///
+    /// # Errors
+    /// Returns an error when the process exit cannot be confirmed; polling then fails the turn.
+    async fn retire_turn(&mut self, turn: &str) -> Result<(), AgentSessionError> {
+        tracing::warn!(
+            provider = "codex",
+            operation = "interrupt",
+            "Codex turn did not settle after its interruption; closing its app-server"
+        );
+        if let Some(transport) = &mut self.transport {
+            transport.close().await?;
+        }
+        self.transport = None;
+        self.stop = Stop::Retired;
+        self.realtime = None;
+        self.voice_timeline = realtime_timeline::Timeline::default();
+        self.pending_goal_start = false;
+        // Requests and sub-agents of the closed process can no longer be answered or observed.
+        let resolved = std::mem::take(&mut self.permissions).into_keys();
+        self.stream
+            .events
+            .extend(resolved.map(AgentTurnEvent::PermissionResolved));
+        self.children.stopped();
+        self.terminal = terminal::Terminal::default();
+        let settled = json!({"turn":{"id":turn,"status":"interrupted"}});
+        if let Some(event) = self.finish_turn(&settled)? {
+            self.stream.events.push_front(event);
+        }
+        Ok(())
+    }
+}
+
+/// How long a stopped turn may stay unsettled before another stop closes its app-server.
+///
+/// Codex answers `turn/interrupt` once it has aborted the turn, so the terminal notification
+/// normally arrives with the answer and a repeated stop inside this window only repeats the
+/// interruption.
+const STOP_GRACE: Duration = Duration::from_secs(2);
+
+/// How far stopping the active turn has gone.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Stop {
+    /// No stop of the active turn was answered, or no turn is active.
+    Idle,
+    /// The first stop of the active turn was answered at this time, whatever the answer.
+    Answered(tokio::time::Instant),
+    /// A stop closed the app-server of a turn that would not settle; the next native request
+    /// starts a new one and resumes this thread in it.
+    Retired,
 }
 
 #[async_trait::async_trait]
@@ -940,6 +1046,7 @@ impl AgentSession for CodexSession {
         &mut self,
         endpoint: model::realtime::Endpoint,
     ) -> Result<(), AgentSessionError> {
+        self.revive().await?;
         self.open_realtime(endpoint).await
     }
 
@@ -1011,6 +1118,7 @@ impl AgentSession for CodexSession {
         &mut self,
         prompt: &provider_core::protocol::prompt::AgentPrompt,
     ) -> Result<(), AgentSessionError> {
+        self.revive().await?;
         self.execute_command(prompt).await
     }
     fn subagents(&self) -> Vec<provider_core::ports::controls::NativeSubagent> {
@@ -1080,7 +1188,11 @@ impl AgentSession for CodexSession {
     }
 
     async fn runtime_info(&mut self) -> Result<StoredAgentRuntimeInfo, AgentSessionError> {
-        if self.client.goals() && self.active_turn.is_none() && !self.history {
+        if self.client.goals()
+            && self.active_turn.is_none()
+            && !self.history
+            && self.stop != Stop::Retired
+        {
             let response = self
                 .transport
                 .as_mut()
@@ -1110,6 +1222,9 @@ impl AgentSession for CodexSession {
         if !self.plan_updates.is_empty() {
             metadata.insert("planUpdates".to_owned(), json!(self.plan_updates));
         }
+        if self.unsaved {
+            metadata.insert(native_sessions::UNSAVED.to_owned(), json!(true));
+        }
         Some(AgentPersistenceHandle {
             provider: "codex".to_owned(),
             session_id: self.id.clone(),
@@ -1138,6 +1253,10 @@ impl AgentSession for CodexSession {
             config,
         )
         .await
+    }
+
+    fn accepts_images(&self) -> bool {
+        !self.history
     }
 
     async fn start_input(
@@ -1192,6 +1311,8 @@ impl AgentSession for CodexSession {
         self.dismiss_plan_for(prompt)?;
         self.latest_plan = None;
         self.active_turn = Some(id.clone());
+        self.stop = Stop::Idle;
+        self.unsaved = false;
         if config.model.is_some() {
             self.info.model.clone_from(&config.model);
         }
@@ -1259,20 +1380,37 @@ impl AgentSession for CodexSession {
         if self.active_turn.as_deref() != Some(turn_id) {
             return Err(AgentSessionError::Failed);
         }
-        self.transport
+        // An earlier stop was answered and the turn is still open after the grace period:
+        // asking again would not settle it.
+        if matches!(self.stop, Stop::Answered(answered) if answered.elapsed() >= STOP_GRACE) {
+            return self.retire_turn(turn_id).await;
+        }
+        let interrupted = self
+            .transport
             .as_mut()
             .ok_or(AgentSessionError::Failed)?
             .request(
                 "turn/interrupt",
                 json!({"threadId":self.id,"turnId":turn_id}),
             )
-            .await?;
-        Ok(())
+            .await;
+        match interrupted {
+            // The request closed its app-server (no answer in time, or the process is gone),
+            // so no terminal notification can follow: the stop settles the turn itself.
+            Err(AgentSessionError::Failed) => self.retire_turn(turn_id).await,
+            answer => {
+                if self.stop == Stop::Idle {
+                    self.stop = Stop::Answered(tokio::time::Instant::now());
+                }
+                answer.map(drop)
+            }
+        }
     }
 
     fn poll_turn(&mut self) -> Result<Option<AgentTurnEvent>, AgentSessionError> {
         if self.transport.is_none() {
-            return Ok(None);
+            // A retired app-server leaves the events that settled its turn.
+            return Ok(self.stream.events.pop_front());
         }
         // Bound per-session work so an output-heavy provider cannot starve other Agents.
         for _ in 0..128 {
@@ -1337,9 +1475,10 @@ impl AgentSession for CodexSession {
                 .get("turnId")
                 .or_else(|| params.pointer("/turn/id"))
                 .and_then(Value::as_str);
-            if self.active_turn.is_none() || turn_id != self.active_turn.as_deref() {
+            let Some(turn) = turn_id.filter(|id| Some(*id) == self.active_turn.as_deref()) else {
                 continue;
-            }
+            };
+            self.timing.observe(turn, method, &message);
             if method == "error" {
                 if let Some(notice) = self.observe_turn_error(params, turn_id) {
                     return Ok(Some(notice));
@@ -1381,6 +1520,7 @@ impl AgentSession for CodexSession {
             transport.close().await?;
         }
         self.transport = None;
+        self.stop = Stop::Idle;
         self.realtime = None;
         self.active_turn = None;
         self.permissions.clear();
@@ -1514,4 +1654,29 @@ fn plan_updates(saved: Option<&Value>) -> std::collections::BTreeMap<String, u64
         })
         .take(1024)
         .collect()
+}
+
+fn restore_annotations(
+    handle: &AgentPersistenceHandle,
+    entries: &mut Vec<provider_core::protocol::timeline::NativeItem>,
+    partial: bool,
+) -> Result<(), AgentSessionError> {
+    let mut notes = provider_native::notes::Notes::restore(
+        handle
+            .metadata
+            .as_ref()
+            .and_then(|metadata| metadata.get("controlNotes")),
+    )?;
+    if partial {
+        notes.retain(entries);
+    }
+    notes.history(entries);
+    async_questions::Questions::restore(
+        handle
+            .metadata
+            .as_ref()
+            .and_then(|metadata| metadata.get("asyncQuestions")),
+    )?
+    .history(entries)?;
+    Ok(())
 }

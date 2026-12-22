@@ -2,49 +2,44 @@
 
 use std::sync::{Arc, Mutex};
 
+use model::methods::{Method, split};
 use model::outbound::QueueError;
-use model::{Context, DispatchError, ErrorCode, Runtime};
+use model::{Context, ErrorCode, Runtime};
 
 mod requests;
 
 /// Services installed for this capability crate, sharing server-wide runtime resources.
 #[derive(Debug)]
 pub struct State {
-    /// Installed persistent push token leases.
-    pub push_tokens: Option<Arc<Mutex<crate::push::service::PushTokens>>>,
+    /// Persistent push token leases.
+    pub push_tokens: Arc<Mutex<crate::push::service::PushTokens>>,
     /// Shared Tokio admission, cancellation and task tracking.
     pub runtime: Arc<Runtime>,
-    /// Installed daemon service.
-    pub daemon: Option<Arc<crate::daemon::service::Daemon>>,
-    /// Installed directory service.
-    pub directory: Option<Arc<Mutex<crate::directory::service::directory::Directory>>>,
-    /// Installed workspace labels service.
-    pub workspace_labels: Option<Arc<Mutex<crate::labels::service::WorkspaceLabels>>>,
-    /// Installed workspace notepad service.
-    pub workspace_notepads: Option<Arc<Mutex<crate::notepad::service::WorkspaceNotepads>>>,
-    /// Installed workspace automation service.
-    pub workspace_automation: Option<Arc<Mutex<crate::automation::service::WorkspaceAutomation>>>,
-    /// Installed workspace state service.
-    pub workspace_state:
-        Option<Arc<Mutex<crate::directory::service::workspace_state::WorkspaceState>>>,
-    /// Installed managed worktree service, shared with directory creation.
-    pub worktrees: Option<Arc<Mutex<crate::worktrees::service::worktrees::Worktrees>>>,
-    /// Installed archived Workspace recovery service.
+    /// Daemon service.
+    pub daemon: Arc<crate::daemon::service::Daemon>,
+    /// Directory service.
+    pub directory: Arc<Mutex<crate::directory::service::directory::Directory>>,
+    /// Workspace labels service.
+    pub workspace_labels: Arc<Mutex<crate::labels::service::WorkspaceLabels>>,
+    /// Workspace notepad service.
+    pub workspace_notepads: Arc<Mutex<crate::notepad::service::WorkspaceNotepads>>,
+    /// Workspace automation service.
+    pub workspace_automation: Arc<Mutex<crate::automation::service::WorkspaceAutomation>>,
+    /// Workspace state service.
+    pub workspace_state: Arc<Mutex<crate::directory::service::workspace_state::WorkspaceState>>,
+    /// Managed worktree service, shared with directory creation.
+    pub worktrees: Arc<Mutex<crate::worktrees::service::worktrees::Worktrees>>,
+    /// Archived Workspace recovery service.
     pub workspace_recovery:
-        Option<Arc<Mutex<crate::worktrees::service::workspace_recovery::WorkspaceRecovery>>>,
-    /// Installed GitHub repository discovery and cloning service.
-    pub github_projects:
-        Option<Arc<Mutex<crate::directory::service::github_projects::GithubProjects>>>,
+        Arc<Mutex<crate::worktrees::service::workspace_recovery::WorkspaceRecovery>>,
+    /// Disk usage of Workspace directories.
+    pub workspace_storage: Arc<crate::worktrees::service::storage::WorkspaceStorage>,
+    /// GitHub repository discovery and cloning service.
+    pub github_projects: Arc<Mutex<crate::directory::service::github_projects::GithubProjects>>,
     /// Durable progress of Workspace and native Agent creation.
     pub creations: model::creation::Creations,
     /// Shared ephemeral session event hub.
     pub session_events: model::session::SessionEvents,
-    /// Whether Agent attention event production is installed.
-    pub has_agent_execution: bool,
-    /// Whether terminal hook attention events are installed.
-    pub has_terminals: bool,
-    /// Whether background Git observations and checkout state events are installed.
-    pub has_git_fetch: bool,
 }
 
 impl std::ops::Deref for State {
@@ -68,8 +63,8 @@ pub enum Completion {
     DaemonSnapshot {
         /// Original correlation identifier.
         request_id: String,
-        /// Canonical status or diagnostics operation.
-        method: String,
+        /// Status or diagnostics operation, nothing consumed.
+        method: Method,
         /// Validated request parameters.
         params: Value,
     },
@@ -116,144 +111,70 @@ impl State {
     }
 }
 
-/// Dispatch metadata requests and reusable API connection protocol operations.
-/// This crate owns connection method declarations; those operations require no metadata service.
-/// Leaves `context` unchanged for other crates; takes it when this crate handles the method.
-/// Returns `DispatchError::NotImplemented` while leaving an unmatched Context available.
+/// Dispatch a request routed to this crate by its method namespace, including reusable API
+/// connection protocol operations that require no metadata service.
+/// The namespace and next segment select the owning branch; a branch that owns one namespace
+/// receives the method with that namespace consumed.
 /// Returns optional work for the API to finish before ending request processing.
 ///
 /// # Arguments
-/// * `context` - Pending request, consumed only when this crate recognizes its method.
+/// * `method` - The request's method, split on entry, with nothing consumed yet.
+/// * `context` - Request payload whose namespace belongs to this crate.
 /// * `state` - Installed services and resources used to execute the request.
 /// * `connection` - Connection-owned subscriptions and streams for this capability.
 ///
 /// # Errors
-/// Returns `NotImplemented` for an unmatched method and `Delivery` for an outbound failure.
-/// Business errors are sent using the request's correlation ID.
+/// Returns an encoding or queue failure when the response cannot be delivered.
+/// Business errors, including unknown methods, are sent using the request's correlation ID.
 pub async fn dispatch(
-    context: &mut Option<Context<'_>>,
+    method: Method,
+    context: Context,
     state: &State,
     connection: &mut Connection,
-) -> Result<Option<Completion>, DispatchError> {
-    if context.is_none() {
-        return Ok(None);
-    }
-    match base(context, state, connection) {
-        Ok(completion) => return Ok(completion),
-        Err(DispatchError::NotImplemented) => Context::assert_unhandled(context, "metadata::base"),
-        Err(error) => return Err(error),
-    }
-    match requests::push(context, state, connection).await {
-        Ok(()) => return Ok(None),
-        Err(DispatchError::NotImplemented) => Context::assert_unhandled(context, "metadata::push"),
-        Err(error) => return Err(error),
-    }
-    match requests::editor(context, state) {
-        Ok(()) => return Ok(None),
-        Err(DispatchError::NotImplemented) => {
-            Context::assert_unhandled(context, "metadata::editor");
+) -> Result<Option<Completion>, QueueError> {
+    let none = |result: Result<(), QueueError>| result.map(|()| None);
+    let (root, path) = method.split();
+    match (root, split(path)) {
+        ("server", ("info" | "status", _)) | ("connection" | "subscription", _) => {
+            base(&method, context, state, connection)
         }
-        Err(error) => return Err(error),
-    }
-    match requests::creation(context, state, connection).await {
-        Ok(()) => return Ok(None),
-        Err(DispatchError::NotImplemented) => {
-            Context::assert_unhandled(context, "metadata::creation");
+        ("server" | "daemon" | "diagnostics", _) => requests::daemon(method, context, state).await,
+        ("push", _) => none(crate::push::connection::unregister(context, state, connection).await),
+        ("editor", _) => none(requests::editor(&method, context)),
+        ("creation", _) => {
+            none(crate::server::connection::creation::dispatch(context, state, connection).await)
         }
-        Err(error) => return Err(error),
-    }
-    match requests::session(context, state, connection).await {
-        Ok(()) => return Ok(None),
-        Err(DispatchError::NotImplemented) => {
-            Context::assert_unhandled(context, "metadata::session");
+        ("session", _) => none(crate::server::connection::session::subscribe(
+            context, state, connection,
+        )),
+        ("project" | "workspace", ("github", _)) => {
+            none(requests::github_projects(method, context, state).await)
         }
-        Err(error) => return Err(error),
+        ("project", _) => none(requests::directory(method, context, state, connection).await),
+        ("workspace", (area, _)) => none(match area {
+            "setup" | "script" => requests::automation(method, context, state, connection).await,
+            "label" => labels(method, context, state, connection).await,
+            "notepad" => requests::notepad(method, context, state).await,
+            "clear_attention" | "mark_unread" => {
+                requests::workspace_state(method, context, state).await
+            }
+            "worktree" => requests::worktrees(method, context, state).await,
+            "storage" => requests::workspace_storage(method, context, state).await,
+            "recovery" => requests::workspace_recovery(method, context, state).await,
+            _ => requests::directory(method, context, state, connection).await,
+        }),
+        _ => none(context.respond(Err(ErrorCode::MethodNotFound))),
     }
-    match requests::directory(context, state, connection).await {
-        Ok(()) => return Ok(None),
-        Err(DispatchError::NotImplemented) => {
-            Context::assert_unhandled(context, "metadata::directory");
-        }
-        Err(error) => return Err(error),
-    }
-    match requests::daemon(context, state).await {
-        Ok(completion) => return Ok(completion),
-        Err(DispatchError::NotImplemented) => {
-            Context::assert_unhandled(context, "metadata::daemon");
-        }
-        Err(error) => return Err(error),
-    }
-    match labels(context, state, connection).await {
-        Ok(()) => return Ok(None),
-        Err(DispatchError::NotImplemented) => {
-            Context::assert_unhandled(context, "metadata::labels");
-        }
-        Err(error) => return Err(error),
-    }
-    match requests::notepad(context, state).await {
-        Ok(()) => return Ok(None),
-        Err(DispatchError::NotImplemented) => {
-            Context::assert_unhandled(context, "metadata::notepad");
-        }
-        Err(error) => return Err(error),
-    }
-    match requests::automation(context, state).await {
-        Ok(()) => return Ok(None),
-        Err(DispatchError::NotImplemented) => {
-            Context::assert_unhandled(context, "metadata::automation");
-        }
-        Err(error) => return Err(error),
-    }
-    match requests::workspace_state(context, state).await {
-        Ok(()) => return Ok(None),
-        Err(DispatchError::NotImplemented) => {
-            Context::assert_unhandled(context, "metadata::workspace_state");
-        }
-        Err(error) => return Err(error),
-    }
-    match requests::worktrees(context, state).await {
-        Ok(()) => return Ok(None),
-        Err(DispatchError::NotImplemented) => {
-            Context::assert_unhandled(context, "metadata::worktrees");
-        }
-        Err(error) => return Err(error),
-    }
-    match requests::workspace_recovery(context, state).await {
-        Ok(()) => return Ok(None),
-        Err(DispatchError::NotImplemented) => {
-            Context::assert_unhandled(context, "metadata::workspace_recovery");
-        }
-        Err(error) => return Err(error),
-    }
-    match requests::github_projects(context, state).await {
-        Ok(()) => return Ok(None),
-        Err(DispatchError::NotImplemented) => {
-            Context::assert_unhandled(context, "metadata::github_projects");
-        }
-        Err(error) => return Err(error),
-    }
-    Err(DispatchError::NotImplemented)
 }
 
+/// Run a Workspace label request.
 async fn labels(
-    pending: &mut Option<Context<'_>>,
+    method: Method,
+    mut context: Context,
     state: &State,
     connection: &mut Connection,
-) -> Result<(), DispatchError> {
-    let Some(mut context) = pending.take_if(|context| {
-        matches!(
-            context.request.method.as_str(),
-            "workspace.label.list.request"
-                | "workspace.label.assignment.set.request"
-                | "workspace.label.update.request"
-                | "workspace.label.delete.inspect.request"
-                | "workspace.label.delete.request"
-        )
-    }) else {
-        return Err(DispatchError::NotImplemented);
-    };
-
-    if context.request.method == "workspace.label.list.request"
+) -> Result<(), QueueError> {
+    if method.split() == ("workspace", "label.list")
         && context
             .request
             .params
@@ -261,18 +182,11 @@ async fn labels(
             .is_some_and(|value| !value.is_null())
         && context.available_subscriptions == 0
     {
-        return context
-            .respond(Err(ErrorCode::ResourceExhausted))
-            .map_err(Into::into);
+        return context.respond(Err(ErrorCode::ResourceExhausted));
     }
     let params = std::mem::take(&mut context.request.params);
-    let reply = crate::labels::connection::dispatch(
-        &context.request.method,
-        params,
-        state,
-        context.outbound.clone(),
-    )
-    .await;
+    let reply =
+        crate::labels::connection::dispatch(method, params, state, context.outbound.clone()).await;
     match reply {
         Ok(reply) => {
             context.respond(Ok(reply.value))?;
@@ -285,29 +199,18 @@ async fn labels(
             }
             Ok(())
         }
-        Err(error) => context.respond(Err(error)).map_err(Into::into),
+        Err(error) => context.respond(Err(error)),
     }
 }
 
 fn base(
-    pending: &mut Option<Context<'_>>,
+    method: &Method,
+    context: Context,
     state: &State,
     connection: &mut Connection,
-) -> Result<Option<Completion>, DispatchError> {
-    let Some(context) = pending.take_if(|context| {
-        matches!(
-            context.request.method.as_str(),
-            "server.info"
-                | "connection.ping"
-                | "server.status.subscribe"
-                | "subscription.release.request"
-                | "server.status.unsubscribe"
-        )
-    }) else {
-        return Err(DispatchError::NotImplemented);
-    };
-
-    if context.request.method == "subscription.release.request" {
+) -> Result<Option<Completion>, QueueError> {
+    let (root, path) = method.split();
+    if root == "subscription" {
         let request =
             serde_json::from_value::<SubscriptionReleaseRequest>(context.request.params.clone());
         if let Ok(request) = request
@@ -323,12 +226,14 @@ fn base(
     }
     let mut status = None;
     let result = (|| {
-        Ok(match context.request.method.as_str() {
-            "server.info" => {
+        Ok(match (root, path) {
+            ("server", "info") => {
                 serde_json::to_value(state.info()).map_err(|_| ErrorCode::InvalidMessage)?
             }
-            "connection.ping" => crate::server::rpc::server::ping(context.request.params.clone())?,
-            "server.status.subscribe" => {
+            ("connection", "ping") => {
+                crate::server::rpc::server::ping(context.request.params.clone())?
+            }
+            ("server", "status.subscribe") => {
                 if context.available_subscriptions == 0 {
                     return Err(ErrorCode::ResourceExhausted);
                 }
@@ -337,7 +242,7 @@ fn base(
                 status = Some(id.clone());
                 json!({"subscription_id":id})
             }
-            "server.status.unsubscribe" => {
+            ("server", "status.unsubscribe") => {
                 let id = context
                     .request
                     .params
@@ -352,10 +257,9 @@ fn base(
             _ => return Err(ErrorCode::MethodNotFound),
         })
     })();
-    let outbound = context.outbound;
-    context.respond(result)?;
+    context.outbound.respond(context.request.id, result)?;
     if let Some(subscription_id) = status {
-        outbound.send(&ServerMessage::Status {
+        context.outbound.send(&ServerMessage::Status {
             subscription_id,
             lifecycle: state.info().lifecycle,
         })?;
@@ -368,7 +272,7 @@ fn base(
 /// Returns admission, missing-service, validation or serialization errors.
 pub async fn daemon_snapshot(
     state: &State,
-    method: String,
+    method: Method,
     params: Value,
     providers: Vec<crate::daemon::protocol::ProviderAvailability>,
 ) -> Result<Value, ErrorCode> {

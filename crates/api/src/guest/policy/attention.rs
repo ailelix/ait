@@ -4,6 +4,7 @@ use std::collections::BTreeMap;
 
 use chrono::{SecondsFormat, Utc};
 use domain::agent_runtime::AgentAttentionReason;
+use model::methods::Method;
 use provider::service::agent_execution::attention::{Activity, Selection};
 use serde_json::{Value, json};
 
@@ -31,12 +32,12 @@ pub(super) fn handles(method: &str) -> bool {
 pub(super) async fn request(
     session: &Session,
     state: &Shared,
-    method: &str,
+    method: Method,
     params: Value,
 ) -> Result<Value, ErrorCode> {
-    match method {
+    match method.as_str() {
         "workspace.clear_attention.request" | "workspace.mark_unread.request" => {
-            return change_workspace(session, state, method, &params["workspaceId"]).await;
+            return change_workspace(session, state, method.as_str(), &params["workspaceId"]).await;
         }
         "agent.attention.clear.request" => {
             return clear_agents(session, state, &params["agentId"]).await;
@@ -46,8 +47,9 @@ pub(super) async fn request(
         }
         _ => {}
     }
+    let workspace_get = method == "workspace.get.request";
     let mut reply = rpc::execute_observed(state, method, params, session.actor(), None).await?;
-    if method == "workspace.get.request" {
+    if workspace_get {
         if let Some(workspace) = reply.get_mut("workspace").filter(|value| value.is_object()) {
             project_workspaces(session, state, std::slice::from_mut(workspace)).await?;
         }
@@ -89,10 +91,11 @@ async fn activities(
     state: &Shared,
     selection: Selection,
 ) -> Result<Activities, ErrorCode> {
-    let Some(execution) = &state.provider.agent_execution else {
-        return Ok(BTreeMap::new());
-    };
-    let mut activity = execution.shared_activity(selection).await?;
+    let mut activity = state
+        .provider
+        .agent_execution
+        .shared_activity(selection)
+        .await?;
     let user = session.registration.grant().user_id;
     for (id, item) in &mut activity {
         let attention = &mut item.attention;
@@ -122,7 +125,9 @@ fn project(session: &Session, activity: &Activities, agent: &mut Value) {
         &grant.share_id.to_string(),
         &grant.user_id.to_string(),
     );
-    if !own && let Some(flags) = agent["capabilities"].as_object_mut() {
+    if !super::access::resource(session, "agent.message.send.request", own)
+        && let Some(flags) = agent["capabilities"].as_object_mut()
+    {
         for key in [
             "supportsMessageSend",
             "supportsCancel",
@@ -192,7 +197,7 @@ async fn clear_agents(session: &Session, state: &Shared, ids: &Value) -> Result<
     for id in selected {
         let mut reply = rpc::execute_observed(
             state,
-            "agent.get.request",
+            Method::from("agent.get.request"),
             json!({"agentId":id}),
             session.actor(),
             None,

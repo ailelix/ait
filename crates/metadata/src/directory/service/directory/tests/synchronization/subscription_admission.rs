@@ -1,7 +1,7 @@
 use domain::workspace::worktrees::{
     CreatedWorktreeWorkspace, DirectoryGit, WorktreeCreation, WorktreeCreationError,
 };
-use model::{Context, Lifecycle, Limits, Request, Runtime, ServerInfo, VERSION};
+use model::{Context, Lifecycle, Limits, Payload, Runtime, ServerInfo, VERSION};
 
 use super::*;
 
@@ -20,43 +20,33 @@ fn runtime() -> Arc<Runtime> {
     }))
 }
 
-fn state(runtime: Arc<Runtime>, directory: Directory) -> crate::dispatch::State {
+fn state(
+    root: &std::path::Path,
+    runtime: Arc<Runtime>,
+    directory: Directory,
+) -> crate::dispatch::State {
     crate::dispatch::State {
-        runtime,
-        directory: Some(Arc::new(Mutex::new(directory))),
-        push_tokens: None,
-        daemon: None,
-        workspace_labels: None,
-        workspace_notepads: None,
-        workspace_automation: None,
-        workspace_state: None,
-        worktrees: None,
-        workspace_recovery: None,
-        github_projects: None,
-        creations: model::creation::Creations::default(),
-        session_events: model::session::SessionEvents::default(),
-        has_agent_execution: false,
-        has_terminals: false,
-        has_git_fetch: false,
+        directory: Arc::new(Mutex::new(directory)),
+        ..crate::test_support::state(root, runtime)
     }
 }
 
 #[tokio::test]
 async fn workspace_subscription_waits_for_busy_jobs_before_publishing_its_snapshot() {
     let runtime = runtime();
-    let state = state(runtime.clone(), directory());
+    let root = tempfile::tempdir().unwrap();
+    let state = state(root.path(), runtime.clone(), directory());
     let held = runtime.jobs.clone().acquire_many_owned(3).await.unwrap();
     let (outbound, mut receiver) = model::outbound::Outbound::new();
     let mut connection = crate::connection::Connection::default();
     {
         let context = Context {
-            request: Request {
+            request: Payload {
                 id: "directory-request".to_owned(),
-                method: "workspace.list.request".to_owned(),
                 params: json!({"subscribe":{}}),
             },
-            runtime: &runtime,
-            outbound: &outbound,
+            runtime: runtime.clone(),
+            outbound: outbound.clone(),
             actor: model::share::Actor::Owner,
             available_subscriptions: 16,
         };
@@ -132,20 +122,20 @@ async fn worktree_creation_does_not_hold_the_directory_lock_while_provisioning()
         entered: Mutex::new(Some(entered)),
         release: Mutex::new(released),
     }));
-    let state = state(runtime.clone(), directory);
+    let root = tempfile::tempdir().unwrap();
+    let state = state(root.path(), runtime.clone(), directory);
     let (outbound, mut receiver) = model::outbound::Outbound::new();
     let context = Context {
-        request: Request {
+        request: Payload {
             id: "create-request".to_owned(),
-            method: "workspace.create.request".to_owned(),
             params: json!({"source":{"kind":"worktree","cwd":"/tmp/alpha"}}),
         },
-        runtime: &runtime,
-        outbound: &outbound,
+        runtime: runtime.clone(),
+        outbound: outbound.clone(),
         actor: model::share::Actor::Owner,
         available_subscriptions: 16,
     };
-    let shared = state.directory.clone().unwrap();
+    let shared = state.directory.clone();
     let probe = async move {
         entered_signal.await.unwrap();
         let unlocked = shared.try_lock().is_ok();

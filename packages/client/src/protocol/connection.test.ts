@@ -82,11 +82,12 @@ function harness(
   transport.onError(errors);
   transport.onClose(closed);
   const stopHello = transport.onOpen(() => transport.send({ type: "hello", clientId: "test" }));
-  function ready(version?: string, features: string[] = []) {
+  function ready(version?: string, features: string[] = [], permission?: unknown) {
     for (const socket of sockets) socket.open();
     for (const [index, socket] of sockets.entries())
       socket.message({
         type: "server_info",
+        share_permission: permission,
         info: {
           server_id: "server",
           version,
@@ -247,6 +248,24 @@ it("routes preset selection and context on their negotiated split connections", 
       h.send({ type: method, requestId: method, agentId: "agent" });
       expect(h.last(channel)).toMatchObject({ method, request_id: method });
     }
+  } finally {
+    h.transport.close();
+  }
+});
+
+it("negotiates and sends PR updates on the extra split connection", () => {
+  const h = harness();
+  try {
+    h.ready();
+    const method = "checkout.pr.update.request";
+    const params = {
+      cwd: "/repo",
+      action: "ready",
+      expectedUrl: "https://github.com/acme/app/pull/7",
+    };
+    expect(CHANNEL_CAPABILITIES[4]).toContain(method);
+    h.send({ type: method, requestId: "publish", ...params });
+    expect(h.last(4)).toMatchObject({ method, request_id: "publish", params });
   } finally {
     h.transport.close();
   }
@@ -614,6 +633,10 @@ describe("Rust v1 connection", () => {
       workspaceBotGithubCredentialSetup: false,
       workspaceBotGithubSlugDiscovery: false,
       workspaceBotPermissionGroups: false,
+      workspaceBotManageScope: false,
+      workspaceBotAgentConfigs: false,
+      workspaceBotChannelAccess: false,
+      workspaceBotImages: false,
     });
     const previous = harness();
     previous.ready(undefined, ["workspace-bots-v2"]);
@@ -622,12 +645,20 @@ describe("Rust v1 connection", () => {
       workspaceBotGithubCredentialSetup: true,
       workspaceBotGithubSlugDiscovery: false,
       workspaceBotPermissionGroups: false,
+      workspaceBotManageScope: false,
+      workspaceBotAgentConfigs: false,
+      workspaceBotChannelAccess: false,
+      workspaceBotImages: false,
     });
     const current = harness();
     current.ready(undefined, [
       "workspace-bots-v2",
       "github-app-slug-discovery-v1",
       "workspace-bot-permission-groups-v1",
+      "workspace-bot-manage-scope-v1",
+      "workspace-bot-agent-configs-v1",
+      "workspace-bot-channel-access-v1",
+      "workspace-bot-images-v1",
     ]);
     const info = current.received.find((message) => object(message).type === "status");
     expect(object(object(info).payload).features).toMatchObject({
@@ -650,6 +681,10 @@ describe("Rust v1 connection", () => {
       workspaceBotGithubCredentialSetup: true,
       workspaceBotGithubSlugDiscovery: true,
       workspaceBotPermissionGroups: true,
+      workspaceBotManageScope: true,
+      workspaceBotAgentConfigs: true,
+      workspaceBotChannelAccess: true,
+      workspaceBotImages: true,
     });
   });
   it("requires both chat reception methods and routes new configuration off the full background connection", () => {
@@ -706,6 +741,97 @@ describe("Rust v1 connection", () => {
     const info = h.received.find((message) => object(message).type === "status");
     expect(object(object(info).payload).features).toMatchObject({ workspaceBots: false });
   });
+  it("projects custom access from the Host without assuming Agent visibility", () => {
+    const h = harness(
+      ["workspace.list.request"],
+      "ait+desktop://account-relay/host?center=https://center.test",
+      "workspace",
+    );
+    try {
+      h.ready("test", [], {
+        custom: {
+          files: "edit",
+          download: false,
+          agents: "disabled",
+          control: "disabled",
+          create: false,
+          approve: false,
+          terminal: "disabled",
+          git: "view",
+        },
+      });
+      expect(h.received[0].payload).toMatchObject({
+        sharePermission: "custom",
+        shareCapabilities: {
+          listAgents: false,
+          sendMessage: false,
+          terminalInput: false,
+          submitTask: false,
+        },
+      });
+    } finally {
+      h.transport.close();
+    }
+  });
+  it("sends a shared Agent message when the Host advertises it", () => {
+    const method = "agent.message.send.request";
+    const h = harness(
+      ["agent.timeline.get.request", method],
+      "ait+desktop://account-relay/host?center=https://center.test",
+      "agent",
+    );
+    try {
+      h.ready("test", [], "collaborator");
+      expect(object(h.received[0].payload).shareCapabilities).toEqual({
+        listAgents: false,
+        sendMessage: true,
+        submitTask: false,
+        terminalInput: false,
+      });
+      h.send({
+        type: method,
+        requestId: "send",
+        agentId: "one",
+        text: "hello",
+        messageId: "dd565f34-c2b9-41b1-bd11-251b9d5c9a57",
+      });
+      expect(h.last(0)).toMatchObject({
+        method,
+        request_id: "send",
+        params: { agentId: "one", text: "hello" },
+      });
+    } finally {
+      h.transport.close();
+    }
+  });
+  it.each(["viewer", "submitter", "collaborator", "operate", undefined])(
+    "uses the guest hello grant %s for a node, including subsequent status events",
+    (permission) => {
+      const h = harness(
+        undefined,
+        "ait+desktop://account-relay/host?center=https://center.test",
+        "node",
+      );
+      try {
+        expect(h.received).toHaveLength(0);
+        const features = ["directory-sync-v1", "directory-subscriptions-v1"];
+        h.ready("test", features, permission);
+        h.sockets[0].message({
+          type: "event",
+          method: "status.server_info",
+          params: { info: { server_id: "server", features } },
+        });
+        expect(h.received).toHaveLength(2);
+        for (const message of h.received) {
+          expect(object(message.payload).sharePermission).toBe(permission ?? "operate");
+          if (permission && permission !== "operate")
+            expect(object(message.payload).sessionEventTypes).toEqual([]);
+        }
+      } finally {
+        h.transport.close();
+      }
+    },
+  );
   it.each(["workspace", "project"] as const)(
     "keeps %s guests on scoped directories through hello and later server-info updates",
     (scope) => {
@@ -1340,6 +1466,26 @@ describe("Rust v1 connection", () => {
         });
         expect(h.last(3)).toMatchObject({ method, request_id: `share-${index}` });
       }
+    } finally {
+      h.transport.close();
+    }
+  });
+  it("sends storage RPCs on the fifth connection with empty parameters", () => {
+    const h = harness();
+    const storage = { state: "idle", startedAt: null, completedAt: null, entries: [] };
+    try {
+      h.ready();
+      h.send({ type: "workspace.storage.scan.request", requestId: "storage-1" });
+      expect(h.last(4)).toMatchObject({
+        method: "workspace.storage.scan.request",
+        request_id: "storage-1",
+        params: {},
+      });
+      h.sockets[4].message({ type: "response", request_id: "storage-1", result: storage });
+      expect(h.received.at(-1)).toEqual({
+        type: "workspace.storage.scan.response",
+        payload: { ...storage, requestId: "storage-1" },
+      });
     } finally {
       h.transport.close();
     }

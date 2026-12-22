@@ -9,6 +9,7 @@ mod directory;
 mod failures;
 mod include;
 mod paseo;
+mod super_workspace;
 
 struct Fixture {
     root: tempfile::TempDir,
@@ -55,6 +56,80 @@ fn managed(root: PathBuf) -> LocalManagedWorktrees {
         root,
         Arc::new(crate::forge::local::forge::LocalForge::new()),
     )
+}
+
+#[cfg(unix)]
+#[test]
+fn worktree_subcommand_preserves_arguments_through_create_remove_and_restore() {
+    use persistence::storage::daemon_config::FileDaemonConfigStore;
+    use serde_json::json;
+
+    let fixture = Fixture::new();
+    let root = fixture.root.path().canonicalize().unwrap();
+    let managed_root = root.join("managed with spaces");
+    let config = Arc::new(FileDaemonConfigStore::with_defaults(
+        root.join("config.json"),
+    ));
+    let adapter = managed(managed_root.clone()).with_daemon_config(config.clone());
+    run(
+        &fixture.repository,
+        &[
+            "config",
+            "alias.ait-test-cow",
+            r#"!f() { printf '%s\n' "$@" >>.git/calls; git worktree "$@"; }; f"#,
+        ],
+    );
+    config
+        .patch(&json!({"gitWorktreeSubcommand":"ait-test-cow"}))
+        .unwrap();
+    let created = adapter
+        .create(&ManagedWorktreeCreate {
+            cwd: path(&fixture.repository),
+            slug: "topic".to_owned(),
+            mode: WorktreeCreateMode::BranchOff {
+                base_ref: Some("main".to_owned()),
+                branch_name: "topic".to_owned(),
+            },
+        })
+        .unwrap();
+    let target = &created.worktree_path;
+    assert_eq!(adapter.list(&created.repo_root).unwrap().len(), 1);
+    // Force the in-place removal path so both remove and prune are exercised.
+    std::fs::write(managed_root.join(".trash"), "").unwrap();
+    adapter.remove(&adapter.owned(target).unwrap()).unwrap();
+    adapter
+        .restore_worktree(&ArchivedWorktreeRestore {
+            source_repo_root: created.repo_root,
+            previous_worktree_root: target.clone(),
+            workspace_cwd: target.clone(),
+            branch: created.branch_name,
+            base_ref: created.comparison_base_ref,
+        })
+        .unwrap();
+    let calls = std::fs::read_to_string(fixture.repository.join(".git/calls")).unwrap();
+    assert_eq!(
+        calls.lines().collect::<Vec<_>>(),
+        [
+            "add",
+            target,
+            "-b",
+            "topic",
+            "--no-track",
+            "refs/heads/main",
+            "list",
+            "--porcelain",
+            "remove",
+            target,
+            "--force",
+            "prune",
+            "prune",
+            "list",
+            "--porcelain",
+            "add",
+            target,
+            "topic",
+        ],
+    );
 }
 
 #[test]
@@ -230,6 +305,41 @@ fn ownership_accepts_descendants_and_removal_rejects_external_paths() {
         adapter.owned(fixture.repository.to_str().expect("repository path")),
         Err(WorktreeError::NotAllowed)
     );
+}
+
+#[test]
+fn removal_unregisters_the_checkout_and_frees_its_branch_at_once() {
+    let fixture = Fixture::new();
+    let adapter = fixture.adapter();
+    let created = adapter
+        .create(&ManagedWorktreeCreate {
+            cwd: path(&fixture.repository),
+            slug: "large".to_owned(),
+            mode: WorktreeCreateMode::BranchOff {
+                base_ref: None,
+                branch_name: "large".to_owned(),
+            },
+        })
+        .expect("create removal target");
+    let dependencies = Path::new(&created.worktree_path).join("node_modules/package");
+    std::fs::create_dir_all(&dependencies).expect("dependency directory");
+    std::fs::write(dependencies.join("index.js"), "module.exports = 1;\n").expect("dependency");
+
+    adapter
+        .remove(&OwnedWorktree {
+            path: created.worktree_path.clone(),
+            repo_root: Some(created.repo_root.clone()),
+        })
+        .expect("remove managed worktree");
+
+    assert!(!Path::new(&created.worktree_path).exists());
+    assert!(
+        adapter
+            .list(&path(&fixture.repository))
+            .expect("list worktrees")
+            .is_empty()
+    );
+    run(&fixture.repository, &["switch", "--quiet", "large"]);
 }
 
 #[test]

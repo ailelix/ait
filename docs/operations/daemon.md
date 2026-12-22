@@ -7,7 +7,7 @@ Git/文件、终端、语音、调度和浏览器能力。源码边界见 [当�
 ## 启动与配置
 
 ```sh
-cargo run -p daemon --bin daemon -- --listen 127.0.0.1:7316
+cargo run -p daemon --bin aitd -- --listen 127.0.0.1:7316
 ```
 
 所有启动方式优先从 `AIT_SERVER_TOKEN` 读取凭据，要求 32–256 字节可见 ASCII、无空格。
@@ -44,13 +44,23 @@ web_origins = ["http://localhost:8081", "http://127.0.0.1:8081"]
 `AIT_SERVER_*` 是兼容名称。未显式指定数据目录时，独立 daemon 与桌面依次使用已存在的
 `~/.ait`、`~/.ait-server-desktop`、`~/.ait-server`；都不存在时创建 `~/.ait`，旧目录不会被移动
 （[ADR-216](../decisions/clients/adr-216-default-data-directory-ait.md)）。开发桌面默认使用 `.tmp/ait/server`，开发 Web 默认使用 `.tmp/app/server`。
-`AITD_BIN` 可指定已构建的 daemon；新默认构建产物为 `target/debug/daemon`。
+`AITD_BIN` 可指定已构建的 daemon；新默认构建产物为 `target/debug/aitd`。
 
 桌面启动内置 daemon 时按白名单透传 Provider 启动环境：八个 `AIT_SERVER_*_BIN`
 （`CODEX`、`CLAUDE`、`ANTIGRAVITY`、`OPENCODE`、`DEEPSEEK_HARNESS`、`PI`、`OMP`、`MINIMAX_CODE`）
 以及 `AIT_SERVER_DEEPSEEK_HARNESS_PROFILE`、`AIT_SERVER_DEEPSEEK_HARNESS_TRANSPORT`，取值原样保留。
 其余 `AIT_SERVER_*`（监听、数据目录、日志、token 等）仍被剥离，由桌面显式注入自身配置；
 非 `AIT_SERVER_` 前缀的环境不受影响。独立启动的 daemon 直接读取进程环境，不经过该白名单。
+
+### Git 工作树子命令
+
+在「设置 → 对应主机 → 工作区 → Git 工作树子命令」中填写 `cow` 并保存，Host 就会用
+`git cow` 执行工作树操作。例如，`git worktree list --porcelain` 会变为 `git cow list --porcelain`。
+只填子命令名，省略 `git` 和参数。填回 `worktree` 即可恢复默认设置。保存后下一次操作生效，无需重启。
+
+也可以通过 `daemon.config.set.request` 发送 `{"config":{"gitWorktreeSubcommand":"cow"}}`。
+请先确认该主机上的 Git 能找到这个子命令，且它兼容 `worktree` 的参数和 `list --porcelain` 输出格式。
+这项设置只影响 daemon 发起的工作树操作，终端和项目脚本中的命令保持原样。
 
 ### MCP 配置与跨主机接受
 
@@ -137,7 +147,7 @@ npm run dev:mobile
 
 ## WebSocket 与能力
 
-功能 crate 通过一个完整服务安装，`implemented_capabilities` 按已安装 crate 汇总其全部方法。
+功能 crate 通过一个完整服务安装，`implemented_capabilities` 汇总全部功能 crate 声明的方法。
 基础连接与 relay 方法始终可用；业务后端的安装、认证和模型状态由调用结果与诊断表达。
 组装边界见 [ADR-100](../decisions/daemon/adr-100-crate-level-service-installation.md)。
 
@@ -154,7 +164,7 @@ npm run dev:mobile
 ```
 
 响应 `type=server_info` 包含连接身份、协商结果和服务信息。`info.capabilities` 表示可协商
-方法；`info.implemented_capabilities` 表示已安装处理器；行为版本由 feature 标记区分。
+方法；`info.implemented_capabilities` 表示组件已声明处理器的方法；行为版本由 feature 标记区分。
 不要用历史报告中的数量判断当前能力。未知 required capability 拒绝握手；未协商的方法
 不能调用。已登记占位方法返回 `not_implemented`，未知方法返回 `method_not_found`。
 

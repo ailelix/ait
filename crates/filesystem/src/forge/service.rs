@@ -4,14 +4,15 @@
 
 use crate::forge::ports::{
     CheckDetails, ForgeFailureKind, ForgeRuntime, ForgeRuntimeError, ForgeSearch, ForgeSearchKind,
-    ForgeSearchStates, PullRequestCreated, PullRequestMergeMethod, PullRequestStatusRead,
-    PullRequestTimeline,
+    ForgeSearchStates, PullRequestAction, PullRequestCreated, PullRequestMergeMethod,
+    PullRequestObservations, PullRequestStatusRead, PullRequestTimeline,
 };
 
 /// Thin application boundary over the blocking forge adapter.
 #[derive(Debug)]
 pub struct Forge {
     runtime: Box<dyn ForgeRuntime>,
+    observations: Option<Box<dyn PullRequestObservations>>,
 }
 
 impl Forge {
@@ -32,7 +33,26 @@ impl Forge {
     /// Compose forge use cases.
     #[must_use]
     pub fn new(runtime: Box<dyn ForgeRuntime>) -> Self {
-        Self { runtime }
+        Self {
+            runtime,
+            observations: None,
+        }
+    }
+
+    /// Bind panel reads and successful writes to the host's shared `observations`.
+    #[must_use]
+    pub(crate) fn with_observations(
+        mut self,
+        observations: Box<dyn PullRequestObservations>,
+    ) -> Self {
+        self.observations = Some(observations);
+        self
+    }
+
+    fn written(&self, cwd: &str) {
+        if let Some(observations) = &self.observations {
+            observations.invalidate(cwd);
+        }
     }
 
     /// Installed platform implementations advertised during the server handshake.
@@ -76,6 +96,7 @@ impl Forge {
         }
         self.runtime
             .create_pull_request(cwd, title.trim(), body.trim(), base_ref)
+            .inspect(|_| self.written(cwd))
     }
 
     /// Read the current branch's pull request.
@@ -85,20 +106,28 @@ impl Forge {
     pub(crate) fn current_pull_request_status(
         &self,
         cwd: &str,
+        prefer_cached: bool,
     ) -> Result<PullRequestStatusRead, ForgeRuntimeError> {
-        self.runtime.current_pull_request_status(cwd)
+        match &self.observations {
+            Some(observations) => observations.read(cwd, prefer_cached),
+            None => self.runtime.current_pull_request_status(cwd),
+        }
     }
 
-    /// Merge the current pull request.
+    /// Apply `action` to the current request of `cwd` if it still matches `expected_url`.
+    /// Only legacy merges may omit the URL.
     ///
     /// # Errors
     /// Returns current-request resolution, validation, or forge command failures.
-    pub(crate) fn merge_current_pull_request(
+    pub(crate) fn update_current_pull_request(
         &self,
         cwd: &str,
-        merge_method: PullRequestMergeMethod,
+        expected_url: Option<&str>,
+        action: PullRequestAction,
     ) -> Result<(), ForgeRuntimeError> {
-        self.runtime.merge_current_pull_request(cwd, merge_method)
+        self.runtime
+            .update_current_pull_request(cwd, expected_url, action)
+            .inspect(|()| self.written(cwd))
     }
 
     /// Enable or disable auto-merge.
@@ -127,6 +156,7 @@ impl Forge {
         }
         self.runtime
             .set_current_pull_request_auto_merge(cwd, enabled, merge_method)
+            .inspect(|()| self.written(cwd))
     }
 
     /// Read a pull request timeline.

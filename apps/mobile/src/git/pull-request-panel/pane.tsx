@@ -6,10 +6,6 @@ import {
   CircleX,
   Copy,
   ExternalLink,
-  GitMerge,
-  GitPullRequest,
-  GitPullRequestClosed,
-  GitPullRequestDraft,
   MessageSquare,
   MessageSquarePlus,
   MoreHorizontal,
@@ -43,8 +39,10 @@ import {
   paneContentToolbarIconButtonStyle,
 } from "@/components/ui/pane-content-toolbar";
 import { foregroundIconColorMapping } from "@/components/ui/icon-color";
-import { ICON_SIZE, type Theme } from "@/styles/theme";
+import { ICON_SIZE } from "@/styles/theme";
 import { getForgePresentation } from "@/git/forge";
+import type { PrState } from "@/git/pr-status";
+import { PullRequestStateIcon } from "@/git/pull-request-state-icon";
 import { CLIENT_FORGE_VIEW_MODULES } from "@/git/forges/view";
 import type { PaneNativeContribution } from "@/git/client-forge-module";
 import { PrActivitySkeleton } from "./activity-skeleton";
@@ -64,8 +62,9 @@ import {
   canAddPullRequestActivityToChat,
 } from "./context-attachment";
 import { ChecksSection, getCheckIdentity } from "./checks-section";
-import { getActivityVerb, getStateLabel } from "./data";
-import type { PrPaneActivity, PrPaneCheck, PrPaneData, PrState } from "./data";
+import { getActivityVerb } from "./data";
+import { PullRequestActions } from "./actions";
+import type { PrPaneActivity, PrPaneCheck, PrPaneData } from "./data";
 import type { ForgeSpecificStatusFacts } from "@/git/merge-capability";
 import { CheckPresentationIcon } from "@/git/check-presentation.view";
 import { displayInitial } from "@/utils/display-initial";
@@ -88,17 +87,11 @@ const ThemedCircleCheck = withUnistyles(CircleCheck);
 const ThemedCircleX = withUnistyles(CircleX);
 const ThemedCopy = withUnistyles(Copy);
 const ThemedExternalLink = withUnistyles(ExternalLink);
-const ThemedGitMerge = withUnistyles(GitMerge);
-const ThemedGitPullRequest = withUnistyles(GitPullRequest);
-const ThemedGitPullRequestClosed = withUnistyles(GitPullRequestClosed);
-const ThemedGitPullRequestDraft = withUnistyles(GitPullRequestDraft);
 const ThemedMessageSquare = withUnistyles(MessageSquare);
 const ThemedMessageSquarePlus = withUnistyles(MessageSquarePlus);
 const ThemedMoreHorizontal = withUnistyles(MoreHorizontal);
 const ThemedRotateCw = withUnistyles(RotateCw);
 const ThemedLoadingSpinner = withUnistyles(LoadingSpinner);
-
-const mergedColorMapping = (theme: Theme) => ({ color: theme.colors.statusMerged });
 
 const CLIENT_PANE_CONTRIBUTIONS: readonly PaneNativeContribution[] =
   CLIENT_FORGE_VIEW_MODULES.flatMap((module) => module.paneContributions ?? []);
@@ -111,20 +104,6 @@ function resolvePaneContribution(
   }
   return CLIENT_PANE_CONTRIBUTIONS.find((contribution) => contribution.guard(facts)) ?? null;
 }
-
-type IconColorMapping = typeof foregroundIconColorMapping;
-
-interface PrStatePresentation {
-  Icon: typeof ThemedGitPullRequest;
-  iconColor: IconColorMapping;
-}
-
-const PR_STATE_PRESENTATION: Record<PrState, PrStatePresentation> = {
-  open: { Icon: ThemedGitPullRequest, iconColor: successColorMapping },
-  draft: { Icon: ThemedGitPullRequestDraft, iconColor: foregroundMutedColorMapping },
-  merged: { Icon: ThemedGitMerge, iconColor: mergedColorMapping },
-  closed: { Icon: ThemedGitPullRequestClosed, iconColor: dangerColorMapping },
-};
 
 const SUMMARY_COMMENT_ICON = (
   <ThemedMessageSquare size={11} uniProps={foregroundMutedColorMapping} />
@@ -225,6 +204,9 @@ export function PullRequestPane({
     void openExternalUrl(data.url);
   }, [data.url]);
 
+  const updateSupported = useSessionStore(
+    (state) => state.sessions[serverId]?.serverInfo?.features?.checkoutPrUpdate === true,
+  );
   const refreshSupported = useSessionStore(
     (state) => state.sessions[serverId]?.serverInfo?.features?.checkoutRefresh === true,
   );
@@ -447,8 +429,6 @@ export function PullRequestPane({
     [data.number],
   );
 
-  const statePresentation = PR_STATE_PRESENTATION[data.state];
-  const StateIcon = statePresentation.Icon;
   const forgePresentation = getForgePresentation(data.forge);
   const repoIdentity =
     data.projectPath ??
@@ -531,9 +511,9 @@ export function PullRequestPane({
                 </Text>
               </Text>
               <View style={styles.metaLine}>
-                <StateIcon size={14} uniProps={statePresentation.iconColor} />
+                <PullRequestStateIcon size={14} state={data.state} />
                 <Text style={stateLabelStyle(data.state)} testID="pr-pane-state">
-                  {getStateLabel(data.state)}
+                  {t(`workspace.git.pr.states.${data.state}`)}
                 </Text>
                 {nativeHeaderMeta}
                 {repoIdentity ? (
@@ -548,6 +528,10 @@ export function PullRequestPane({
             </>
           )}
         </Pressable>
+
+        {updateSupported && (data.state === "draft" || data.state === "open") ? (
+          <PullRequestActions key={data.url} serverId={serverId} cwd={cwd} data={data} />
+        ) : null}
 
         {nativeChecksSection ?? (
           <ChecksSection

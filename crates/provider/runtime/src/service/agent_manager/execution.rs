@@ -5,7 +5,7 @@ use model::ErrorCode;
 use serde_json::Value;
 use tokio::sync::OwnedSemaphorePermit;
 
-use super::{AgentManager, AgentManagerError, ownership::Owner};
+use super::{AgentManager, AgentManagerError, HistoryState, ownership::Owner};
 
 impl AgentManager {
     pub(super) fn verify_history(
@@ -18,7 +18,9 @@ impl AgentManager {
             .get(&expected.id)
             .map_err(super::map_registry)?
             .ok_or_else(|| AgentManagerError::NotFound(expected.id.clone()))?;
-        if current.persistence != expected.persistence
+        if current.provider != expected.provider
+            || current.cwd != expected.cwd
+            || current.persistence != expected.persistence
             || current.archived_at != expected.archived_at
             || self
                 .timeline
@@ -54,11 +56,12 @@ impl AgentManager {
             launch_environments: self.launch_environments.clone(),
             catalog: self.catalog.clone(),
             creations: self.creations.clone(),
-            loaded_timelines: self.loaded_timelines.clone(),
+            history_states: self.history_states.clone(),
             session_budget: self.session_budget.clone(),
             history_budget: self.history_budget.clone(),
             owner,
             generated_titles: super::generated_titles::Titles::default(),
+            turn_changes: self.turn_changes.clone(),
             workspace_names: self.workspace_names.clone(),
             workspaces: self.workspaces.clone(),
             usage_cache: self.usage_cache.clone(),
@@ -66,6 +69,7 @@ impl AgentManager {
             auto_archives: super::auto_archive::AutoArchives::default(),
             presets: self.presets.clone(),
             daemon_config: self.daemon_config.clone(),
+            data_directory: self.data_directory.clone(),
         }
     }
 
@@ -79,17 +83,17 @@ impl AgentManager {
     /// Returns invalid scopes, unsupported providers and discovery admission failures.
     pub(crate) async fn read_providers(
         &self,
-        method: &str,
+        query: crate::service::provider_catalog::Query,
         params: Value,
     ) -> Result<Value, ErrorCode> {
         self.catalog
-            .read(&self.clients, &self.events, method, params)
+            .read(&self.clients, &self.events, query, params)
             .await
     }
 
     /// Whether the native history has been reconciled in this daemon generation.
     pub(crate) fn history_loaded(&self, id: &str) -> bool {
-        self.histories().contains(id)
+        matches!(self.histories().get(id), Some(HistoryState::Loaded))
     }
 
     /// Whether `id` has a committed page that may be served before native revalidation.
@@ -115,7 +119,7 @@ impl AgentManager {
     }
 
     pub(super) fn mark_history_loaded(&self, id: &str) {
-        self.histories().insert(id.to_owned());
+        self.histories().insert(id.to_owned(), HistoryState::Loaded);
     }
 
     /// Discard the display history, input receipts and hydration marker of a deleted Agent,
@@ -141,8 +145,9 @@ impl AgentManager {
         self.histories().remove(id);
     }
 
-    fn histories(&self) -> std::sync::MutexGuard<'_, BTreeSet<String>> {
-        self.loaded_timelines
+    /// Lock the process-wide replay state shared by session owners and timeline readers.
+    pub(super) fn histories(&self) -> std::sync::MutexGuard<'_, BTreeMap<String, HistoryState>> {
+        self.history_states
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }

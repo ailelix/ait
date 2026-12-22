@@ -715,10 +715,12 @@ fn evict(entries: &mut Vec<LoggedNotification>) {
 /// The built-in owner route of `bot`, as `bot.conversation.open` opens it.
 fn owner_input(bot: &Bot) -> Incoming {
     Incoming {
+        images: Vec::new(),
         channel_id: bot.builtin_channel_id,
         peer: "owner".into(),
         sender: "owner".into(),
         thread: None,
+        root: None,
         message_id: String::new(),
         text: String::new(),
         reply_to: None,

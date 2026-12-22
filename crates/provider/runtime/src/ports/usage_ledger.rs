@@ -235,6 +235,45 @@ pub(crate) struct UsageSummary {
     pub(crate) since: i64,
 }
 
+/// Same-scope generation sample, aggregated by time, never an average of request rates.
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct GenerationSample {
+    pub(crate) tokens: u64,
+    pub(crate) elapsed_ms: u64,
+    pub(crate) content_only: bool,
+    pub(crate) requests: u64,
+}
+
+/// Totals of the live session and timings of its current or last turn. Null distinguishes absent facts from reported zeroes.
+#[derive(Debug, Clone, Default, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct AgentStatistics {
+    pub(crate) turn_id: Option<String>,
+    pub(crate) running: bool,
+    pub(crate) calls: u64,
+    pub(crate) partial: bool,
+    pub(crate) requests: Option<u64>,
+    pub(crate) input_tokens: Option<u64>,
+    pub(crate) cache_read_tokens: Option<u64>,
+    pub(crate) cache_write_tokens: Option<u64>,
+    pub(crate) cache_write_1h_tokens: Option<u64>,
+    /// Identified child streams, excluded from every foreground counter and rate.
+    pub(crate) child_tokens: Option<u64>,
+    /// Child counts can be incomplete even when all foreground requests are exact.
+    pub(crate) child_partial: bool,
+    pub(crate) output_tokens: Option<u64>,
+    pub(crate) reasoning_tokens: Option<u64>,
+    pub(crate) reported_cost_usd: Option<f64>,
+    pub(crate) turn_requests: Option<u64>,
+    pub(crate) turn_output_tokens: Option<u64>,
+    pub(crate) duration_ms: Option<u64>,
+    pub(crate) first_text_ms: Option<u64>,
+    pub(crate) first_token_ms: Option<u64>,
+    pub(crate) request_duration_ms: Option<u64>,
+    pub(crate) generation: Option<GenerationSample>,
+}
+
 /// Ledger read failure; writes never report errors to callers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub(crate) enum UsageLedgerError {

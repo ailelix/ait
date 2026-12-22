@@ -20,10 +20,14 @@ use super::{
     json_response, media, supervise,
 };
 use crate::service::Bots;
+use crate::state::Reception;
 use frames::{Fragments, Frame, Header};
 
 const API: &str = "https://open.feishu.cn";
 const LARK_API: &str = "https://open.larksuite.com";
+/// Codes Feishu answers a topic reply with when it refuses one: the chat does not support
+/// topics, or the message replied to is aggregated.
+const TOPIC_REFUSED: [i64; 2] = [230_071, 230_072];
 
 /// Region selected by the channel kind and its credential-verification RPC.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -185,7 +189,14 @@ where
     let stop = cancel.child_token();
     let sending = Box::pin(deliver(bots, channel.id, &stop, |turn, conversation| {
         let connection = connection.clone();
-        async move { connection.reply(turn, conversation).await }
+        let bots = bots.clone();
+        async move {
+            let group = bots
+                .chat_group(channel.id, &conversation.peer)
+                .await
+                .unwrap_or(false);
+            connection.reply(turn, conversation, group).await
+        }
     }));
     supervise(cancel, &stop, receiving, sending).await
 }
@@ -194,6 +205,22 @@ struct StreamOptions<'a> {
     service: i32,
     ping_interval: u64,
     bot_id: &'a str,
+}
+
+/// Send the platform's own ping, which is how it knows that this client is alive.
+async fn send_ping(socket: &mut Socket, service: i32) -> Result<(), ErrorCode> {
+    let frame = Frame {
+        service,
+        headers: vec![Header {
+            key: "type".into(),
+            value: "ping".into(),
+        }],
+        ..Frame::default()
+    };
+    socket
+        .send(WsMessage::Binary(frame.encode_to_vec().into()))
+        .await
+        .map_err(|_| ErrorCode::BotIo)
 }
 
 async fn receive(
@@ -205,20 +232,19 @@ async fn receive(
 ) -> Result<(), ErrorCode> {
     let mut fragments = Fragments::default();
     let mut heartbeat = tokio::time::interval(Duration::from_secs(options.ping_interval));
-    let mut last_received = Instant::now();
+    let mut last_received = tokio::time::Instant::now();
     loop {
         let message = tokio::select! {
             biased;
             () = cancel.cancelled() => { let _ = socket.close(None).await; return Ok(()); },
             _ = heartbeat.tick() => {
                 if last_received.elapsed() > Duration::from_secs(options.ping_interval * 2 + 10) { return Err(ErrorCode::BotIo); }
-                let frame = Frame { service: options.service, headers: vec![Header { key: "type".into(), value: "ping".into() }], ..Frame::default() };
-                socket.send(WsMessage::Binary(frame.encode_to_vec().into())).await.map_err(|_| ErrorCode::BotIo)?;
+                send_ping(&mut socket, options.service).await?;
                 continue;
             },
             message = socket.next() => message.ok_or(ErrorCode::BotIo)?.map_err(|_| ErrorCode::BotIo)?,
         };
-        last_received = Instant::now();
+        last_received = tokio::time::Instant::now();
         match message {
             WsMessage::Binary(bytes) => {
                 let mut frame = Frame::decode(bytes).map_err(|_| ErrorCode::BotIo)?;
@@ -230,22 +256,18 @@ async fn receive(
                 };
                 let event: Value =
                     serde_json::from_slice(&payload).map_err(|_| ErrorCode::BotIo)?;
-                let acknowledged = match incoming(connection.channel, &event, options.bot_id)? {
-                    Some(incoming)
-                        if !bots
-                            .admit_chat(
-                                connection.channel.id,
-                                incoming.peer.clone(),
-                                event["event"]["message"]["chat_type"] != "p2p",
-                                !incoming.passive,
-                            )
-                            .await? =>
-                    {
-                        true
+                let handling = connection.handle(bots, &event, options.bot_id);
+                tokio::pin!(handling);
+                // A lost connection may drop this work: without its acknowledgement the
+                // platform delivers the event again.
+                let acknowledged = loop {
+                    tokio::select! {
+                        result = &mut handling => break result?,
+                        _ = heartbeat.tick() => send_ping(&mut socket, options.service).await?,
                     }
-                    Some(incoming) => connection.admit(bots, incoming).await,
-                    None => true,
                 };
+                // Nothing was read meanwhile, which is not silence from the platform.
+                last_received = tokio::time::Instant::now();
                 // A non-200 response makes the platform deliver the event again later.
                 frame.payload = Some(serde_json::to_vec(&json!({"code":if acknowledged {200} else {500},"headers":null,"data":null})).map_err(|_| ErrorCode::BotIo)?);
                 socket
@@ -263,7 +285,12 @@ async fn receive(
     }
 }
 
-fn incoming(channel: &Channel, event: &Value, bot_id: &str) -> Result<Option<Incoming>, ErrorCode> {
+/// Parse a message event into its input and the keys of the pictures still to be downloaded.
+fn incoming(
+    channel: &Channel,
+    event: &Value,
+    bot_id: &str,
+) -> Result<Option<(Incoming, Vec<String>)>, ErrorCode> {
     let (ChannelConfig::Feishu { app_id, .. } | ChannelConfig::Lark { app_id, .. }) =
         &channel.config
     else {
@@ -291,6 +318,10 @@ fn incoming(channel: &Channel, event: &Value, bot_id: &str) -> Result<Option<Inc
     }
     let message = &event["event"]["message"];
     let group = message["chat_type"] != "p2p";
+    // A topic message carries both identities: `thread_id` for the topic and `root_id` for
+    // the message the topic hangs on. A quote reply outside a topic carries only `root_id`.
+    let topic = message["thread_id"].as_str().filter(|id| !id.is_empty());
+    let root = message["root_id"].as_str().filter(|id| !id.is_empty());
     let mentioned = message["mentions"].as_array().is_some_and(|mentions| {
         mentions
             .iter()
@@ -298,21 +329,26 @@ fn incoming(channel: &Channel, event: &Value, bot_id: &str) -> Result<Option<Inc
     });
     let content: Value = serde_json::from_str(message["content"].as_str().ok_or(ErrorCode::BotIo)?)
         .map_err(|_| ErrorCode::BotIo)?;
-    let Some(text) = content::text(message["message_type"].as_str().unwrap_or(""), &content) else {
-        return Ok(None);
+    let kind = message["message_type"].as_str().unwrap_or("");
+    let image_keys: Vec<String> = content::image_keys(kind, &content)
+        .into_iter()
+        .map(str::to_owned)
+        .collect();
+    let text = match content::text(kind, &content) {
+        Some(text) => text,
+        None if image_keys.is_empty() => return Ok(None),
+        None => String::new(),
     };
-    Ok(Some(Incoming {
+    let incoming = Incoming {
+        images: Vec::new(),
         channel_id: channel.id,
         peer: message["chat_id"]
             .as_str()
             .ok_or(ErrorCode::BotIo)?
             .to_owned(),
         sender: sender_id.to_owned(),
-        thread: message["thread_id"]
-            .as_str()
-            .or_else(|| message["root_id"].as_str())
-            .filter(|id| !id.is_empty())
-            .map(str::to_owned),
+        thread: topic.or(root).map(str::to_owned),
+        root: topic.and(root).map(str::to_owned),
         message_id: message["message_id"]
             .as_str()
             .ok_or(ErrorCode::BotIo)?
@@ -322,7 +358,16 @@ fn incoming(channel: &Channel, event: &Value, bot_id: &str) -> Result<Option<Inc
         passive: group && !mentioned,
         sender_type: sender["sender_type"].as_str().map(str::to_owned),
         context: None,
-    }))
+    };
+    Ok(Some((incoming, image_keys)))
+}
+
+/// Whether a platform identifier can be placed in a request path as it is.
+fn is_path_key(key: &str) -> bool {
+    !key.is_empty()
+        && key
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'-')
 }
 
 impl Connection<'_> {
@@ -330,11 +375,15 @@ impl Connection<'_> {
         &self,
         turn: domain::bot::Turn,
         conversation: domain::bot::Conversation,
+        group: bool,
     ) -> Result<(), ErrorCode> {
         let parts = media::reply_parts(&turn);
         if parts.is_empty() {
             return Err(ErrorCode::BotIo);
         }
+        // A group answer opens a topic on the message it answers and stays in the topic of a
+        // message that already arrived in one; a direct chat keeps quoting.
+        let in_thread = group || conversation.thread.is_some();
         let mut index = 0;
         for part in parts {
             match part {
@@ -343,7 +392,7 @@ impl Connection<'_> {
                         self.post_text(
                             &conversation.peer,
                             turn.reply_to.as_deref(),
-                            conversation.thread.is_some(),
+                            in_thread,
                             chunk,
                             &format!("{}-{index}", turn.id),
                         )
@@ -356,7 +405,7 @@ impl Connection<'_> {
                     self.post_image(
                         &conversation.peer,
                         turn.reply_to.as_deref(),
-                        conversation.thread.is_some(),
+                        in_thread,
                         image,
                         &format!("{}-{index}", turn.id),
                     )
@@ -418,13 +467,7 @@ impl Connection<'_> {
             body.as_object_mut()
                 .ok_or(ErrorCode::BotIo)?
                 .remove("receive_id");
-            body["reply_in_thread"] = json!(in_thread);
-            self.call(
-                "POST",
-                &format!("/open-apis/im/v1/messages/{message}/reply"),
-                Some(body),
-            )
-            .await?;
+            self.reply_message(message, body, in_thread).await?;
         } else {
             self.call(
                 "POST",
@@ -437,6 +480,7 @@ impl Connection<'_> {
     }
 
     /// Send one text message, as a reply to `reply_to` when present; `uuid` deduplicates retries.
+    /// `in_thread` asks for a topic reply, which `reply_message` may still answer plainly.
     async fn post_text(
         &self,
         peer: &str,
@@ -458,13 +502,7 @@ impl Connection<'_> {
             body.as_object_mut()
                 .ok_or(ErrorCode::BotIo)?
                 .remove("receive_id");
-            body["reply_in_thread"] = json!(in_thread);
-            self.call(
-                "POST",
-                &format!("/open-apis/im/v1/messages/{message}/reply"),
-                Some(body),
-            )
-            .await?;
+            self.reply_message(message, body, in_thread).await?;
         } else {
             self.call(
                 "POST",
@@ -472,6 +510,37 @@ impl Connection<'_> {
                 Some(body),
             )
             .await?;
+        }
+        Ok(())
+    }
+
+    /// Reply to `message`, in a topic when `in_thread`; a chat or message that refuses a
+    /// topic reply is answered plainly instead of losing the reply.
+    async fn reply_message(
+        &self,
+        message: &str,
+        mut body: Value,
+        in_thread: bool,
+    ) -> Result<(), ErrorCode> {
+        let path = format!("/open-apis/im/v1/messages/{message}/reply");
+        if in_thread {
+            body["reply_in_thread"] = json!(true);
+            let code = self.request("POST", &path, Some(&body)).await?["code"].as_i64();
+            if code == Some(0) {
+                return Ok(());
+            }
+            if !code.is_some_and(|code| TOPIC_REFUSED.contains(&code)) {
+                return Err(ErrorCode::BotIo);
+            }
+            tracing::info!(
+                channel = %self.channel.id,
+                message,
+                "Feishu refused a topic reply; replying plainly"
+            );
+        }
+        body["reply_in_thread"] = json!(false);
+        if self.request("POST", &path, Some(&body)).await?["code"] != 0 {
+            return Err(ErrorCode::BotIo);
         }
         Ok(())
     }
@@ -485,10 +554,14 @@ impl Connection<'_> {
             Ok(Disposition::Retry) | Err(_) => false,
             Ok(Disposition::Busy) => {
                 let uuid = format!("busy-{}", incoming.message_id);
+                let group = bots
+                    .chat_group(self.channel.id, &incoming.peer)
+                    .await
+                    .unwrap_or(false);
                 let notice = self.post_text(
                     &incoming.peer,
                     incoming.reply_to.as_deref(),
-                    incoming.thread.is_some(),
+                    group || incoming.thread.is_some(),
                     BUSY_NOTICE,
                     &uuid,
                 );
@@ -498,6 +571,79 @@ impl Connection<'_> {
                 true
             }
         }
+    }
+
+    /// Handle one event and report whether Feishu may consider it delivered.
+    async fn handle(&self, bots: &Bots, event: &Value, bot_id: &str) -> Result<bool, ErrorCode> {
+        let Some((mut incoming, image_keys)) = incoming(self.channel, event, bot_id)? else {
+            return Ok(true);
+        };
+        let group = event["event"]["message"]["chat_type"] != "p2p";
+        if !bots
+            .admit_chat(
+                self.channel.id,
+                incoming.peer.clone(),
+                group,
+                !incoming.passive,
+            )
+            .await?
+            || !self.attach(bots, &mut incoming, &image_keys).await
+        {
+            return Ok(true);
+        }
+        Ok(self.admit(bots, incoming).await)
+    }
+
+    /// Download the message's pictures into `incoming`, noting in its text how many are missing.
+    /// Returns `false` when the message is already admitted and only needs acknowledging.
+    async fn attach(&self, bots: &Bots, incoming: &mut Incoming, image_keys: &[String]) -> bool {
+        if image_keys.is_empty() {
+            return true;
+        }
+        let message = incoming.message_id.as_str();
+        let downloads = match bots.reception(incoming).await {
+            Reception::Duplicate => return false,
+            Reception::Refused => vec![Err(ErrorCode::ResourceExhausted); image_keys.len()],
+            Reception::Fetch => {
+                media::download_each(image_keys, |key, limit| self.download(message, key, limit))
+                    .await
+            }
+        };
+        let (images, missing) =
+            media::receive_images(self.image_directory.as_deref(), downloads).await;
+        if missing > 0 {
+            tracing::warn!(channel = %self.channel.id, message, missing, "Feishu pictures were left out");
+        }
+        incoming.images = images;
+        incoming.text = media::with_missing_note(&incoming.text, missing);
+        true
+    }
+
+    /// Fetch one picture of a message; the platform requires the two identifiers to match.
+    async fn download(
+        &self,
+        message: &str,
+        image_key: &str,
+        limit: usize,
+    ) -> Result<Vec<u8>, ErrorCode> {
+        if !is_path_key(message) || !is_path_key(image_key) {
+            return Err(ErrorCode::BotIo);
+        }
+        let token = self.token().await?;
+        let response = self
+            .client
+            .get(format!(
+                "{}/open-apis/im/v1/messages/{message}/resources/{image_key}?type=image",
+                self.api
+            ))
+            .bearer_auth(expose(&token))
+            .send()
+            .await
+            .map_err(|_| ErrorCode::BotIo)?;
+        if !response.status().is_success() {
+            return Err(ErrorCode::BotIo);
+        }
+        media::bounded_bytes(response, limit).await
     }
 
     async fn token(&self) -> Result<SecretString, ErrorCode> {
@@ -545,6 +691,20 @@ impl Connection<'_> {
         path: &str,
         body: Option<Value>,
     ) -> Result<Value, ErrorCode> {
+        let value = self.request(method, path, body.as_ref()).await?;
+        if value["code"] != 0 {
+            return Err(ErrorCode::BotIo);
+        }
+        Ok(value)
+    }
+
+    /// Send one API request and return its JSON body, whatever code the platform answers with.
+    async fn request(
+        &self,
+        method: &str,
+        path: &str,
+        body: Option<&Value>,
+    ) -> Result<Value, ErrorCode> {
         let token = self.token().await?;
         let request = self
             .client
@@ -558,15 +718,11 @@ impl Connection<'_> {
             )
             .bearer_auth(expose(&token));
         let request = if let Some(body) = body {
-            request.json(&body)
+            request.json(body)
         } else {
             request
         };
-        let value = json_response(request.send().await.map_err(|_| ErrorCode::BotIo)?).await?;
-        if value["code"] != 0 {
-            return Err(ErrorCode::BotIo);
-        }
-        Ok(value)
+        json_response(request.send().await.map_err(|_| ErrorCode::BotIo)?).await
     }
 }
 

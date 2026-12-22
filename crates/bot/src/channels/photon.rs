@@ -167,10 +167,12 @@ fn incoming(channel: &Channel, event: &Value) -> Option<Incoming> {
         return None;
     };
     Some(Incoming {
+        images: Vec::new(),
         channel_id: channel.id,
         peer: format!("{space}/{agent}"),
         sender: sender.to_owned(),
         thread: None,
+        root: None,
         message_id: id.to_owned(),
         text: text.to_owned(),
         reply_to: None,
@@ -229,8 +231,8 @@ impl Connection<'_> {
                 }
                 Packet::Connected => {
                     let subscribe = json!({
-                        "startSeq":handled.unwrap_or(0),
                         "apiVersion":API_VERSION,
+                        "startSeq":handled.unwrap_or(0),
                     });
                     let frame = socket_io::event(SUBSCRIBE_ACK, "subscribe", &subscribe);
                     send_text(&mut socket, frame).await?;

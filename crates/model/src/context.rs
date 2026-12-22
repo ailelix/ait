@@ -2,16 +2,40 @@ use std::sync::{Arc, Mutex};
 
 use serde_json::Value;
 
+use crate::methods::Method;
 use crate::outbound::{Outbound, QueueError};
 use crate::{ErrorCode, Runtime, ServerMessage};
 
-/// One validated request admitted by the API.
+/// One request as it enters the system, its method already split into segments.
 #[derive(Debug)]
 pub struct Request {
     /// Connection-local correlation ID.
     pub id: String,
-    /// Canonical method name.
-    pub method: String,
+    /// Canonical method name, split once on entry.
+    pub method: Method,
+    /// Owned business payload.
+    pub params: Value,
+}
+
+impl Request {
+    /// Separate the method, which dispatchers route on, from the payload a [`Context`] carries.
+    #[must_use]
+    pub fn into_parts(self) -> (Method, Payload) {
+        (
+            self.method,
+            Payload {
+                id: self.id,
+                params: self.params,
+            },
+        )
+    }
+}
+
+/// An admitted request without its method: the correlation ID and the business payload.
+#[derive(Debug)]
+pub struct Payload {
+    /// Connection-local correlation ID.
+    pub id: String,
     /// Owned business payload.
     pub params: Value,
 }
@@ -20,70 +44,43 @@ pub struct Request {
 ///
 /// Business services and connection subscriptions are passed separately to their owning crate.
 #[derive(Debug)]
-pub struct Context<'a> {
+pub struct Context {
     /// Authenticated caller, also retained by private dispatch on behalf of a visitor.
     pub actor: crate::share::Actor,
-    /// Admitted request consumed exactly once.
-    pub request: Request,
+    /// Admitted request payload consumed exactly once; its method travels beside the Context.
+    pub request: Payload,
     /// Shared Tokio task, admission and budget resources.
-    pub runtime: &'a Runtime,
-    /// Connection-owned, bounded response delivery queue.
-    pub outbound: &'a Outbound,
+    pub runtime: Arc<Runtime>,
+    /// Handle to the connection's bounded response delivery queue.
+    pub outbound: Outbound,
     /// Remaining capacity across every subscription kind on this connection.
     pub available_subscriptions: usize,
 }
 
-/// Failure to handle a request or deliver its response.
-#[derive(Debug, thiserror::Error)]
-pub enum DispatchError {
-    /// This handler does not implement the pending request; its Context remains available.
-    #[error("request not implemented by this handler")]
-    NotImplemented,
-    /// A consumed request could not deliver its response; processing must stop.
-    #[error(transparent)]
-    Delivery(#[from] QueueError),
-}
-
-impl Context<'_> {
-    /// Assert that a handler declining a request retained its Context.
-    ///
-    /// # Arguments
-    /// * `pending` - Request ownership after the handler returned `NotImplemented`.
-    /// * `handler` - Handler name included in the invariant failure diagnostic.
-    /// # Returns
-    /// Returns without modifying `pending` when the Context is still available.
-    /// # Panics
-    /// Logs an error and panics if the handler consumed the declined request.
-    #[track_caller]
-    pub fn assert_unhandled(pending: &Option<Self>, handler: &str) {
-        if pending.is_none() {
-            tracing::error!(
-                handler,
-                "Handler returned NotImplemented after consuming Context"
-            );
-        }
-        assert!(
-            pending.is_some(),
-            "Handler `{handler}` returned NotImplemented after consuming Context"
-        );
-    }
-
+impl Context {
     /// Execute an admitted `operation` after preceding shared-budget work completes.
     /// The API bounds pending requests; waiting here avoids rejecting a concurrent capability lane.
+    ///
+    /// # Arguments
+    /// * `method` - The request's method, at the segment position the operation matches from.
+    /// * `service` - Service the operation runs against.
+    /// * `failure` - Error returned when the service lock or its task fails.
+    /// * `operation` - Blocking operation that receives the method and the taken parameters.
+    ///
     /// # Errors
     /// Returns admission, service-lock, task or converted business errors.
     pub async fn call<S, R, E>(
         &mut self,
-        service: Option<Arc<Mutex<S>>>,
+        method: Method,
+        service: Arc<Mutex<S>>,
         failure: ErrorCode,
-        operation: fn(&mut S, &str, Value) -> Result<R, E>,
+        operation: fn(&mut S, &Method, Value) -> Result<R, E>,
     ) -> Result<R, ErrorCode>
     where
         S: Send + 'static,
         R: Send + 'static,
         E: Into<ErrorCode> + 'static,
     {
-        let method = std::mem::take(&mut self.request.method);
         let params = std::mem::take(&mut self.request.params);
         self.runtime
             .run_queued(service, failure, move |service| {
@@ -93,19 +90,21 @@ impl Context<'_> {
     }
 
     /// Execute one ordinary RPC and send its response or stable error.
+    /// Arguments are those of [`Context::call`].
     /// # Errors
     /// Returns an encoding or queue failure when the response cannot be delivered.
     pub async fn rpc<S, E>(
         mut self,
-        service: Option<Arc<Mutex<S>>>,
+        method: Method,
+        service: Arc<Mutex<S>>,
         failure: ErrorCode,
-        operation: fn(&mut S, &str, Value) -> Result<Value, E>,
+        operation: fn(&mut S, &Method, Value) -> Result<Value, E>,
     ) -> Result<(), QueueError>
     where
         S: Send + 'static,
         E: Into<ErrorCode> + 'static,
     {
-        let result = self.call(service, failure, operation).await;
+        let result = self.call(method, service, failure, operation).await;
         self.respond(result)
     }
 
@@ -120,10 +119,9 @@ impl Context<'_> {
     /// # Errors
     /// Returns the first encoding or queue failure.
     pub fn workspace(self, value: Value, event: Option<Value>) -> Result<(), QueueError> {
-        let outbound = self.outbound;
-        self.respond(Ok(value))?;
+        self.outbound.respond(self.request.id, Ok(value))?;
         if let Some(params) = event {
-            outbound.send(&ServerMessage::Event {
+            self.outbound.send(&ServerMessage::Event {
                 method: "workspace.update".to_owned(),
                 params,
             })?;

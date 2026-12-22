@@ -26,8 +26,9 @@ pub(super) struct Dependencies {
 pub fn start(state: &Arc<State>) -> Option<Worker> {
     let dependencies = state
         .push_tokens
-        .as_ref()
-        .and_then(|tokens| tokens.lock().ok()?.delivery.take());
+        .lock()
+        .ok()
+        .and_then(|mut tokens| tokens.delivery.take());
     let dependencies = dependencies?;
     let events = state.session_events.subscribe_attention();
     let cancellation = state.cancellation.child_token();

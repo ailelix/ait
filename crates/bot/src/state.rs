@@ -2,6 +2,7 @@ mod catalog;
 pub(crate) use catalog::{validate_channel, validate_github_setup};
 mod chats;
 mod conversations;
+pub(crate) use conversations::Reception;
 mod execution;
 mod follow;
 mod notifications;
@@ -28,6 +29,7 @@ use domain::bot::{
 use domain::{BotId, BotTurnId, ChannelId, ConversationId, TicketId};
 use model::ErrorCode;
 use model::bot::Store;
+use model::methods::{Method, split};
 use model::workspace::registry::{ProjectRegistry, WorkspaceRegistry};
 use serde_json::{Value, json};
 use tokio_util::sync::CancellationToken;
@@ -199,11 +201,20 @@ impl State {
 
     /// Index every stored turn, mark those a stopped daemon left executing `uncertain`, and
     /// put the notifications of interrupted wake turns back in their inbox, as of `now`.
+    ///
+    /// The store returns turns in no particular order; whether they load must not depend on it.
     fn load_turns(&mut self, now: DateTime<Utc>) -> Result<(), ErrorCode> {
         let mut stored_wakes = Vec::new();
         let mut rewritten = Vec::new();
+        let mut aliases = Vec::new();
         for conversation in self.store.conversations().map_err(|_| ErrorCode::BotIo)? {
-            self.channel(conversation.bot_id, conversation.channel_id)?;
+            let channel = self.channel(conversation.bot_id, conversation.channel_id)?;
+            // Feishu and Lark input was once keyed by event id with the platform message id as
+            // its reply target, so such a turn still answers for that message id.
+            let keyed_by_event = matches!(
+                channel.config,
+                ChannelConfig::Feishu { .. } | ChannelConfig::Lark { .. }
+            );
             if self
                 .conversations
                 .insert(conversation.id, conversation.clone())
@@ -219,9 +230,7 @@ impl State {
                         TurnStatus::Sending | TurnStatus::Running | TurnStatus::NeedsApproval
                     );
                     let original_delivery = turn.delivery;
-                    if turn.conversation_id != conversation.id
-                        || turn.sequence >= conversation.next_sequence
-                    {
+                    if !self.indexable(&conversation, &turn) {
                         return Err(model::bot::StorageError);
                     }
                     if interrupted {
@@ -231,14 +240,6 @@ impl State {
                     if turn.delivery == DeliveryStatus::Sending {
                         turn.delivery = DeliveryStatus::Uncertain;
                     }
-                    if self.receipts.contains_key(&turn.id)
-                        || self.order.contains_key(&(conversation.id, turn.sequence))
-                        || self
-                            .inputs
-                            .contains_key(&(conversation.channel_id, turn.message_id.clone()))
-                    {
-                        return Err(model::bot::StorageError);
-                    }
                     if let Some(sequence) = turn.bot_sequence {
                         let next = self
                             .next_bot_sequence
@@ -246,15 +247,13 @@ impl State {
                             .or_insert(1);
                         *next = (*next).max(sequence.saturating_add(1));
                     }
-                    if matches!(
-                        self.channel(conversation.bot_id, conversation.channel_id)
-                            .map(|c| &c.config),
-                        Ok(ChannelConfig::Feishu { .. } | ChannelConfig::Lark { .. })
-                    ) && let Some(message) = &turn.reply_to
+                    // A wake turn only borrows the reply target of the input before it.
+                    if keyed_by_event
+                        && turn.wake.is_none()
+                        && let Some(message) = &turn.reply_to
+                        && *message != turn.message_id
                     {
-                        self.inputs
-                            .entry((conversation.channel_id, message.clone()))
-                            .or_insert(turn.id);
+                        aliases.push(((conversation.channel_id, message.clone()), turn.id));
                     }
                     self.index_turn(&turn)
                         .map_err(|_| model::bot::StorageError)?;
@@ -269,7 +268,18 @@ impl State {
                     }
                     Ok(())
                 })
-                .map_err(|_| ErrorCode::BotIo)?;
+                .map_err(|_| {
+                    tracing::error!(
+                        conversation = %conversation.id,
+                        "stored Bot turns could not be loaded"
+                    );
+                    ErrorCode::BotIo
+                })?;
+        }
+        // Only now, and never over a message id a turn was admitted under: a reply target
+        // read before that turn must not make it look like a second admission.
+        for (key, id) in aliases {
+            self.inputs.entry(key).or_insert(id);
         }
         // The inbox goes first: a crash before the rewrites leaves an interrupted wake turn
         // executing on disk with its notifications already pending, and the next start finds
@@ -285,28 +295,102 @@ impl State {
         Ok(())
     }
 
-    pub(crate) fn execute(&mut self, method: &str, params: Value) -> Result<Value, ErrorCode> {
+    /// Whether `turn`, stored under `conversation`, belongs there and repeats no turn indexed
+    /// so far; the turn that does not is logged, as the daemon cannot start with it.
+    fn indexable(&self, conversation: &Conversation, turn: &Turn) -> bool {
+        let reason = if turn.conversation_id != conversation.id
+            || turn.sequence >= conversation.next_sequence
+        {
+            "outside its conversation"
+        } else if self.receipts.contains_key(&turn.id)
+            || self.order.contains_key(&(conversation.id, turn.sequence))
+            || self
+                .inputs
+                .contains_key(&(conversation.channel_id, turn.message_id.clone()))
+        {
+            "repeats a turn id, sequence or message id"
+        } else {
+            return true;
+        };
+        tracing::error!(
+            conversation = %conversation.id,
+            turn = %turn.id,
+            reason,
+            "stored Bot turn rejected"
+        );
+        false
+    }
+
+    /// Execute a Bot RPC owned by the state worker, matched segment by segment after `bot`.
+    ///
+    /// Turn cancellation stays available while the state is frozen; everything else fails.
+    ///
+    /// # Arguments
+    /// * `method` - Full canonical method name, nothing consumed, such as `bot.get.request`.
+    /// * `params` - Request parameters, decoded by the selected operation.
+    ///
+    /// # Errors
+    /// Returns `BotIo` once frozen, `MethodNotFound` for a method the worker does not own, and
+    /// validation, ownership or persistence failures of the operation.
+    pub(crate) fn execute(
+        &mut self,
+        method: impl Into<Method>,
+        params: Value,
+    ) -> Result<Value, ErrorCode> {
+        let method = method.into();
+        let ("bot", path) = method.split() else {
+            return Err(ErrorCode::MethodNotFound);
+        };
+        let (resource, action) = split(path);
+        if (resource, action) == ("turn", "cancel") {
+            return self.cancel(&decode(params)?);
+        }
         if self.frozen {
             return Err(ErrorCode::BotIo);
         }
-        match method {
-            "bot.channel.types.request" => {
+        match resource {
+            "get" | "setup" | "update" | "permissions" | "pause" | "resume" | "remove" => {
+                self.bot_request(resource, action, params)
+            }
+            "channel" => self.channel_request(action, params),
+            "conversation" => self.conversation_request(action, params),
+            "webhook" => self.webhook_request(action, params),
+            _ => self.record_request(resource, action, params),
+        }
+    }
+
+    /// The Bot itself: `bot.<resource>[.<action>]`.
+    fn bot_request(
+        &mut self,
+        resource: &str,
+        action: &str,
+        params: Value,
+    ) -> Result<Value, ErrorCode> {
+        match (resource, action) {
+            ("get", "") => {
+                let request: protocol::WorkspaceRequest = decode(params)?;
+                Ok(json!({"bot":self.current(&request.workspace_id).ok().map(view)}))
+            }
+            ("setup", "") => self.setup(decode(params)?),
+            ("update", "") => self.update(decode(params)?),
+            ("permissions", "update") => self.update_permissions(decode(params)?),
+            ("pause", "") => self.pause(&decode(params)?),
+            ("resume", "") => self.resume(&decode(params)?),
+            ("remove", "") => self.remove(&decode(params)?),
+            _ => Err(ErrorCode::MethodNotFound),
+        }
+    }
+
+    /// Channels without a platform-specific flow: `bot.channel.<action>`.
+    fn channel_request(&mut self, action: &str, params: Value) -> Result<Value, ErrorCode> {
+        match action {
+            "types" => {
                 let _: protocol::Empty = decode(params)?;
                 Ok(
                     json!({"supported":["builtin","telegram","feishu"],"email":{"supported":false,"planned":true}}),
                 )
             }
-            "bot.get.request" => {
-                let request: protocol::WorkspaceRequest = decode(params)?;
-                Ok(json!({"bot":self.current(&request.workspace_id).ok().map(view)}))
-            }
-            "bot.setup.request" => self.setup(decode(params)?),
-            "bot.update.request" => self.update(decode(params)?),
-            "bot.permissions.update.request" => self.update_permissions(decode(params)?),
-            "bot.pause.request" => self.pause(&decode(params)?),
-            "bot.resume.request" => self.resume(&decode(params)?),
-            "bot.remove.request" => self.remove(&decode(params)?),
-            "bot.channel.create.request" => {
+            "create" => {
                 let request: protocol::ChannelCreate = decode(params)?;
                 // Only the center issues webhook endpoints; see `channels::webhook`.
                 if matches!(request.config, ChannelConfig::Webhook { .. }) {
@@ -314,16 +398,16 @@ impl State {
                 }
                 self.create_channel(request)
             }
-            "bot.channel.update.request" => self.update_channel(decode(params)?),
-            "bot.channel.delete.request" => self.delete_channel(&decode(params)?),
-            "bot.channel.list.request" => {
+            "update" => self.update_channel(decode(params)?),
+            "delete" => self.delete_channel(&decode(params)?),
+            "list" => {
                 let request: protocol::WorkspaceRequest = decode(params)?;
                 let bot = self.current(&request.workspace_id)?.id;
                 Ok(
                     json!({"channels":self.catalog.channels.iter().filter(|channel| channel.bot_id == bot && !channel.deleted).map(project_channel).collect::<Vec<_>>()}),
                 )
             }
-            "bot.channel.status.request" => {
+            "status" => {
                 let request: protocol::ChannelRequest = decode(params)?;
                 let bot = self.current(&request.workspace_id)?.id;
                 let channel = self.channel(bot, request.channel_id)?;
@@ -331,40 +415,66 @@ impl State {
                     json!({"channelId":channel.id,"enabled":channel.enabled,"connection":self.channel_status.get(&channel.id)}),
                 )
             }
-            "bot.conversation.open.request" => self.open(&decode(params)?),
-            "bot.conversation.list.request" => {
+            _ => Err(ErrorCode::MethodNotFound),
+        }
+    }
+
+    /// Conversations: `bot.conversation.<action>`.
+    fn conversation_request(&mut self, action: &str, params: Value) -> Result<Value, ErrorCode> {
+        match action {
+            "open" => self.open(&decode(params)?),
+            "list" => {
                 let request: protocol::WorkspaceRequest = decode(params)?;
                 let bot = self.current(&request.workspace_id)?.id;
                 Ok(
                     json!({"conversations":self.conversations.values().filter(|conversation| conversation.bot_id == bot).map(|conversation| self.project_conversation(conversation)).collect::<Vec<_>>()}),
                 )
             }
-            "bot.conversation.reset.request" => {
+            "reset" => {
                 let request: protocol::ConversationRequest = decode(params)?;
                 let bot = self.current(&request.workspace_id)?.id;
                 self.conversation(bot, request.conversation_id)?;
                 // An old client's per-chat confirmation cannot authorize a Bot-wide reset.
                 Err(ErrorCode::IncompatibleVersion)
             }
-            "bot.context.reset.request" => self.reset_context(&decode(params)?),
-            "bot.chat.list.request" => self.list_chats(&decode(params)?),
-            "bot.chat.update.request" => self.update_chat(&decode(params)?),
-            "bot.message.send.request" => self.send(decode(params)?),
-            "bot.history.get.request" => self.history(&decode(params)?),
-            "bot.turn.get.request" => {
+            _ => Err(ErrorCode::MethodNotFound),
+        }
+    }
+
+    /// Center-hosted webhook Channels: `bot.webhook.<resource>.<action>`.
+    fn webhook_request(&mut self, path: &str, params: Value) -> Result<Value, ErrorCode> {
+        match split(path) {
+            ("message", "send") => self.webhook_send(decode(params)?),
+            ("delivery", "ack") => self.webhook_ack(&decode(params)?),
+            ("conversation", "close") => self.webhook_close(&decode(params)?),
+            _ => Err(ErrorCode::MethodNotFound),
+        }
+    }
+
+    /// Context, chats, messages, history, turns, memory, notifications and tickets.
+    fn record_request(
+        &mut self,
+        resource: &str,
+        action: &str,
+        params: Value,
+    ) -> Result<Value, ErrorCode> {
+        match (resource, action) {
+            ("context", "reset") => self.reset_context(&decode(params)?),
+            ("chat", "list") => self.list_chats(&decode(params)?),
+            ("chat", "update") => self.update_chat(&decode(params)?),
+            ("message", "send") => self.send(decode(params)?),
+            ("history", "get") => self.history(&decode(params)?),
+            ("turn", "get") => {
                 let request: protocol::TurnRequest = decode(params)?;
                 let bot = self.current(&request.workspace_id)?.id;
                 Ok(json!({"turn":self.owned_turn(bot, request.turn_id)?}))
             }
-            "bot.memory.get.request" => self.memory(&decode(params)?),
-            "bot.notifications.list.request" => self.list_notifications(&decode(params)?),
-            "bot.ticket.list.request" => self.list_tickets(&decode(params)?),
-            "bot.ticket.get.request" => self.get_ticket(&decode(params)?),
-            "bot.ticket.update.request" => self.user_update_ticket(decode(params)?, Utc::now()),
-            "bot.memory.update.request" => self.update_memory(&decode(params)?),
-            "bot.webhook.message.send.request" => self.webhook_send(decode(params)?),
-            "bot.webhook.delivery.ack.request" => self.webhook_ack(&decode(params)?),
-            "bot.webhook.conversation.close.request" => self.webhook_close(&decode(params)?),
+            ("memory", "get") => self.memory(&decode(params)?),
+            ("memory", "update") => self.update_memory(&decode(params)?),
+            ("notifications", "list") => self.list_notifications(&decode(params)?),
+            ("ticket", "list") => self.list_tickets(&decode(params)?),
+            ("ticket", "get") => self.get_ticket(&decode(params)?),
+            ("ticket", "update") => self.user_update_ticket(decode(params)?, Utc::now()),
             _ => Err(ErrorCode::MethodNotFound),
         }
     }
@@ -608,6 +718,7 @@ fn queued_turn(
         sequence: conversation.next_sequence,
         generation: conversation.generation,
         text,
+        images: Vec::new(),
         reply_to: None,
         bot_sequence: None,
         sender_type: None,
@@ -644,7 +755,7 @@ fn view(bot: &Bot) -> Value {
 /// Client projection of a channel; the owning Bot's storage identity is never exposed.
 fn project_channel(channel: &Channel) -> Value {
     json!({"id":channel.id,"config":channel.config,"enabled":channel.enabled,
-        "cursor":channel.cursor,"deleted":channel.deleted})
+        "cursor":channel.cursor,"deleted":channel.deleted,"access":channel.access})
 }
 
 #[cfg(test)]

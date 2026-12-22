@@ -22,13 +22,20 @@ flowchart LR
 - 每个会话一个未修改的 `omp --mode rpc-ui` 进程，由 argv 启动，不经过 shell；环境为 daemon
   环境加上 Agent 的私有覆盖，私有覆盖不进入持久配置（`transport`）。模型目录与命令发现各用一个
   `--no-session` 临时进程，完成后关闭（`session::probe`）。
-- 启动参数顺序：`--mode rpc-ui --approval-mode <档位>`，然后依次是可选的 `--smol`/`--slow`/`--plan <模型>`、
+- 启动参数顺序：`--mode rpc-ui --approval-mode <档位> --allow-home`，然后依次是可选的 `--smol`/`--slow`/`--plan <模型>`、
   `--model <provider/id>`、`--thinking <级别>`、`--no-session` 或 `--session <会话文件>`、
-  `--append-system-prompt <文本>`（`config::launch_arguments`）。
+  `--append-system-prompt <文本>`（`config::launch_arguments`）。`--allow-home` 防止 OMP 在工作目录为
+  `~` 时自动切到临时目录：AIT 会以工作目录为根启动 OMP，而历史读取会拒绝记录 cwd 与工作目录不符的会话。
 - 握手：等待 `ready`（默认 20 秒）。OMP 宣告支持 v2 且帧尺寸为 1 MiB / 64 MiB 时，发送
   `negotiate_protocol`，并要求返回 v2；否则留在 v1。随后依次执行 `set_ask_dialog`、
-  `set_subagent_subscription`（`events`，被拒绝时退到 `progress`）、`get_state`、恢复模型与 Fast。
-  OMP 拒绝前两项不算失败（`session::prepare`）。
+  `set_subagent_subscription`（`events`，被拒绝时退到 `progress`）、
+  `set_event_filter`（`events: null`、`messageUpdates: "delta"`）、`get_state`、恢复模型与 Fast。
+  OMP 拒绝前三项不算失败（`session::prepare`）。
+- `set_event_filter` 让主会话的 `message_update` 只带增量：`message` 缩为 `{role}`，行键与时间取自正在
+  流式输出的助手消息的 `message_start`；没有这样的消息时该增量不显示，完整文本仍由 `message_end` 给出。
+  不请求时 OMP 每次更新都重复整条已累积的消息，长回复的输出量按平方增长，Ait 读取落后时 OMP 需要暂存积压，
+  投递失败即中途退出。旧版 OMP 拒绝该命令或不回显 `delta` 时继续发送完整消息，两种形态得到相同的行；
+  `events` 必须显式给出，`null` 表示不按事件类型过滤。子 Agent 事件不经过该过滤（`stream::message_update`）。
 - 请求默认超时 60 秒；模型发现中的 `get_available_models` 不设超时，恢复时的同一请求受请求超时约束。
   `rpcTimeoutMs` 同时替换 ready 与请求超时。
 - 每条物理 stdout 行上限 64 MiB，超过即关闭连接。v2 分块按身份、顺序、数量（≤256）、单块
@@ -58,6 +65,10 @@ flowchart LR
   `fallbackChains`（`modelFallback.<role>`，支持 `provider/model[:effort]`、`provider/*` 通配与 `@role` 别名）；
   使用 OMP 的公开 `config` 命令，不直接编辑用户配置文件，不为元数据启动 RPC 探针。原生库读取失败时显示原因，
   不回退到 Ait 存储。
+- 角色选择的模型选项只发送基础 `provider/model` 与 `metadata.efforts`，不逐个展开 `:effort` 选项；
+  客户端读取 `provider.features.list` 时展开回具体 `:effort` 选项，保持预设编辑、profile 与 Bot 的取值兼容。
+  已保存的 `:effort` 赋值在后端仍解析为具体选项；活动会话的角色快照只含继承、未分配与已选值，不重复模型目录。
+  整个目录特性控制在 800 KiB 内，留在 900 KiB RPC 响应预算之下。
 - 预设切换复用私有 `--config` overlay，按需生成 `modelRoles` 与 `retry.fallbackChains`：遗漏角色与备选链回继承
   `native`（不写入 overlay），显式 `unset` 写 `null`，默认模型与思考等级随预设一起应用；原生 `model_changed`
   同步更新会话已选模型快照，确保切回原预设默认模型时仍触发切换；会话仍用 `rpc-ui`
@@ -75,6 +86,8 @@ flowchart LR
   `sessionFile`、`inputIds`、`empty`、`createdAt`。恢复时仍接受旧句柄的 `native_handle`
   作为会话文件的回退。`inputIds` 按消息时间只保留最新 4096 条；旧句柄中更多的条目在恢复时同样
   只保留最新 4096 条，不使恢复失败。
+- 交互恢复只校验文件头、会话身份和工作目录，并从句柄恢复输入关联。当前任务状态来自原生
+  `get_state`，不要求先投影历史分支。
 - 恢复只传 `--session <文件>`，不传 `--model`：OMP 用会话记录的模型启动。随后若所选模型与当前模型
   不同、且在请求超时内出现在 `get_available_models` 中，则 `set_model`，否则保留 OMP 的模型并
   记录日志；迟到的模型列表作为无关联响应被忽略。
@@ -106,6 +119,11 @@ flowchart LR
   在事件排空后每 2 秒至多发一次后台 `get_state`；只有 `isSettled: true` 且没有矛盾事实时才收尾。
   已收到关联结果时保留其结果；两次相隔至少 2 秒的空闲确认后仍无结果，按协议失败结束。
   请求超时内没有回答的核对被放弃并重新发出。
+- 回合进行中超过 10 分钟没有原生事件时，按提供方静默失败结束（`Timeout`、`provider_idle`，
+  消息为 `OMP provider idle deadline exceeded`）。等待用户回答或工具结果（助手 `message_end` 的
+  `toolUse` 到下一次 `agent_start`/`turn_start`）不计静默；`agent_end` 后由空闲核对接管；
+  `response` 只是控制请求的答复，不算活动。超时后向 OMP 发送 `abort`，丢弃该轮残留帧直到
+  `abort` 答复，再接受下一条 prompt。
 - 任一后台 `get_state`（包括回合结束后的读取）报告另一个 UUID 形式的 `sessionId` 时，例如扩展命令
   切换了会话，Ait 跟随新会话：持久句柄改用新的 `sessionId` 与 `sessionFile`，发布运行信息；排队事件与
   当前回合延续，旧会话未完成的工具标为结束。非 UUID 的会话 ID 仍按协议失败处理。
@@ -194,8 +212,9 @@ flowchart LR
 - **通用问答**：`select` 为单选，保留选项说明；`confirm` 为 Yes/No 问题，回答为 `{confirmed}`；
   `input` 为文本，placeholder 提到 optional 或 skip 时允许空答案；`editor` 为多行文本，保留换行。
   拒绝回答为 `{cancelled: true}`。
-- `notify` 显示为对应级别的通知；`open_url` 显示为带链接与说明的助手消息；二者不需要回复。
-  其他方法不回复。
+- `notify` 显示为对应级别的通知；`open_url` 显示为带链接与说明的助手消息；`setStatus`、
+  `setWidget`、`setTitle`、`set_editor_text` 也不需要回复。其他方法（例如更新版本 OMP 的对话方法）
+  以 `{cancelled: true}` 立即答复，避免 OMP 一直等待；答复后不保留待处理对话。
 
 ## 时间线投影
 
@@ -233,7 +252,9 @@ flowchart LR
 - 读取会话文件分两遍：先建立 id、parent、`activeLeafId` 与偏移的索引，再只重读当前分支。
   当前叶子取最后一个条目的 `activeLeafId`（指向已知条目时；为 null 表示空分支），否则取最后一个
   不是任何条目父节点的条目。损坏或不完整的行、重复 ID（后者为准）、悬空的父节点和环都被容忍；
-  无法投影的单个条目被跳过。单个文件上限 64 MiB、131072 个条目（`history/reader`）。
+  无法投影的单个条目被跳过。时间线按固定文件长度和摘要续读，每页重建轻量分支索引，
+  再按偏移读取当前窗口的正文。通常每页读取 100 个非控制条目或 4 MiB，同一时间戳的消息沿用分支内序号。
+  完整检查仍限制单个文件为 64 MiB、131072 个条目（`history/reader`）。
 - 投影：丢弃 system、只含 `<system-reminder>` 的 developer 消息和控制条目；`bashExecution` 为 shell 行；
   `compaction` 为压缩行；其他 developer 消息、未知角色与未知条目为 `[类型] 文本` 行；
   分支上没有结果的工具调用显示为运行中。原生调用 ID 会跨运行重复，所以每条 `toolResult` 只配给它之前

@@ -11,11 +11,13 @@ use crate::tests::logs;
 
 mod audit;
 mod compatibility;
+mod daemons;
 mod edit_detail;
 mod native;
 mod permissions;
 mod questions;
 mod recovery;
+mod steering;
 
 fn fixture(scenario: &str) -> (TempDir, AntigravityClient, AgentSessionSpec) {
     let (directory, mut client, spec) = crate::tests::fixture();

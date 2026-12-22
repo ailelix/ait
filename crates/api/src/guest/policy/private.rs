@@ -3,6 +3,7 @@
 use std::future::Future;
 use std::sync::Arc;
 
+use model::methods::Method;
 use model::outbound::Outbound;
 use model::{ErrorCode, Request};
 use serde_json::{Value, json};
@@ -14,6 +15,12 @@ use crate::Shared;
 /// Reply post-processing for a privately executed guest request.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Private {
+    /// Advertise only methods available to this session.
+    ServerInfo,
+    /// Return only a task receipt or the visitor's own statuses.
+    Inbox,
+    /// A single timeline with no accompanying Agent snapshot.
+    AgentTimeline,
     /// Project a viewer's read state and available actions.
     Personal,
     /// Keep only workspaces in scope.
@@ -119,15 +126,20 @@ pub(super) fn filter_workspaces(listing: &Value, keep: Keep<'_>) -> Value {
 /// Read the directory page by page until the shared workspace appears.
 async fn find_workspace(
     state: &Shared,
-    method: &str,
+    method: Method,
     mut params: Value,
     id: &str,
     actor: model::share::Actor,
 ) -> Result<Value, ErrorCode> {
     for _ in 1..MAX_WORKSPACE_PAGES {
-        let reply =
-            crate::connection::rpc::execute_observed(state, method, params.clone(), actor, None)
-                .await?;
+        let reply = crate::connection::rpc::execute_observed(
+            state,
+            method.clone(),
+            params.clone(),
+            actor.clone(),
+            None,
+        )
+        .await?;
         let cursor = &reply["pageInfo"]["nextCursor"];
         if !matching(&reply["entries"], "id", id).is_empty()
             || reply["pageInfo"]["hasMore"] != true
@@ -159,10 +171,36 @@ fn matching<'a>(items: &'a Value, field: &str, id: &str) -> Vec<&'a Value> {
 pub(crate) async fn execute(
     session: &Session,
     state: &Arc<Shared>,
-    method: &str,
+    method: Method,
     params: Value,
     private: Private,
 ) -> Result<Value, ErrorCode> {
+    if private == Private::ServerInfo {
+        return serde_json::to_value(super::server_info(session, state))
+            .map_err(|_| ErrorCode::InvalidMessage);
+    }
+    if private == Private::Inbox {
+        if method == "share.task.list.request" {
+            return super::inbox::list(session, state).await;
+        }
+        let params = super::inbox::submission(session, state, &params).await?;
+        let reply = create(
+            session,
+            state,
+            Creation {
+                method: Method::from("agent.create.request"),
+                params,
+                private: Private::AgentCreate,
+                observer: None,
+            },
+        )
+        .await?;
+        let id = reply["agentId"]
+            .as_str()
+            .or_else(|| reply["agent"]["id"].as_str())
+            .ok_or(ErrorCode::Forbidden)?;
+        return Ok(json!({"id":id}));
+    }
     if private == Private::Personal {
         return super::attention::request(session, state, method, params).await;
     }
@@ -171,7 +209,7 @@ pub(crate) async fn execute(
             session,
             state,
             Creation {
-                method: method.to_owned(),
+                method,
                 params,
                 private,
                 observer: None,
@@ -200,8 +238,14 @@ pub(crate) async fn execute(
             Ok(listing)
         }
         (Private::ProjectList, Some(Keep::Project(id))) => Ok(filter_projects(&reply, id)),
+        (Private::AgentTimeline, _) => {
+            session.registration.note_timeline_opened(&session.author);
+            Ok(guest_timeline(reply))
+        }
         (
-            Private::Personal
+            Private::Inbox
+            | Private::ServerInfo
+            | Private::Personal
             | Private::WorkspaceList
             | Private::ProjectList
             | Private::TerminalCreate
@@ -230,8 +274,19 @@ pub(crate) async fn execute(
     }
 }
 
+/// A visitor can follow a turn without receiving a workspace or Agent snapshot.
+fn guest_timeline(mut reply: Value) -> Value {
+    let running = matches!(
+        reply["agent"]["status"].as_str(),
+        Some("initializing" | "running")
+    ) || !reply["agent"]["activeTurn"].is_null();
+    reply["agentRunning"] = Value::Bool(running);
+    reply["agent"] = Value::Null;
+    reply
+}
+
 struct Creation {
-    method: String,
+    method: Method,
     params: Value,
     private: Private,
     observer: Option<(Outbound, usize)>,
@@ -267,6 +322,7 @@ async fn create(
 ) -> Result<Value, ErrorCode> {
     let state = state.clone();
     let grant = session.registration.grant();
+    let actor = session.actor();
     let cancellation = session.cancellation().clone();
     state
         .runtime
@@ -278,9 +334,9 @@ async fn create(
             }
             let reply = crate::connection::rpc::execute_observed(
                 &state,
-                &creation.method,
+                creation.method,
                 creation.params,
-                model::share::Actor::Guest(grant),
+                actor,
                 creation.observer,
             )
             .await?;
@@ -304,7 +360,7 @@ async fn create(
                         |id| async move {
                             crate::connection::rpc::execute(
                                 &state,
-                                "agent.cancel.request",
+                                Method::from("agent.cancel.request"),
                                 json!({"agentId": id}),
                             )
                             .await
@@ -313,7 +369,10 @@ async fn create(
                     )
                     .await?;
                 }
-                Private::Personal
+                Private::AgentTimeline
+                | Private::ServerInfo
+                | Private::Inbox
+                | Private::Personal
                 | Private::WorkspaceList
                 | Private::ProjectList
                 | Private::Download => {
@@ -331,7 +390,8 @@ async fn create(
 async fn prune_terminals(state: &Shared) {
     let recorded = state.shares.terminal_ids();
     let Ok(listed) =
-        crate::connection::rpc::execute(state, "terminal.list.request", json!({})).await
+        crate::connection::rpc::execute(state, Method::from("terminal.list.request"), json!({}))
+            .await
     else {
         return;
     };

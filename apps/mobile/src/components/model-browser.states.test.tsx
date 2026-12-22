@@ -13,6 +13,16 @@ vi.mock("@/data/provider-presets", () => ({
 vi.mock("@/agent-controls/preset-context", () => ({
   useAgentPresetContext: () => ({ data: undefined, error: null }),
 }));
+const shownModels = vi.hoisted(() => ({ byProvider: {} as Record<string, string[]> }));
+vi.mock("@/hooks/use-daemon-config", () => ({
+  useDaemonConfig: () => ({
+    config: {
+      providers: Object.fromEntries(
+        Object.entries(shownModels.byProvider).map(([id, models]) => [id, { shownModels: models }]),
+      ),
+    },
+  }),
+}));
 vi.mock("@/lib/overlay-root", () => ({ useCurrentOverlayLayer: () => 4 }));
 vi.mock("@/agent-profiles", () => ({ AgentProfileGlyph: () => null }));
 vi.mock("@/constants/layout", () => ({ useIsCompactFormFactor: () => false }));
@@ -99,6 +109,7 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   vi.unstubAllGlobals();
+  shownModels.byProvider = {};
 });
 
 describe("ModelBrowser across all providers", () => {
@@ -189,6 +200,35 @@ describe("ModelBrowser across all providers", () => {
 });
 
 describe("ModelBrowser inside one provider", () => {
+  it("selects a named AIT provider before resolving identical remote model names", () => {
+    const ait = modelsProvider("ait-agent", "AIT Agent", ["id1", "id2"]);
+    if (ait.modelSelection.kind !== "models") throw Error("expected models");
+    ait.modelSelection.rows.forEach((row, i) => {
+      const name = i === 0 ? "First · team" : "Second";
+      row.connection = { id: String(i), name, remoteModelId: "shared" };
+      row.modelLabel = name + " · shared";
+    });
+    const state = browserState({ providers: [ait], view: providerView(ait.id, ait.label) });
+    const onSelect = vi.fn();
+    const view = render(<ModelBrowser state={state} onSelect={onSelect} />);
+    expect(screen.getByText("First · team")).toBeTruthy();
+    expect(screen.queryByTestId("model-row-ait-agent-id2")).toBeNull();
+    fireEvent.click(screen.getByTestId("model-connection-1"));
+    const connection = { id: "1", name: "Second" };
+    expect(state.drillDown).toHaveBeenCalledWith("ait-agent", "AIT Agent", connection);
+    expect(onSelect).not.toHaveBeenCalled();
+    view.rerender(
+      <ModelBrowser
+        state={{ ...state, view: { ...providerView(ait.id, ait.label), connection } }}
+        onSelect={onSelect}
+      />,
+    );
+    expect(screen.queryByTestId("model-row-ait-agent-id1")).toBeNull();
+    expect(screen.getByText("shared")).toBeTruthy();
+    fireEvent.click(screen.getByTestId("model-row-ait-agent-id2"));
+    expect(onSelect).toHaveBeenCalledWith("ait-agent", "id2");
+  });
+
   it("shows a loading state while the provider's models are being fetched", () => {
     const loading: ProviderSelectorProvider = {
       id: "codex",
@@ -257,6 +297,57 @@ describe("ModelBrowser inside one provider", () => {
     expect(screen.queryByTestId("model-row-omp-large")).toBeNull();
     fireEvent.click(screen.getByTestId("model-row-omp-fast"));
     expect(onSelect).toHaveBeenCalledWith("omp", "fast");
+  });
+});
+
+describe("ModelBrowser with models picked in Settings", () => {
+  const omp = modelsProvider("omp", "OMP", ["large", "fast", "huge", "tiny"]);
+
+  it("lists the picked models, keeps the selected one in view and folds the rest", () => {
+    shownModels.byProvider = { omp: ["fast"] };
+    const onSelect = vi.fn();
+    render(
+      <ModelBrowser
+        state={browserState({ providers: [omp], view: providerView("omp", "OMP") })}
+        onSelect={onSelect}
+      />,
+    );
+    expect(screen.getByTestId("model-row-omp-fast")).toBeTruthy();
+    expect(screen.getByTestId("model-row-omp-large")).toBeTruthy();
+    expect(screen.queryByTestId("model-row-omp-huge")).toBeNull();
+
+    fireEvent.click(screen.getByTestId("model-browser-toggle-folded"));
+    fireEvent.click(screen.getByTestId("model-row-omp-huge"));
+    expect(onSelect).toHaveBeenCalledWith("omp", "huge");
+  });
+
+  it("searches every model of the provider, picked or not", () => {
+    shownModels.byProvider = { omp: ["fast"] };
+    render(
+      <ModelBrowser
+        state={browserState({
+          providers: [omp],
+          view: providerView("omp", "OMP"),
+          searchQuery: "tiny",
+        })}
+        onSelect={vi.fn()}
+      />,
+    );
+    expect(screen.getByTestId("model-row-omp-tiny")).toBeTruthy();
+    expect(screen.queryByTestId("model-browser-toggle-folded")).toBeNull();
+  });
+
+  it("lists every model while nothing is picked", () => {
+    render(
+      <ModelBrowser
+        state={browserState({ providers: [omp], view: providerView("omp", "OMP") })}
+        onSelect={vi.fn()}
+      />,
+    );
+    for (const model of ["large", "fast", "huge", "tiny"]) {
+      expect(screen.getByTestId(`model-row-omp-${model}`)).toBeTruthy();
+    }
+    expect(screen.queryByTestId("model-browser-toggle-folded")).toBeNull();
   });
 });
 
@@ -382,6 +473,15 @@ describe("useModelBrowser", () => {
     expect(settings.getAttribute("aria-disabled")).toBe("true");
     fireEvent.click(settings);
     expect(useProviderSettingsStore.getState().visible).toBe(false);
+  });
+
+  it("returns from an AIT connection to the names even with a sole outer provider", () => {
+    render(<Harness hookProviders={[modelsProvider("ait-agent", "AIT Agent", ["id"])]} />);
+    act(() => latest.drillDown("ait-agent", "AIT Agent", { id: "1", name: "Team" }));
+    expect(screen.getByRole("heading").textContent).toBe("Team");
+    fireEvent.click(screen.getByText("Back"));
+    expect(latest.view).toEqual(providerView("ait-agent", "AIT Agent"));
+    expect(screen.queryByText("Back")).toBeNull();
   });
 
   it("has no way back to the provider list when there is only one provider", () => {

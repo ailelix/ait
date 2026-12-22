@@ -499,10 +499,12 @@ fn incoming(
         head = context.head_sha,
     );
     Incoming {
+        images: Vec::new(),
         channel_id,
         peer: format!("repo:{repository_id}:pr:{}", context.pull_number),
         sender: "github-review".to_owned(),
         thread: Some(context.head_sha.clone()),
+        root: None,
         message_id,
         text,
         reply_to: context.trigger_comment_id.clone(),

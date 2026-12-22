@@ -14,7 +14,8 @@ import { useHostRuntimeClient } from "@/runtime/host-runtime";
 import { confirmDialog } from "@/utils/confirm-dialog";
 import { BotPermissionFields } from "./bot-permissions";
 import { BotExecutionFields, executionDraft, resolveExecution, useBotProviders } from "./bot-setup";
-import { botKeys, isBotConflict } from "./queries";
+import { BotSettingsSection } from "./bot-settings-section";
+import { botKeys, isBotConflict, setWorkspaceBot } from "./queries";
 import { closeBotSessionTab } from "./session-tab";
 import { botStyles as styles } from "./styles";
 
@@ -79,7 +80,7 @@ function BotMemoryEditor({
   });
   return (
     <View style={styles.card}>
-      <Field label={t("bots.memory")} hint={t("bots.memoryHint")}>
+      <Field label={t("bots.memory")}>
         <FormTextInput
           multiline
           initialValue={draft.text}
@@ -160,7 +161,9 @@ function BotModelSection({
         disabled={disabled}
         showMode={showMode}
       />
-      <Text style={styles.hint}>{t("bots.configurationHint")}</Text>
+      {execution.model !== bot.execution.model || execution.provider !== bot.execution.provider ? (
+        <Text style={styles.hint}>{t("bots.configurationHint")}</Text>
+      ) : null}
       {save.error ? <Text style={styles.error}>{save.error.message}</Text> : null}
       {!readOnly ? (
         <Button
@@ -175,6 +178,10 @@ function BotModelSection({
   );
 }
 
+/**
+ * Permissions save as they change, like the chat reception rows: each change sends the whole
+ * profile, and changes made while one is in flight queue behind it in order.
+ */
 function BotPermissionsSection({
   serverId,
   workspaceId,
@@ -182,8 +189,6 @@ function BotPermissionsSection({
   permissions,
   interactive,
   readOnly,
-  saved,
-  onSaved,
 }: {
   serverId: string;
   workspaceId: string;
@@ -191,54 +196,50 @@ function BotPermissionsSection({
   permissions: BotPermissions;
   interactive: boolean;
   readOnly: boolean;
-  /** Whether this screen saved the current permissions; kept by the parent across re-keys. */
-  saved: boolean;
-  onSaved: (saved: boolean) => void;
 }) {
   const { t } = useTranslation();
   const client = useHostRuntimeClient(serverId);
   const queryClient = useQueryClient();
-  const [draft, setDraft] = useState(permissions);
   const { providers } = useBotProviders(serverId, cwd, interactive);
   const legacyGroups = !useHostFeature(serverId, "workspaceBotPermissionGroups");
+  const manageScope = useHostFeature(serverId, "workspaceBotManageScope");
+  const agentConfigs = useHostFeature(serverId, "workspaceBotAgentConfigs");
   const save = useMutation({
-    mutationFn: async () => {
+    scope: { id: `bot-permissions:${serverId}:${workspaceId}` },
+    mutationFn: async (next: BotPermissions) => {
       if (!client) throw new Error(t("bots.disconnected"));
       return await client.botRequest("bot.permissions.update.request", {
         workspaceId,
-        permissions: draft,
+        permissions: next,
       });
     },
     onSuccess: ({ bot }) => {
-      onSaved(true);
       queryClient.setQueryData(botKeys.bot(serverId, workspaceId), bot);
     },
   });
-  const disabled = readOnly || save.isPending;
+  // The change being saved shows at once; a failed one falls back to what the host holds.
+  const value = save.isPending && save.variables ? save.variables : permissions;
   return (
     <View style={styles.card} testID="bot-permissions-section">
       <Text style={styles.title}>{t("bots.permissions")}</Text>
       <BotPermissionFields
         providers={providers}
-        value={draft}
-        onChange={(next) => {
-          save.reset();
-          onSaved(false);
-          setDraft(next);
-        }}
-        disabled={disabled}
+        value={value}
+        onChange={(next) => save.mutate(next)}
+        disabled={readOnly || !interactive}
         legacyGroups={legacyGroups}
+        manageScope={manageScope}
+        agentHost={agentConfigs ? { serverId, cwd } : undefined}
       />
-      {save.error ? <Text style={styles.error}>{save.error.message}</Text> : null}
-      {saved ? <Text style={styles.hint}>{t("bots.permissionsHint")}</Text> : null}
-      {!readOnly ? (
-        <Button
-          onPress={() => save.mutate()}
-          disabled={disabled || !interactive}
-          testID="bot-permissions-save"
-        >
-          {t("bots.save")}
-        </Button>
+      {save.error ? (
+        <Text style={styles.error} accessibilityRole="alert">
+          {save.error.message}
+        </Text>
+      ) : null}
+      {save.isSuccess ? (
+        <Text style={styles.hint} testID="bot-permissions-saved">
+          {t("bots.permissionsHint")}
+        </Text>
       ) : null}
     </View>
   );
@@ -264,7 +265,6 @@ export function BotSettings({
   const queryClient = useQueryClient();
   const readOnly = !canManageBackgroundTasks(serverId);
   const supportsPermissions = useHostFeature(serverId, "workspaceBotPermissions");
-  const [permissionsSaved, setPermissionsSaved] = useState(false);
   const memory = useQuery({
     queryKey: botKeys.memory(serverId, workspaceId),
     enabled: interactive && Boolean(client),
@@ -283,7 +283,7 @@ export function BotSettings({
       return (await client.botRequest(method, { workspaceId })).bot;
     },
     onSuccess: (updated) => {
-      queryClient.setQueryData(botKeys.bot(serverId, workspaceId), updated);
+      setWorkspaceBot(queryClient, serverId, workspaceId, updated);
     },
   });
   const remove = useMutation({
@@ -311,13 +311,25 @@ export function BotSettings({
       removed.forEach(({ sessionAgentId }) => {
         if (sessionAgentId) closeBotSessionTab(serverId, workspaceId, sessionAgentId);
       });
-      queryClient.setQueryData(botKeys.bot(serverId, workspaceId), null);
+      setWorkspaceBot(queryClient, serverId, workspaceId, null);
       onRemoved();
     },
   });
   const busy = toggle.isPending || remove.isPending;
   return (
-    <>
+    <BotSettingsSection
+      enabled={bot.state.kind === "active"}
+      disabled={readOnly || !interactive || busy || bot.state.kind === "retired"}
+      onChange={() => toggle.mutate()}
+    >
+      {bot.state.kind === "paused" && bot.state.reason === "directory_missing" ? (
+        <Text style={styles.hint}>{t("bots.directoryMissing")}</Text>
+      ) : null}
+      {toggle.error ? (
+        <Text style={styles.error} accessibilityRole="alert">
+          {toggle.error.message}
+        </Text>
+      ) : null}
       <BotModelSection
         key={JSON.stringify(bot.execution)}
         serverId={serverId}
@@ -330,16 +342,12 @@ export function BotSettings({
       />
       {supportsPermissions && bot.permissions ? (
         <BotPermissionsSection
-          // A change saved elsewhere replaces the draft.
-          key={JSON.stringify(bot.permissions)}
           serverId={serverId}
           workspaceId={workspaceId}
           cwd={cwd}
           permissions={bot.permissions}
           interactive={interactive}
           readOnly={readOnly}
-          saved={permissionsSaved}
-          onSaved={setPermissionsSaved}
         />
       ) : null}
       <BotNotificationSettings
@@ -349,19 +357,6 @@ export function BotSettings({
         interactive={interactive}
         readOnly={readOnly}
       />
-      {!readOnly && bot.state.kind !== "retired" ? (
-        <View style={styles.card}>
-          {toggle.error ? <Text style={styles.error}>{toggle.error.message}</Text> : null}
-          <Button
-            variant="outline"
-            disabled={!interactive || busy}
-            onPress={() => toggle.mutate()}
-            testID="bot-toggle-state"
-          >
-            {bot.state.kind === "active" ? t("bots.pause") : t("bots.resume")}
-          </Button>
-        </View>
-      ) : null}
       {memory.isPending && interactive ? <BotLoadingSpinner /> : null}
       {memory.error ? <Text style={styles.error}>{memory.error.message}</Text> : null}
       {memory.data ? (
@@ -397,6 +392,6 @@ export function BotSettings({
           {t("bots.remove")}
         </Button>
       ) : null}
-    </>
+    </BotSettingsSection>
   );
 }

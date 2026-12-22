@@ -16,7 +16,9 @@ use crate::Shared;
 use crate::peer_acceptance::accepting;
 
 use super::scope::{self, Failure};
-use super::{DRAINING, UNAVAILABLE, catalog, daemon_config, run, tool_result, validation};
+use super::{
+    DRAINING, ToolCall, UNAVAILABLE, catalog, daemon_config, run, tool_result, validation,
+};
 
 /// Peer-wire error code for a call this Host cannot run now, because its call budget is full or
 /// it is draining: the call did not run, unlike a `-32000` reply (the call ran but its reply
@@ -92,7 +94,13 @@ pub(crate) async fn serve(
     {
         return Ok(tool_result(Err(error.into())));
     }
-    run(state.clone(), tool, arguments, None, None)
+    // The remote caller is never a local waiter.
+    let call = ToolCall {
+        tool,
+        arguments,
+        caller: None,
+    };
+    run(state.clone(), call, super::Identity::Host)
         .await
         .map_err(|(code, message)| match code {
             UNAVAILABLE => failed(BUSY, message),
@@ -111,7 +119,7 @@ fn permitted(schema: &Value, arguments: &Value) -> bool {
 /// Host stopped accepting. An unreadable configuration does not accept. `host_list` reports it.
 pub(super) async fn accepts(state: &Shared) -> bool {
     match daemon_config(state).await {
-        Ok(config) => config.is_some_and(|config| accepting(&config)),
+        Ok(config) => accepting(&config),
         Err(error) => {
             tracing::warn!(
                 ?error,

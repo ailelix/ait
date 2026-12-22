@@ -227,6 +227,37 @@ describe("account information", () => {
     await expect(f.manager.getAccountInfo()).rejects.toThrow("Sign in first");
   });
 
+  it("keeps the saved account and the snapshot on the expiry the service reports", async () => {
+    const f = fixture();
+    await f.login();
+    expect(f.manager.snapshot().accountExpiresAt).toBeNull();
+    f.deps.save.mockClear();
+    vi.mocked(f.deps.notify).mockClear();
+
+    f.http.mockResolvedValueOnce(
+      Response.json({ email: "me@example.test", expires_at: "2020-01-01T00:00:00Z" }),
+    );
+    await f.manager.getAccountInfo();
+    expect(f.manager.snapshot().accountExpiresAt).toBe("2020-01-01T00:00:00Z");
+    expect(f.deps.notify).toHaveBeenLastCalledWith(
+      expect.objectContaining({ accountExpiresAt: "2020-01-01T00:00:00Z" }),
+    );
+    expect(f.deps.save).toHaveBeenLastCalledWith(
+      expect.objectContaining({ accountExpiresAt: "2020-01-01T00:00:00Z" }),
+    );
+
+    // The same answer again changes nothing.
+    f.deps.save.mockClear();
+    vi.mocked(f.deps.notify).mockClear();
+    f.http.mockResolvedValueOnce(
+      Response.json({ email: "me@example.test", expires_at: "2020-01-01T00:00:00Z" }),
+    );
+    await f.manager.getAccountInfo();
+    expect(f.deps.save).not.toHaveBeenCalled();
+    expect(f.deps.notify).not.toHaveBeenCalled();
+    await f.manager.logout();
+  });
+
   it("rejects an invalid account expiry", async () => {
     const f = fixture();
     await f.login();
@@ -242,6 +273,30 @@ describe("direct share invitations", () => {
   const share = "55555555-5555-4555-8555-555555555555";
   const center = "https://aitapp.cn/api";
   const token = "a".repeat(64);
+  it("only offers device binding for exactly one accepted direct recipient", async () => {
+    const f = fixture();
+    await f.login();
+    f.http.mockClear();
+    const user_id = "88888888-8888-4888-8888-888888888888";
+    for (const recipients of [[], [{ user_id }, { user_id: share }], [{}], [{ user_id: "bad" }]]) {
+      f.http.mockResolvedValueOnce(Response.json({ recipients }));
+      await expect(f.manager.soleShareRecipient(center, share)).resolves.toBeNull();
+    }
+    f.http.mockResolvedValueOnce(Response.json({ recipients: [{ user_id }] }));
+    await expect(f.manager.soleShareRecipient(center, share)).resolves.toBe(user_id);
+    expect(f.http).toHaveBeenLastCalledWith(
+      `${center}/v1/shares/${share}/recipients`,
+      expect.objectContaining({ method: "GET" }),
+    );
+    await expect(f.manager.soleShareRecipient(center, "../bad")).rejects.toThrow(
+      "Invalid share ID",
+    );
+    await expect(f.manager.soleShareRecipient("https://other.test", share)).rejects.toThrow(
+      "service changed",
+    );
+    expect(f.http).toHaveBeenCalledTimes(5);
+    await f.manager.logout();
+  });
 
   it.each([
     [" @alice ", { username: "alice" }],
@@ -538,6 +593,165 @@ function fixture(autoHub = true) {
   };
 }
 
+describe("Authing login renewal", () => {
+  function setup() {
+    const f = fixture();
+    const now = Math.floor(Date.now() / 1000);
+    const jwt = (seconds: number, session = "login", sub = "subject") => {
+      const payload = { sub, oidc_session: session, exp: now + seconds };
+      return `header.${Buffer.from(JSON.stringify(payload)).toString("base64url")}.signature`;
+    };
+    const original = f.http.getMockImplementation()!;
+    const initial = {
+      center: DEFAULT_ACCOUNT_CENTER,
+      centerUserId: "user",
+      token: jwt(90),
+      expiresAt: (now + 90) * 1000,
+      name: "Me",
+    };
+    const user = { id: "user", email: "me@example.test" };
+    const renewal = (token = jwt(3600)) =>
+      Response.json({ access_token: token, expires_in: 3600, user });
+    const refresh = vi.fn(async () => renewal());
+    const providers = {
+      authing_enabled: true,
+      native_login_enabled: true,
+      session_refresh_enabled: true,
+    };
+    f.http.mockImplementation(async (url, options) => {
+      if (String(url).endsWith("/auth/providers")) return Response.json(providers);
+      if (String(url).endsWith("/auth/client/exchange"))
+        return Response.json({ access_token: initial.token, expires_in: 90, user });
+      if (String(url).endsWith("/auth/refresh")) return refresh();
+      return original(url, options);
+    });
+    return { ...f, jwt, initial, refresh, renewal, providers, save: vi.mocked(f.deps.save) };
+  }
+
+  it("extends an online Hub node once and keeps its login past the original expiry", async () => {
+    const f = setup();
+    await f.login();
+    await vi.advanceTimersByTimeAsync(59_000); // virtual time
+    expect(f.refresh).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(35_000); // virtual time
+    expect(f.refresh).toHaveBeenCalledOnce();
+    expect(f.calls("/renew")).toBe(1);
+    expect(f.http).toHaveBeenCalledWith(
+      `${DEFAULT_ACCOUNT_CENTER}/v1/node-sessions/lease/renew`,
+      expect.objectContaining({
+        headers: expect.objectContaining({ Authorization: `Bearer ${f.jwt(3600)}` }),
+      }),
+    );
+    expect(f.calls("/nodes/register")).toBe(1);
+    expect(f.manager.snapshot().status).toBe("online");
+    expect(f.save).toHaveBeenLastCalledWith(
+      expect.objectContaining({ token: f.jwt(3600), nodeSessionId: "lease" }),
+    );
+    await f.manager.logout();
+  });
+
+  it("retries a cooldown reissue before a short restored login expires", async () => {
+    const f = setup();
+    vi.setSystemTime(Date.now() + 40_000);
+    f.refresh.mockResolvedValueOnce(f.renewal(f.initial.token));
+    await f.manager.restore(f.initial);
+    await vi.advanceTimersByTimeAsync(51_000); // virtual time
+    expect(f.refresh).toHaveBeenCalledTimes(2);
+    expect(f.calls("/renew")).toBe(1);
+    expect(f.manager.snapshot().status).toBe("online");
+    await f.manager.logout();
+  });
+
+  it("coalesces foreground checks and ignores an answer received after logout", async () => {
+    const f = setup();
+    let finish!: (res: Response) => void;
+    f.refresh.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          finish = resolve;
+        }),
+    );
+    await f.manager.restore(f.initial);
+    await vi.advanceTimersByTimeAsync(1); // virtual time
+    f.manager.refresh();
+    f.manager.refresh();
+    expect(f.refresh).toHaveBeenCalledOnce();
+    const logout = f.manager.logout();
+    finish(f.renewal());
+    await logout;
+    expect(f.save).toHaveBeenCalledExactlyOnceWith(null);
+    expect(f.calls("/nodes/register")).toBe(0);
+  });
+
+  it("keeps the existing login through an outage and retries a failed save without rotating twice", async () => {
+    const f = setup();
+    f.refresh.mockRejectedValueOnce(new Error("offline"));
+    await f.manager.restore(f.initial);
+    await vi.advanceTimersByTimeAsync(1); // virtual time
+    expect(f.manager.snapshot().status).toBe("online");
+    expect(f.save).toHaveBeenLastCalledWith(expect.objectContaining({ token: f.initial.token }));
+    f.save.mockRejectedValueOnce(new Error("locked"));
+    await vi.advanceTimersByTimeAsync(10_000); // virtual time
+    expect(f.refresh).toHaveBeenCalledTimes(2);
+    expect(f.save).toHaveBeenCalledTimes(3);
+    expect(f.save).toHaveBeenLastCalledWith(expect.objectContaining({ token: f.jwt(3600) }));
+    expect(f.calls("/renew")).toBe(1);
+    await f.manager.logout();
+  });
+
+  it.each(["disabled", "unavailable"])(
+    "keeps a valid %s login until its own expiry",
+    async (reason) => {
+      const f = setup();
+      f.providers.session_refresh_enabled = reason !== "disabled";
+      f.refresh.mockResolvedValueOnce(
+        Response.json({ error: { code: "session_refresh_unavailable" } }, { status: 409 }),
+      );
+      await f.manager.restore(f.initial);
+      await vi.advanceTimersByTimeAsync(85_000); // virtual time
+      expect(f.manager.snapshot().status).toBe("online");
+      expect(f.refresh).toHaveBeenCalledTimes(reason === "disabled" ? 0 : 1);
+      await vi.advanceTimersByTimeAsync(10_000); // virtual time
+      expect(f.save).toHaveBeenLastCalledWith(null);
+      expect(f.manager.snapshot().status).toBe("logged_out");
+    },
+  );
+
+  it("signs out on a revoked login before attempting device registration", async () => {
+    const f = setup();
+    f.refresh.mockResolvedValueOnce(
+      Response.json({ error: { code: "unauthorized" } }, { status: 401 }),
+    );
+    await f.manager.restore(f.initial);
+    await vi.advanceTimersByTimeAsync(1); // virtual time
+    expect(f.save).toHaveBeenLastCalledWith(null);
+    expect(f.calls("/nodes/register")).toBe(0);
+    expect(f.manager.snapshot().status).toBe("logged_out");
+  });
+
+  it("ignores a different login and retries an expired ticket request with the adopted bearer", async () => {
+    const f = setup();
+    f.refresh.mockResolvedValueOnce(f.renewal(f.jwt(3600, "different")));
+    await f.manager.restore(f.initial);
+    await vi.advanceTimersByTimeAsync(1); // virtual time
+    expect(f.save).toHaveBeenLastCalledWith(expect.objectContaining({ token: f.initial.token }));
+    expect(f.manager.adoptRenewedToken(f.jwt(3600, "login", "other"))).toBe(false);
+    f.http.mockImplementationOnce(async () => {
+      f.manager.adoptRenewedToken(f.jwt(7200));
+      return Response.json({ error: { code: "token_expired" } }, { status: 401 });
+    });
+    await f.manager.openHubTicket();
+    expect(f.http).toHaveBeenLastCalledWith(
+      expect.stringContaining("/hub-tickets"),
+      expect.objectContaining({
+        headers: expect.objectContaining({ Authorization: `Bearer ${f.jwt(7200)}` }),
+      }),
+    );
+    expect(f.manager.adoptRenewedToken(f.jwt(3600))).toBe(false);
+    await f.manager.logout();
+  });
+});
+
 function browserFixture() {
   const context = fixture();
   const original = context.http.getMockImplementation()!;
@@ -567,7 +781,11 @@ function browserFixture() {
         Response.json({
           access_token: "browser-jwt",
           expires_in: 3600,
-          user: { email: "browser@example.test", expires_at: "2030-01-01T00:00:00Z" },
+          user: {
+            id: "center-user",
+            email: "browser@example.test",
+            expires_at: "2030-01-01T00:00:00Z",
+          },
         }),
       );
     return original(url, options);
@@ -622,6 +840,7 @@ describe("hosted account login", () => {
     expect(deps.save).not.toHaveBeenCalled();
     await manager.loginWithBrowser("");
     expect(manager.snapshot().name).toBe("browser@example.test");
+    expect(manager.snapshot().centerUserId).toBe("center-user");
     expect(http.mock.calls.some(([url]) => String(url).endsWith("/auth/login"))).toBe(false);
     await manager.logout();
   });
@@ -1083,6 +1302,115 @@ it.each(["disconnect", "suspend", "logout"])(
     await manager.logout();
   },
 );
+
+describe("device proofs", () => {
+  const signer = (key: number) => ({
+    kind: "mobile" as const,
+    sign: async () => ({ publicKey: new Uint8Array([key]), signature: new Uint8Array([1]) }),
+  });
+  const failure = (code: string, server_time?: number) =>
+    Response.json({ error: { code, details: { server_time } } }, { status: 403 });
+  const proof = (options?: RequestInit) =>
+    new Headers(options?.headers).get("X-Ait-Device-Proof")!.split(".");
+
+  it("re-signs registration with a fresh nonce and keeps the correction for main and bulk", async () => {
+    const { deps, login, http, manager } = fixture();
+    deps.deviceSigner = signer(1);
+    const original = http.getMockImplementation()!;
+    const serverTime = Math.floor(Date.now() / 1000) - 901;
+    let skew = true;
+    http.mockImplementation(async (url, options) => {
+      if (String(url).endsWith("/register") && skew) {
+        skew = false;
+        return failure("device_proof_clock_skew", serverTime);
+      }
+      return original(url, options);
+    });
+    await login();
+    await manager.openHubTicket();
+    await manager.openHubTicket("bulk");
+    const signed = http.mock.calls
+      .filter(([url]) => /\/(register|hub-tickets)$/.test(String(url)))
+      .map(([, options]) => proof(options));
+    expect(signed.map((p) => Number(p[2]))).toEqual([
+      serverTime + 901,
+      serverTime,
+      serverTime,
+      serverTime,
+    ]);
+    expect(new Set(signed.map((p) => p[3])).size).toBe(4);
+    await manager.logout();
+  });
+
+  it("corrects a ticket once and does not retry missing clock details or a generic refusal", async () => {
+    const { deps, login, http, manager, calls } = fixture();
+    deps.deviceSigner = signer(1);
+    await login();
+    const serverTime = Math.floor(Date.now() / 1000) + 600;
+    http.mockImplementation(async () => failure("device_proof_clock_skew", serverTime));
+    await expect(manager.openHubTicket()).rejects.toMatchObject({
+      code: "device_proof_clock_skew",
+    });
+    expect(calls("/hub-tickets")).toBe(2);
+    expect(Number(proof(http.mock.lastCall?.[1])[2])).toBe(serverTime);
+    for (const code of ["device_proof_clock_skew", "forbidden"]) {
+      http.mockImplementation(async () => failure(code));
+      await expect(manager.openHubTicket()).rejects.toMatchObject({ code });
+    }
+    expect(calls("/hub-tickets")).toBe(4);
+    await manager.logout();
+  });
+
+  it.each(["/register", "/hub-tickets"])(
+    "replaces only the local installation after a key mismatch on %s",
+    async (endpoint) => {
+      const { deps, login, http, manager } = fixture();
+      deps.deviceSigner = signer(1);
+      deps.replaceDevice = vi.fn(async () => signer(2));
+      const original = http.getMockImplementation()!;
+      let mismatch = true;
+      http.mockImplementation(async (url, options) => {
+        if (mismatch && String(url).endsWith(endpoint)) {
+          mismatch = false;
+          return failure("device_key_mismatch");
+        }
+        return original(url, options);
+      });
+      await login();
+      if (endpoint === "/hub-tickets")
+        await expect(manager.openHubTicket()).rejects.toMatchObject({
+          code: "device_key_mismatch",
+        });
+      await vi.advanceTimersByTimeAsync(2); // virtual time
+      const requests = http.mock.calls.filter(([url]) => String(url).endsWith("/register"));
+      expect(requests).toHaveLength(2);
+      const [first, second] = requests.map(([, options]) => JSON.parse(String(options?.body)));
+      expect(second.installation_id).not.toBe(first.installation_id);
+      expect(second.registration_id).not.toBe(first.registration_id);
+      expect(deps.replaceDevice).toHaveBeenCalledExactlyOnceWith(second.installation_id);
+      expect(requests.map(([, options]) => proof(options)[1])).toEqual(["01", "02"]);
+      expect(manager.snapshot()).toMatchObject({ status: "online", deviceReplaced: true });
+      expect(http.mock.calls.some(([, options]) => options?.method === "DELETE")).toBe(false);
+      await manager.logout();
+    },
+  );
+
+  it("does not keep creating devices on repeated mismatches", async () => {
+    const { deps, login, http, manager, calls } = fixture();
+    deps.deviceSigner = signer(1);
+    deps.replaceDevice = vi.fn(async () => signer(2));
+    const original = http.getMockImplementation()!;
+    http.mockImplementation(async (url, options) =>
+      String(url).endsWith("/register") ? failure("device_key_mismatch") : original(url, options),
+    );
+    await login();
+    await vi.advanceTimersByTimeAsync(2); // virtual time
+    expect(calls("/register")).toBe(2);
+    expect(deps.replaceDevice).toHaveBeenCalledOnce();
+    expect(manager.snapshot().status).toBe("error");
+    await manager.logout();
+  });
+});
 
 describe("hub tickets", () => {
   const hubGrant = {

@@ -4,6 +4,10 @@ import React, { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, expect, it, vi } from "vitest";
+import { page } from "vitest/browser";
+import { AssistantFileLinkResolverProvider } from "@/assistant-file-links";
+import { previewDocument, previewHeight } from "@/file-pane/html-preview-height";
+import { UserMessageBody } from "../user-message-body";
 import { MarkdownRenderer } from "./renderer";
 import { createAssistantSelectionClipboardContent } from "@/assistant-selection-copy/content.web";
 import { TAI_MATH_ANSWER, TAI_P95_FORMULA } from "./math-fixture";
@@ -53,6 +57,147 @@ async function renderMath(text: string, streaming = false) {
   return host;
 }
 
+it("loads a settled Codex block once and keeps the frame mounted through fullscreen and zoom", async () => {
+  const host = document.body.appendChild(document.createElement("div"));
+  root = createRoot(host);
+  client = new QueryClient();
+  const path = "/home/user/.codex/visualizations/thread/ait-handoff.html";
+  const text = '切换场景\n\n\uE200visualize\uE202{"path":"' + path + '","title":"推演"}\uE201';
+  const bytes = new TextEncoder().encode(
+    '<div id="scene"></div><script>document.getElementById("scene").style.height="180px"</script>',
+  );
+  const readFile = vi.fn(async () => ({
+    kind: "text" as const,
+    path,
+    bytes,
+    mime: "text/html",
+    size: bytes.length,
+    modifiedAt: "now",
+  }));
+  async function renderReply(done: boolean) {
+    await act(async () =>
+      root!.render(
+        <QueryClientProvider client={client!}>
+          <MarkdownRenderer
+            allowVisualizations
+            text={done ? text + "\n\n**结论**" : text}
+            streaming={!done}
+            workspaceRoot="/repo"
+            serverId="host"
+            client={{ readFile }}
+          />
+        </QueryClientProvider>,
+      ),
+    );
+  }
+  await renderReply(false);
+  await expect.poll(() => host.textContent).toBe("切换场景");
+  expect(readFile).not.toHaveBeenCalled();
+  expect(host.querySelector("iframe")).toBeNull();
+  await renderReply(true);
+  await expect.poll(() => host.querySelector("iframe")?.clientHeight).toBe(188);
+  const frame = host.querySelector("iframe")!;
+  expect(frame.title).toBe("推演");
+  expect(frame.sandbox.value).toBe("allow-scripts");
+  expect(frame.srcdoc).toContain("connect-src 'none'");
+  expect(frame.srcdoc).toContain("--viz-series-1:");
+  expect(frame.srcdoc).toMatch(/--background: #[\da-f]{6}/i);
+  expect(host.querySelector("#scene")).toBeNull();
+  await expect.poll(() => host.querySelector("strong")?.textContent).toBe("结论");
+  await expect.poll(() => host.textContent).toBe("切换场景结论");
+  expect(host.querySelector("iframe")).toBe(frame);
+
+  const loaded = vi.fn();
+  frame.addEventListener("load", loaded);
+  const inlineWidth = frame.clientWidth;
+  const inlineTop = frame.getBoundingClientRect().top;
+  await act(() => page.getByTestId("visualization-fullscreen").click());
+  await expect.poll(() => frame.getBoundingClientRect().width).toBeGreaterThan(inlineWidth);
+  expect(frame.closest("dialog")?.matches(":modal")).toBe(true);
+  const zoom = page.getByTestId("visualization-zoom-reset");
+  await expect.element(zoom).toHaveTextContent("125%");
+  await act(() => page.getByTestId("visualization-zoom-in").click());
+  await expect.element(zoom).toHaveTextContent("150%");
+  await act(() => zoom.click());
+  await expect.element(zoom).toHaveTextContent("100%");
+  await act(() => page.getByTestId("visualization-close").click());
+  await expect.poll(() => host.querySelector("[data-testid=visualization-close]")).toBeNull();
+  await expect.poll(() => frame.clientHeight).toBe(188);
+  expect(frame.clientWidth).toBe(inlineWidth);
+  expect(frame.getBoundingClientRect().top).toBe(inlineTop);
+  expect(host.querySelector("iframe")).toBe(frame);
+  expect(loaded).not.toHaveBeenCalled();
+  expect(readFile).toHaveBeenCalledExactlyOnceWith(
+    "~/.codex/visualizations",
+    path,
+    undefined,
+    1024 * 1024,
+  );
+});
+
+it("opens a fallback as the exact file path, including spaces, percent signs and hashes", async () => {
+  const host = document.body.appendChild(document.createElement("div"));
+  root = createRoot(host);
+  client = new QueryClient();
+  const path = "/repo/Mac 验收 #1%20.html";
+  const onOpenWorkspaceFile = vi.fn();
+  await act(async () =>
+    root!.render(
+      <QueryClientProvider client={client!}>
+        <AssistantFileLinkResolverProvider
+          workspaceRoot="/repo"
+          onOpenWorkspaceFile={onOpenWorkspaceFile}
+        >
+          <MarkdownRenderer
+            allowVisualizations
+            text={"\uE200visualize\uE202" + JSON.stringify({ path }) + "\uE201"}
+            workspaceRoot="/repo"
+          />
+        </AssistantFileLinkResolverProvider>
+      </QueryClientProvider>,
+    ),
+  );
+  await act(() => page.getByText("Mac 验收 #1%20.html").click());
+  expect(onOpenWorkspaceFile).toHaveBeenCalledExactlyOnceWith(
+    expect.objectContaining({ path }),
+    "preferred",
+  );
+});
+
+it("stops viewport-driven height feedback but still measures a change of scene", async () => {
+  const frame = document.createElement("iframe");
+  frame.sandbox.add("allow-scripts");
+  frame.height = "240";
+  const heights: number[] = [];
+  function resize(event: MessageEvent) {
+    if (event.source !== frame.contentWindow) return;
+    const height = previewHeight(event.data);
+    if (height === null) return;
+    heights.push(height);
+    frame.height = String(height);
+  }
+  window.addEventListener("message", resize);
+  try {
+    frame.srcdoc = previewDocument(
+      `<body style="margin:0;padding:4px"><div style="height:100vh"></div>
+      <script>
+        addEventListener("resize", () => {
+          if (innerHeight !== 248) return;
+          requestAnimationFrame(() => requestAnimationFrame(() => {
+            document.querySelector("div").style.height = "180px";
+          }));
+        });
+      </script>`,
+      true,
+    );
+    document.body.appendChild(frame);
+    await expect.poll(() => frame.clientHeight).toBe(188);
+    expect(heights).toEqual([248, 188]);
+  } finally {
+    window.removeEventListener("message", resize);
+  }
+});
+
 it("typesets the real Tai display formula and inline follow-up using local MathML", async () => {
   const host = await renderMath(TAI_MATH_ANSWER);
   await expect.poll(() => host.querySelectorAll("[role=math] math").length).toBe(2);
@@ -74,6 +219,19 @@ it("typesets the real Tai display formula and inline follow-up using local MathM
   const longFormula = host.querySelector<HTMLElement>("[role=math]")!;
   expect(longFormula.clientWidth).toBeLessThanOrEqual(330);
   expect(longFormula.scrollWidth).toBeGreaterThan(longFormula.clientWidth);
+});
+
+it("typesets TeX delimiters as streaming text completes, including next to Chinese text", async () => {
+  const text = String.raw`变量\(w_i\)和\(n_i\)。
+
+\[
+n_i = \min(w_i, \lambda)`;
+  const host = await renderMath(text, true);
+  await expect.poll(() => host.querySelectorAll("[role=math] math").length).toBe(2);
+  await renderMath(text + "\n\\]", true);
+  await expect.poll(() => host.querySelectorAll("[role=math] math").length).toBe(3);
+  expect(host.querySelector('math[display="block"]')?.textContent).toContain("λ");
+  expect(host.querySelectorAll("msub").length).toBeGreaterThanOrEqual(4);
 });
 
 it("keeps code and incomplete streaming formulas intact, then typesets the completed expression", async () => {
@@ -139,4 +297,72 @@ it("renders real Markdown paragraphs, code and tables with selectable copy marku
   expect(content?.plainText).toContain("First **bold** paragraph.");
   expect(content?.plainText).toContain("const answer = 42;");
   expect(content?.html).toContain("<strong>bold</strong>");
+});
+
+it("preserves literal XML, shell variables and comparisons in prompts and replies", async () => {
+  const text = String.raw`**配置** <config>ok</config>，读取 $PATH，再计算 \(0<x>1\)`;
+  const host = document.body.appendChild(document.createElement("div"));
+  root = createRoot(host);
+  client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  await act(async () =>
+    root!.render(
+      <QueryClientProvider client={client!}>
+        <div>
+          <UserMessageBody message={text} textStyle={{}} />
+        </div>
+        <div>
+          <MarkdownRenderer text={text} />
+        </div>
+      </QueryClientProvider>,
+    ),
+  );
+  await expect.poll(() => host.querySelectorAll("[role=math] math").length).toBe(2);
+  for (const message of host.children) {
+    expect(message.querySelector("strong")?.textContent).toBe("配置");
+    expect(message.textContent).toContain("<config>ok</config>，读取 $PATH");
+    expect(message.querySelector("config")).toBeNull();
+    expect(message.querySelector("[role=math]")?.getAttribute("aria-label")).toBe("0<x>1");
+  }
+});
+
+it("keeps a dashboard URL clickable alongside math in a sent prompt", async () => {
+  const url = "https://example.com/d/view?var-aid=$__all&var-emi=$__all&refresh=10s";
+  const host = document.body.appendChild(document.createElement("div"));
+  root = createRoot(host);
+  client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  await act(async () =>
+    root!.render(
+      <QueryClientProvider client={client!}>
+        <UserMessageBody message={`- 看板： ${url}，计算 $x^2$。`} textStyle={{}} />
+      </QueryClientProvider>,
+    ),
+  );
+  await expect.poll(() => host.querySelector("math")).not.toBeNull();
+  const link = host.querySelector("li a");
+  expect(link?.getAttribute("href")).toBe(url);
+  expect(link?.textContent).toBe(url);
+  expect(host.querySelectorAll("[role=math]")).toHaveLength(1);
+  expect(host.querySelector(".katex-error")).toBeNull();
+});
+
+it("renders sent Markdown and keeps XML examples inside code blocks", async () => {
+  const text =
+    "# 标题\n\n**重点**\n\n- item\n\n| A | B |\n|---|---|\n| 1 | 2 |\n\n```xml\n<system-reminder>example</system-reminder>\n```";
+  const host = document.body.appendChild(document.createElement("div"));
+  root = createRoot(host);
+  client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  await act(async () =>
+    root!.render(
+      <QueryClientProvider client={client!}>
+        <UserMessageBody message={text} textStyle={{}} />
+      </QueryClientProvider>,
+    ),
+  );
+  await expect.poll(() => host.querySelector("h1")?.textContent).toBe("标题");
+  expect(host.querySelector("strong")?.textContent).toBe("重点");
+  expect(host.querySelector("li")?.textContent).toContain("item");
+  expect(host.querySelector("table")?.textContent).toContain("2");
+  await expect
+    .poll(() => host.querySelector('[data-paseo-markdown-language="xml"]')?.textContent)
+    .toContain("<system-reminder>example</system-reminder>");
 });

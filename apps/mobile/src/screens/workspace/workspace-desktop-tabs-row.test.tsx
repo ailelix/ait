@@ -245,6 +245,18 @@ vi.mock("@/components/ui/horizontal-scroll-boundary", () => ({
   ),
 }));
 
+vi.mock("@/components/sharing/workspace-share-status", () => ({
+  WorkspaceShareStatus: (props: {
+    serverId: string;
+    workspaceId: string;
+    agentId: string | null;
+  }) => (
+    <div data-testid="share-status">
+      {JSON.stringify(props, ["serverId", "workspaceId", "agentId"])}
+    </div>
+  ),
+}));
+
 vi.mock("@/components/ui/loading-spinner", () => ({
   LoadingSpinner: () => <span data-testid="closing-spinner" />,
 }));
@@ -287,6 +299,7 @@ vi.mock("lucide-react-native", async () => {
   const Icon = () => null;
   return {
     ...(await vi.importActual<Record<string, unknown>>("lucide-react-native")),
+    Users: Icon,
     ArrowRightToLine: Icon,
     Columns2: Icon,
     CopyX: Icon,
@@ -483,6 +496,31 @@ afterEach(() => {
 });
 
 describe("WorkspaceDesktopTabsRow", () => {
+  it("hosts the share status outside scrolling tabs only for an owner in focus mode", () => {
+    const tabs = [item(agentA, { isActive: true }), item(terminal)];
+    const { rerender } = renderRow(tabs);
+    measure();
+    // Outside focus mode the screen header shows it.
+    expect(screen.queryByTestId("share-status")).toBeNull();
+
+    rerender(tabs, { focusModeEnabled: true });
+    const status = screen.getByTestId("share-status");
+    expect(screen.getByTestId("workspace-tabs-row").contains(status)).toBe(true);
+    expect(screen.getByTestId("workspace-tabs-scroll").contains(status)).toBe(false);
+    expect(JSON.parse(status.textContent ?? "")).toEqual({
+      serverId: SERVER_ID,
+      workspaceId: WORKSPACE_ID,
+      agentId: "agent-a-1234567",
+    });
+
+    // A shared workspace stays marked while a terminal is in view.
+    rerender([item(agentA), item(terminal, { isActive: true })], { focusModeEnabled: true });
+    expect(JSON.parse(screen.getByTestId("share-status").textContent ?? "").agentId).toBeNull();
+
+    rerender(tabs, { focusModeEnabled: true, normalizedServerId: "shared:guest" });
+    expect(screen.queryByTestId("share-status")).toBeNull();
+  });
+
   it("shows tabs only once the row and every label have been measured", () => {
     renderRow([item(agentA, { isActive: true }), item(terminal)]);
     expect(screen.queryByTestId(chipTestId(agentA))).toBeNull();
@@ -535,11 +573,11 @@ describe("WorkspaceDesktopTabsRow", () => {
     const closeButton = screen.getByTestId("workspace-terminal-close-term-1");
     expect(closeButton.getAttribute("aria-label")).toBe(t("workspace.tabs.menu.close"));
 
-    fireEvent.mouseEnter(closeButton);
-    fireEvent.mouseMove(closeButton);
+    fireEvent.pointerEnter(closeButton, { pointerType: "mouse" });
+    fireEvent.pointerMove(closeButton, { pointerType: "mouse" });
     expect(handlers.setHoveredCloseTabKey).toHaveBeenLastCalledWith(terminal.key);
 
-    fireEvent.mouseLeave(closeButton);
+    fireEvent.pointerLeave(closeButton, { pointerType: "mouse" });
     const clear = handlers.setHoveredCloseTabKey.mock.calls.at(-1)?.[0] as (
       current: string | null,
     ) => string | null;
@@ -698,6 +736,7 @@ describe("WorkspaceDesktopTabsRow", () => {
       tab("t-pr", { kind: "pull_request" }),
       tab("t-bot", { kind: "bot" }),
       tab("t-notebook", { kind: "notebook" }),
+      tab("t-settings", { kind: "settings" }),
       tab("t-schedule", { kind: "schedule" }),
       agentA,
     ];
@@ -715,6 +754,7 @@ describe("WorkspaceDesktopTabsRow", () => {
       t("panels.pullRequest.label"),
       t("bots.title"),
       t("panels.notebook.label"),
+      t("settings.title"),
       t("schedules.product.schedule"),
       t("workspace.tabs.fallback.agent"),
     ]);

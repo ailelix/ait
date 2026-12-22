@@ -14,7 +14,6 @@ export const statusBar = {
       sync: "Опережение и отставание",
       diff: "Изменённые строки",
       pr: "Запрос на включение",
-      sessionCost: "Стоимость сессии",
       tasks: "Задачи",
       appVersion: "Версия приложения",
     },
@@ -32,6 +31,7 @@ export const statusBar = {
   },
   memory: {
     headline: "Использовано памяти {{value}}",
+    pressureHeadline: "Нагрузка на память {{value}}",
   },
   disk: {
     headline: "Системный диск занят на {{value}}",

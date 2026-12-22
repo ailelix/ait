@@ -4,12 +4,80 @@ import {
   createsWorktree,
   parseIsolationOptionId,
   resolveEffectiveIsolation,
+  resolveWorktreeSupport,
+  type WorktreeProbe,
 } from "./isolation";
 
-const full = { canCreateWorktree: true, canSandboxWorktree: true, canReadOnly: true };
-const noSandbox = { canCreateWorktree: true, canSandboxWorktree: false, canReadOnly: false };
-const noWorktree = { canCreateWorktree: false, canSandboxWorktree: false, canReadOnly: false };
-const readOnlyNonGit = { canCreateWorktree: false, canSandboxWorktree: false, canReadOnly: true };
+const noWorktree = {
+  canCreateWorktree: false,
+  canSandboxWorktree: false,
+  canCreateSuperWorkspace: false,
+  canReadOnly: false,
+};
+const noSandbox = { ...noWorktree, canCreateWorktree: true };
+const readOnlyNonGit = { ...noWorktree, canReadOnly: true };
+const full = {
+  canCreateWorktree: true,
+  canSandboxWorktree: true,
+  canCreateSuperWorkspace: true,
+  canReadOnly: true,
+};
+
+function probe(overrides: Partial<WorktreeProbe> = {}): WorktreeProbe {
+  return {
+    isGit: true,
+    error: null,
+    branchStatus: { headSha: "abc123", hasConflicts: false, remoteRef: null, aheadBehind: null },
+    ...overrides,
+  };
+}
+
+describe("resolveWorktreeSupport", () => {
+  it("uses the recorded kind until the directory has been read", () => {
+    expect(resolveWorktreeSupport("supported", null)).toBe("supported");
+    expect(resolveWorktreeSupport("unsupported", null)).toBe("unsupported");
+    expect(resolveWorktreeSupport("unknown", null)).toBe("unknown");
+  });
+
+  it("lets the live status overrule a recorded kind that has gone stale", () => {
+    // Recorded as a Git project, but the repository is gone.
+    expect(resolveWorktreeSupport("supported", probe({ isGit: false, branchStatus: null }))).toBe(
+      "unsupported",
+    );
+    // Recorded as a plain directory before `git init` and a first commit.
+    expect(resolveWorktreeSupport("unsupported", probe())).toBe("supported");
+    expect(resolveWorktreeSupport("unknown", probe())).toBe("supported");
+  });
+
+  it("rules out a repository whose HEAD has no commit to branch from", () => {
+    // A new repository or a clone of an empty remote. A same-named remote branch does not
+    // change it: the default base is the current branch, which has no commit.
+    for (const remoteRef of [null, "refs/remotes/origin/main"]) {
+      const unborn = probe({
+        branchStatus: { headSha: null, hasConflicts: false, remoteRef, aheadBehind: null },
+      });
+      expect(resolveWorktreeSupport("supported", unborn)).toBe("unsupported");
+    }
+  });
+
+  it("accepts a Git checkout from a host that reports no branch status", () => {
+    expect(resolveWorktreeSupport("unsupported", probe({ branchStatus: undefined }))).toBe(
+      "supported",
+    );
+    expect(resolveWorktreeSupport("unsupported", probe({ branchStatus: null }))).toBe("supported");
+  });
+
+  it("keeps the recorded kind when the read failed", () => {
+    // A failed read carries `isGit: false` whatever the directory holds.
+    const failed = probe({
+      isGit: false,
+      branchStatus: null,
+      error: { code: "UNKNOWN", message: "git timed out" },
+    });
+    expect(resolveWorktreeSupport("supported", failed)).toBe("supported");
+    expect(resolveWorktreeSupport("unsupported", failed)).toBe("unsupported");
+  });
+});
 
 describe("resolveEffectiveIsolation", () => {
   it("keeps a supported choice", () => {
@@ -17,6 +85,17 @@ describe("resolveEffectiveIsolation", () => {
     expect(resolveEffectiveIsolation("worktree", full)).toBe("worktree");
     expect(resolveEffectiveIsolation("local", full)).toBe("local");
     expect(resolveEffectiveIsolation("readonly", full)).toBe("readonly");
+    expect(resolveEffectiveIsolation("super-workspace", full)).toBe("super-workspace");
+  });
+
+  it("keeps a super workspace when the selected project itself cannot host a worktree", () => {
+    const otherProjectIsGit = { ...noWorktree, canCreateSuperWorkspace: true };
+    expect(resolveEffectiveIsolation("super-workspace", otherProjectIsGit)).toBe("super-workspace");
+  });
+
+  it("falls back from a super workspace to the nearest level the host supports", () => {
+    expect(resolveEffectiveIsolation("super-workspace", noSandbox)).toBe("worktree");
+    expect(resolveEffectiveIsolation("super-workspace", noWorktree)).toBe("local");
   });
 
   it("falls back from sandboxed to a plain worktree when the host cannot confine writes", () => {
@@ -49,6 +128,7 @@ describe("availableIsolations", () => {
       "local",
       "worktree",
       "sandboxed-worktree",
+      "super-workspace",
       "readonly",
     ]);
     expect(availableIsolations({ ...noSandbox, canReadOnly: true })).toEqual([
@@ -66,6 +146,7 @@ describe("createsWorktree", () => {
     expect(createsWorktree("sandboxed-worktree")).toBe(true);
     expect(createsWorktree("local")).toBe(false);
     expect(createsWorktree("readonly")).toBe(false);
+    expect(createsWorktree("super-workspace")).toBe(false);
   });
 });
 
@@ -74,6 +155,7 @@ describe("parseIsolationOptionId", () => {
     expect(parseIsolationOptionId("sandboxed-worktree")).toBe("sandboxed-worktree");
     expect(parseIsolationOptionId("worktree")).toBe("worktree");
     expect(parseIsolationOptionId("readonly")).toBe("readonly");
+    expect(parseIsolationOptionId("super-workspace")).toBe("super-workspace");
     expect(parseIsolationOptionId("bogus")).toBe("local");
   });
 });

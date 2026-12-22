@@ -121,7 +121,7 @@ fn entry(key: &str) -> Published {
         resource_kind: ResourceKind::Workspace,
         resource_key: key.to_owned(),
         group_id: Some(Uuid::nil()),
-        permission: "operate".to_owned(),
+        permission: model::share::ShareRole::Operate,
         audience: Audience::Group,
         recipients: Vec::new(),
         display_name: None,
@@ -329,4 +329,49 @@ async fn wait(done: impl Fn() -> bool) {
     })
     .await
     .expect("condition in time");
+}
+
+#[tokio::test]
+async fn only_agent_shares_need_a_new_center() {
+    let center = FakeCenter::new();
+    let book = FakeBook::new(vec![
+        entry("workspace"),
+        Published {
+            resource_kind: ResourceKind::Project,
+            ..entry("project")
+        },
+        Published {
+            resource_kind: ResourceKind::Node,
+            ..entry("")
+        },
+        Published {
+            resource_kind: ResourceKind::Agent,
+            ..entry("session")
+        },
+    ]);
+    let mut publisher = Publisher::default();
+    center.online(Uuid::new_v4(), &[PUBLISH_METHOD]);
+    assert_eq!(
+        attempt(&center, &book, &mut publisher).await,
+        Attempt::Settled
+    );
+    let calls = center.calls();
+    let entries = calls[0]["shares"].as_array().unwrap();
+    assert_eq!(entries.len(), 3);
+    assert!(
+        entries
+            .iter()
+            .all(|item| item["permission"] == "operate" && item["resourceKind"] != "agent")
+    );
+    assert_eq!(
+        book.applied()[0].rejected[0].code,
+        "agent_shares_unsupported"
+    );
+    center.online(Uuid::new_v4(), &[PUBLISH_METHOD, "agent-shares-v1"]);
+    assert_eq!(
+        attempt(&center, &book, &mut publisher).await,
+        Attempt::Settled
+    );
+    assert_eq!(center.calls()[1]["shares"][3]["resourceKind"], "agent");
+    assert_eq!(center.calls()[1]["shares"][3]["permission"], "operate");
 }

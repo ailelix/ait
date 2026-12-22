@@ -39,18 +39,19 @@ Bot 把工作交给 Agent 后即结束本轮，不在轮次中等待长时间的
 
 Bot 标签页仍在“设置 → 关于”的测试功能开关之后，且要求 Host 支持 `workspace-bots-v2`，否则显示升级提示。
 
-1. 开启测试功能后，在 Workspace 新建菜单选择 Bot；每个 Workspace 只有一个 Bot 标签页，重复打开会聚焦已有标签页。
-2. 未设置时显示设置向导：选择 Provider、模型、权限模式与推理强度后提交；可勾选“清空已保存的记忆”，否则保留之前移除的 Bot 留下的记忆。
+1. 开启测试功能后，在工作区的新建菜单中选择「工作区设置」。向下滚动到权限详情下方的 Bot 区域，也可以在 Bot 对话页点击「设置」直接定位。
+2. 打开 Bot 开关。首次配置时选择 Bot 自己使用的 Provider、模型与推理强度。要委派任务，在「Bot 可启动的 Agent」里逐条添加配置后提交。可勾选“清空已保存的记忆”，否则保留之前移除的 Bot 留下的记忆。
    访客只看到未配置提示。
-3. 设置完成后进入对话，轮次显示状态与错误。由通知唤醒的轮次不显示为用户消息，见下文“通知与唤醒”；
-   输入框上方的“任务”标签列出 Bot 正在做的工作，见下文“任务”。Bot 暂停时仍可查看对话历史（重新加载后也可），输入框停用，有管理权限的成员可点击恢复；
-   目录缺失导致的暂停会说明原因。暂停期间记忆保存、Channel 新增与启停也停用，恢复后才能修改。
+3. 设置完成后进入 Bot 对话标签页。只有启用后，新建菜单才会提供 Bot 入口。轮次显示状态与错误。由通知唤醒的轮次不显示为用户消息，见下文“通知与唤醒”；
+   输入框上方的“任务”标签列出 Bot 正在做的工作，见下文“任务”。
    Bot 在其他 Channel 中有对话时，对话上方出现对话选择：默认是 Ait 对话，也只有它能输入；选择 Telegram 等外部对话时只读显示其轮次
    （与 Ait 对话相同的显示，包括唤醒标题与“无需告知”），不显示输入框、重置与取消。外部对话以 Channel 种类和聊天、发送者、话题的 id 标识，
    Ait 不保存外部平台的显示名。
-4. 在设置页可修改模型（对新对话生效）、选择唤醒范围并查看最近的通知、暂停或恢复、按 revision 编辑记忆、管理外部 Channel、移除 Bot。
+4. 关闭开关会暂停 Bot 并关闭其对话标签页。暂停或移除 Bot 也会关闭开关和标签页。点击侧边栏中已暂停的 Bot 可直接进入工作区设置。
+   重新启用后可从新建菜单打开 Bot，继续之前的对话。暂停期间不能保存记忆、新增或启停 Channel。
+5. 在工作区设置的 Bot 区域可修改模型（对新对话生效）、选择唤醒范围并查看最近的通知、按 revision 编辑记忆、管理外部 Channel、移除 Bot。
    飞书 Channel 默认扫码接入，也可手动填写凭据，见下文“飞书接入”；Telegram 按页面引导粘贴 Token 并点击 Start，见下文“Telegram 接入”。两者都可改用 `env:AIT_SERVER_CREDENTIAL_*` 环境变量引用并配置允许的发送者；通过环境变量引用新建的 Channel 默认停用，确认配置与状态后再启用。移除需要确认。
-5. 访客在所有视图中只读。重新设置被移除的 Bot（包括在其他设备上）得到空的对话与 Channel，客户端不会显示旧 Bot 的缓存内容。
+6. 访客在所有视图中只读。重新设置被移除的 Bot（包括在其他设备上）得到空的对话与 Channel，客户端不会显示旧 Bot 的缓存内容。
 
 ## 通知与唤醒
 
@@ -79,7 +80,7 @@ Bot 标签页仍在“设置 → 关于”的测试功能开关之后，且要�
   `ait.bot.conversation` 与定时任务的 `botConversation` 字段，由 daemon 写入；Bot、它启动的 Agent 与 Ait MCP 调用都不能写入或修改。
 - 没有来源（例如用户自己启动的 Agent）、来源对话已不可用（Channel 停用或删除、对话有 `uncertain` 轮次），
   或来源是 Webhook Channel 时，回到 Ait 主对话，即 Bot 标签页显示的对话。Webhook 只能返回调用方发起的轮次的结果，无法主动推送。
-- 外部平台的投递方式：Telegram 发到原聊天与话题；飞书发到原聊天，不在话题内回复；QQ 只在原入站消息的
+- 外部平台的投递方式：Telegram 发到原聊天与话题；飞书与 Lark 的群聊回复以话题形式发在被回复的消息下，私聊仍在原聊天直接回复；QQ 只在原入站消息的
   被动回复窗口内发送，消息锚点过期或来源缺失时投递记为 `uncertain`；微信不带上下文 token 发送。
 
 **合并与限额**
@@ -318,13 +319,20 @@ Workspace（不能指定 `path`、其他项目或 `idempotencyKey`）；新建�
 `bot_memory_read`、`bot_memory_update`、`bot_ticket_list`、`bot_ticket_update`、`bot_read`、`bot_overview`（作用域概览，含未关闭的任务与记事本的修订号和字符数，输出上限 24 KiB，
 截断的文本带全文长度与读取指针）只对 Bot 自己可见；`ticket_report`、`ticket_read` 只对属于任务的 Agent 可见。
 
-**Agent 模式**为每个 Provider 选择一个原生模式（至多 32 个 Provider），Bot 与它启动的 Agent 只能使用该模式；
-未列出的 Provider 不能被使用。阶段 1／2 创建的 Bot 升级后得到默认分组但模式上限为空，不能启动 Agent，需在设置中配置。
-上限约束 Bot 与子树设置或创建的每一个模式。允许能运行命令的模式或 `terminals` 分组时，这些 Agent 与终端命令可读取本机 daemon 凭据并绕过 Bot 的 Ait 限制，
-设置页与向导在模式上限部分和终端分组下显示此警告。只读模式不阻止读取：即使 Codex `read-only` 下的 Bot 也能读取 `local-api.token`（见 ADR-215）。
+**Bot 可启动的 Agent** 默认是空列表。只有开启「创建 Agent」并添加配置后，Bot 才能直接启动 Agent。切换「助手」或「管理者」不会填充列表。
+
+1. 在工作区设置的 Bot 权限下点击「添加 Agent」。选择服务提供方、具体模型和权限模式。模型提供推理等级时必须选定一项。
+2. 检查该组合提供的会话选项（例如速度），再点「添加 Agent」。同一模型可以保存不同的推理等级、权限或选项组合。
+3. 在设置页用「编辑」或「移除」更新列表。保存后下一次工具调用即按新授权检查，已运行的 Agent 不会被停止。Bot 自己使用的模型单独设置。
+
+列表最多 64 条。升级前的旧授权仍允许在所列 Provider 下使用任意模型。可先「清空旧授权」，也可直接添加第一条配置替换全部旧授权。
+Host 还没有升级时，客户端只显示已有的模式授权。升级前请备份 `workspace-bots/`，旧版 Host 无法读取新的权限格式。
+
+允许能运行命令的模式或 `terminals` 分组时，这些 Agent 与终端命令可读取本机 daemon 凭据并绕过 Bot 的 Ait 限制，
+设置页与向导在启动配置部分和终端分组下显示此警告。只读模式不阻止读取：即使 Codex `read-only` 下的 Bot 也能读取 `local-api.token`（见 ADR-215）。
 
 **作用域**为 Bot 所在 Workspace，加上 Bot 新建且未归档的 worktree Workspace。Bot 可向作用域内的任何 Agent
-发送提示、修改设置，也可运行、暂停、恢复或删除任何定时任务（含用户启动和创建的），但受已授权分组与模式上限约束；
+发送提示、修改设置，也可运行、暂停、恢复或删除任何定时任务（含用户启动和创建的），但受已授权分组、指挥范围和启动配置约束；
 `schedule_update` 只能编辑 Bot 创建的定时任务，用户创建的任务需由用户自己修改；
 向用户启动的 Agent 发送提示可能触及超出 Bot 自身限制的能力，这是已接受的风险（见 ADR-215）。
 
@@ -340,21 +348,31 @@ Workspace（不能指定 `path`、其他项目或 `idempotencyKey`）；新建�
 {
   "workspaceId": "<workspaceId>",
   "permissions": {
-    "groups": ["observe", "agents", "stop", "schedules", "scripts"],
-    "modes": { "codex": ["read-only", "auto"], "claude": ["default"] }
+    "groups": ["observe", "create_agents", "manage_agents", "stop", "schedules"],
+    "manageScope": "bot",
+    "modes": {},
+    "agentConfigs": [
+      {
+        "provider": "codex",
+        "model": "<模型 ID>",
+        "modeId": "auto",
+        "thinkingOptionId": "high",
+        "featureValues": { "service_tier": "default" }
+      }
+    ]
   }
 }
 ```
 
 ### Bot 启动的 Agent
 
-Bot 创建的 Agent 带保留标签 `ait.bot.scope`、记录发起对话的 `ait.bot.conversation` 与所属任务的 `ait.bot.ticket`，其会话获得派生凭据，只能访问同一作用域并受同一模式上限约束，无 Bot 专属工具（属于任务时另有 `ticket_report` 与 `ticket_read`）；
+Bot 创建的 Agent 带保留标签 `ait.bot.scope`、记录发起对话的 `ait.bot.conversation` 与所属任务的 `ait.bot.ticket`，其会话获得派生凭据，只能访问同一作用域并受同一启动配置列表约束，无 Bot 专属工具（属于任务时另有 `ticket_report` 与 `ticket_read`）；
 作用域调用者不能写入任何 `ait.` 前缀的标签。Bot 暂停期间这些 Agent 保留完整授权（只有 Bot 自身的凭据失效）；Bot 移除后降为只读观察；
 同一 Workspace 设置新 Bot 后，新 Bot 的授权适用于该 Workspace 已有的这些 Agent 与定时任务。
 
 Bot 创建的定时任务记录 `botScope`（根 Workspace，而不是某个 Bot），每次运行前按当前授权复核；不再被允许时该次运行失败，任务保持启用。
 没有当前 Bot 时（例如 Bot 已移除），这些任务的每次运行都以 `REVOKED` 错误失败；同一 Workspace 设置新 Bot 后，它们按新 Bot 的授权运行。
-Bot 运行或恢复模式超出上限的任务会被拒绝；没有存储模式的用户任务需由用户先设置允许的模式。
+Bot 运行或恢复会新建 Agent 的任务时，保存的会话配置也必须与授权条目一致。旧任务缺少模型、推理等级或其他选项时，需要重新配置。
 凭据细节见 [MCP](mcp.md#bot-与子树凭据)。
 
 ## Telegram、飞书与 Lark 配置
@@ -372,7 +390,8 @@ Bot 运行或恢复模式超出上限的任务会被拒绝；没有存储模式�
 ```
 
 Telegram 使用 getUpdates 长轮询。已有 webhook 会报告冲突，不会自动删除；
-入站仍只处理文本。出站回复支持 Markdown 图片，图片来源可以是 HTTPS URL、data URL，或 Provider 图片目录中的文件。
+入站接收文本与图片（照片，以及以文件形式发送的图片），图片的说明文字作为正文。相册作为一条消息接纳，使用其中的说明文字，合计超过 16 KiB 时截断；Telegram 分两批送达的相册会被拆成两条。群聊中没有提及机器人的图片按原有规则忽略。出站回复支持 Markdown 图片，图片来源可以是 HTTPS URL、data URL，或 Provider 图片目录中的文件。
+图片的限制与 Provider 不支持图片时的行为见下文“图片”。
 
 ```json
 {
@@ -382,6 +401,25 @@ Telegram 使用 getUpdates 长轮询。已有 webhook 会报告冲突，不会�
   "allowGroups": false
 }
 ```
+
+### 图片
+
+在 Bot 标签页的输入框中可以附加、粘贴或拖入图片，也可以只发图片；Host 需支持 `workspace-bot-images-v1`，否则不显示入口。
+Telegram、飞书、Lark 与 QQ 收到的图片随消息一同交给 Bot；微信、iMessage 与 Webhook 只处理文本。
+
+- 一条消息至多 8 张图片，单张不超过 10 MiB，合计不超过 40 MiB，支持 PNG、JPEG、GIF 与 WebP。Bot 标签页在发送时提示超限，
+  静态图片会先压缩到模型可以直接查看的大小（约 3.9 MiB），超过约 8000 万像素而无法压缩的会被拒绝，动图不压缩；外部 Channel 中下载失败、格式不支持或超限的图片不影响消息本身，Bot 会被告知有几张图片未能读取。
+  外部 Channel 一条消息的全部图片须在 20 秒内下载完，期间该 Channel 不接收其他消息。
+- 图片保存在 `<data>/agents/provider-images/bot`，以内容的 SHA-256 命名，合计不超过 1 GiB，超过时从最旧的开始删除；
+  被删除的图片在历史与 Bot 会话的 timeline 中显示为无法读取，仍在排队的消息轮到时，Bot 会被告知有图片未能读取。移除 Bot 不会删除它们。
+  这个上限只约束该目录：Bot 实际处理过的图片还会留在 Provider 自己的会话记录中，由 Provider 管理，Ait 不清理；
+  图片被删除后重新加载该会话的历史，会在 `provider-images` 根目录下再存一份，那里没有上限。
+  对任意发送者开放的外部 Channel 请留意这部分磁盘占用，必要时限制可以发消息的人。
+- 模型支持图片输入时，Bot 直接看到图片；不支持时只收到图片在 Host 上的文件路径，可以用自己的工具打开，或把路径交给它启动的 Agent。
+  各 Provider 是否支持由当前会话决定，无法判断时按不支持处理（例如原生 Host 上的 DeepSeek Harness）。
+  编码后超过 5 MiB 的图片（约 3.9 MiB 的文件）同样只给路径，因为部分模型接口拒绝更大的内联图片。
+- Bot 在回复中使用 Markdown 图片语法时，Telegram、飞书、Lark 与 QQ 发送原生图片，其他 Channel 显示文本。
+- 带图片的轮次写入后，回退到不支持图片的旧版 daemon 会使 Bot 存储无法加载。
 
 ### Telegram 接入
 
@@ -403,6 +441,7 @@ Telegram 使用 getUpdates 长轮询。已有 webhook 会报告冲突，不会�
 QQ 只接受带原消息 `msg_id` 的被动回复；每条入站消息最多回复 5 次，窗口过期后无法补发，投递会记为 `uncertain`。
 QQ 返回的长消息 ID 会转换为有界的内部去重键，回复仍携带完整原消息 ID。
 出站回复支持 Markdown 图片。HTTPS URL 由 QQ 直接拉取，data URL 或 Provider 图片目录中的文件会先上传到 QQ 文件接口，再作为被动图片消息发送。
+入站接收消息中的图片附件，私聊与群聊相同。
 如果群主开启了“接收群内全部消息”，QQ 会用 `GROUP_MESSAGE_CREATE` 推送群内消息，任意成员的普通文字也会被接纳。未开启时使用 `GROUP_AT_MESSAGE_CREATE`，接收 @ 机器人的消息。
 
 ### iMessage 接入
@@ -430,7 +469,12 @@ Ait 的会话开关只决定处理规则，不能补回平台未推送的事件�
 同一用户运行的进程可以读取此文件，边界见 [ADR-224](../decisions/bot/adr-224-feishu-scan-onboarding-and-stored-secrets.md)。
 
 飞书使用自建应用机器人，配置 IM 接收/发送权限，订阅 `im.message.receive_v1` 并选择长连接。
-私聊接纳任意发送者；群聊需显式开启并提及机器人。入站仍只处理文本，出站回复支持 Markdown 图片，发送前上传到飞书图片接口；卡片流式回复仍未实现。
+私聊接纳任意发送者；群聊需显式开启并提及机器人。入站接收文本，以及图片消息和富文本中的图片；卡片中的图片不下载。出站回复支持 Markdown 图片，发送前上传到飞书图片接口；卡片流式回复仍未实现。
+按飞书官方文档，[下载消息中的图片](https://open.feishu.cn/document/server-docs/im-v1/message/get-2.md)需要 `im:message:readonly`（或 `im:message`、`im:message.history:readonly`），
+[上传图片](https://open.feishu.cn/document/server-docs/im-v1/image/create.md)需要 `im:resource`（或 `im:resource:upload`）。扫码创建的应用和下文的手动步骤都没有申请这两项权限，
+需要收发图片时在开发者后台添加并发布应用版本。缺少下载权限时消息照常接纳，Bot 会被告知有图片未能读取；缺少上传权限时带图片的回复投递失败。
+这两项权限尚未用真实账号验证。
+群聊回复以话题形式发在被回复的消息下，话题内的后续消息继续原会话；不支持话题回复的群或聚合消息改回普通回复，私聊保持直接回复。
 同一 daemon 内限制平台账号独占，无法阻止其他服务使用同一账号。
 实际平台凭据和应用权限需要单独验收，历史模拟服务测试不能证明真实账号已验证。
 
@@ -460,7 +504,7 @@ Channel；凭据存储与清理沿用飞书规则。Lark 入口要求主机支�
 Lark 与飞书配置分别连接各自区域，不能通过修改已有 Channel 的类型切换；请新建对应类型。
 Lark 接入目前仅以本地模拟服务验证，真实账号和区域长连接可用性仍需验收；应用必须能启用长连接，
 尚未提供 Lark 平台事件的 Webhook 接收方式。飞书二维码不用于创建 Lark 应用。
-Lark 与飞书共用出站图片发送路径，支持 Markdown 图片；入站可读取人员及其他机器人的文本、富文本与卡片正文。
+Lark 与飞书共用图片收发路径，出站支持 Markdown 图片，入站接收图片消息和富文本中的图片，所需权限与飞书相同；入站还可读取人员及其他机器人的文本、富文本与卡片正文。
 新增类型的升级与降级限制见 [ADR-272](../decisions/bot/adr-272-lark-channel.md)。
 
 ### Webhook Channel

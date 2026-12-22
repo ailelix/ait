@@ -270,6 +270,27 @@ afterEach(() => {
 });
 
 describe("UserMessage", () => {
+  it("renders searchable Markdown around collapsed context and copies the source", async () => {
+    const source = "# Header\n<system-reminder>hidden</system-reminder>\n**body**";
+    render(<UserMessage message={source} timestamp={TIMESTAMP} />);
+    const prose = screen.getAllByTestId("markdown");
+    expect(prose.map((node) => node.textContent)).toEqual(["# Header", "**body**"]);
+    expect(prose.every((node) => node.closest('[data-message-text="true"]'))).toBe(true);
+    expect(screen.queryByText("hidden")).toBeNull();
+    fireEvent.click(screen.getByTestId("user-message-tag-toggle"));
+    expect(screen.getByTestId("user-message-tag-body").textContent).toBe("hidden");
+    fireEvent.click(screen.getByRole("button", { name: "Copy message" }));
+    await waitFor(() =>
+      expect(mocks.writeClipboard).toHaveBeenCalledWith(source, "default-clipboard-environment"),
+    );
+  });
+
+  it("keeps a bare URL in an ordinary prompt as a link chip", () => {
+    render(<UserMessage message="read https://a.io/b" timestamp={TIMESTAMP} />);
+    expect(screen.queryByTestId("markdown")).toBeNull();
+    expect(screen.getByRole("link", { name: "https://a.io/b" })).toBeTruthy();
+  });
+
   it("shows the text with its timestamp once the pointer is over the message", () => {
     render(<UserMessage message="Ship it" timestamp={TIMESTAMP} />);
 
@@ -547,10 +568,10 @@ describe("AssistantTurnFooter", () => {
     const visible = () => label.querySelector("[aria-hidden]")?.parentElement?.lastElementChild;
     expect(visible()?.textContent).toBe("Worked for 1m 5s");
 
-    fireEvent.mouseEnter(label);
+    fireEvent.pointerEnter(label, { pointerType: "mouse" });
     expect(visible()?.textContent).toBe(timestamp);
 
-    fireEvent.mouseLeave(label);
+    fireEvent.pointerLeave(label, { pointerType: "mouse" });
     expect(visible()?.textContent).toBe("Worked for 1m 5s");
 
     // On the web the swap follows the pointer; a click does not pin the end time.

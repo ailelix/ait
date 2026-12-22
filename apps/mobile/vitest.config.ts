@@ -118,6 +118,7 @@ export default defineConfig({
           "react-native-web",
           "react-native-gesture-handler",
           "react-native-keyboard-controller",
+          "react-native-teleport",
         ],
       },
     },
@@ -155,6 +156,8 @@ export default defineConfig({
       // Expo Router also needs the web resolver for its native screens dependency.
       "expo-router",
       "react-native-reanimated",
+      // Keep the renderer and the failure-recovery test on the same parser module.
+      "react-native-enriched-markdown/src/web/parseMarkdown",
       "react-native-gesture-handler",
       "react-native-keyboard-controller",
     ],

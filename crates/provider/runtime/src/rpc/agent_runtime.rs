@@ -2,20 +2,20 @@
 
 /// Client methods implemented by this component; consumed by capability discovery.
 pub const METHODS: &[MethodSpec] = &[
-    MethodSpec::request("agent.list.request"),
-    MethodSpec::request("agent.history.get.request"),
-    MethodSpec::request("agent.get.request"),
-    MethodSpec::request("agent.update.request"),
-    MethodSpec::request("agent.archive.request"),
-    MethodSpec::request("agent.delete.request"),
-    MethodSpec::request("agent.detach.request"),
-    MethodSpec::request("agent.attention.clear.request"),
-    MethodSpec::request("agent.items.close.request"),
+    MethodSpec::request("agent.list.request").read(GuestTarget::AgentFilter),
+    MethodSpec::request("agent.history.get.request").read(GuestTarget::AgentFilter),
+    MethodSpec::request("agent.get.request").read(GuestTarget::Agent),
+    MethodSpec::request("agent.update.request").write(GuestTarget::AgentUpdate),
+    MethodSpec::request("agent.archive.request").write(GuestTarget::AgentDrive),
+    MethodSpec::request("agent.delete.request").write(GuestTarget::Legacy),
+    MethodSpec::request("agent.detach.request").write(GuestTarget::Legacy),
+    MethodSpec::request("agent.attention.clear.request").read(GuestTarget::Agent),
+    MethodSpec::request("agent.items.close.request").write(GuestTarget::ItemsClose),
 ];
 
 use std::collections::BTreeSet;
 
-use model::methods::MethodSpec;
+use model::methods::{GuestTarget, MethodSpec, routable, split};
 
 pub(crate) mod listing;
 
@@ -58,16 +58,19 @@ pub(crate) fn execute(
     method: &str,
     params: Value,
 ) -> Result<Value, ErrorCode> {
-    match method {
-        "agent.list.request" => list(directory, decode(params)?),
-        "agent.history.get.request" => history(directory, decode(params)?),
-        "agent.get.request" => get(directory, &decode(params)?),
-        "agent.update.request" => update(directory, decode(params)?),
-        "agent.archive.request" => archive(directory, decode(params)?),
-        "agent.delete.request" => delete(directory, decode(params)?),
-        "agent.detach.request" => detach(directory, decode(params)?),
-        "agent.attention.clear.request" => clear_attention(directory, decode(params)?),
-        "agent.items.close.request" => close_items(directory, &decode(params)?),
+    let ("agent", path) = split(routable(method)) else {
+        return Err(ErrorCode::MethodNotFound);
+    };
+    match split(path) {
+        ("list", "") => list(directory, decode(params)?),
+        ("history", "get") => history(directory, decode(params)?),
+        ("get", "") => get(directory, &decode(params)?),
+        ("update", "") => update(directory, decode(params)?),
+        ("archive", "") => archive(directory, decode(params)?),
+        ("delete", "") => delete(directory, decode(params)?),
+        ("detach", "") => detach(directory, decode(params)?),
+        ("attention", "clear") => clear_attention(directory, decode(params)?),
+        ("items", "close") => close_items(directory, &decode(params)?),
         _ => Err(ErrorCode::MethodNotFound),
     }
 }
@@ -574,6 +577,7 @@ fn stored_capabilities(record: &PersistedAgentRuntimeRecord) -> AgentCapabilityF
         ("supportsRewindBoth", false),
         ("supportsChildGuide", false),
         ("supportsChildStop", false),
+        ("supportsSteer", false),
     ]
     .into_iter()
     .map(|(key, value)| (key.to_owned(), value))
@@ -585,6 +589,7 @@ fn stored_capabilities(record: &PersistedAgentRuntimeRecord) -> AgentCapabilityF
             "supportsCancel",
             "supportsConfiguration",
             "supportsDetach",
+            "supportsSteer",
         ] {
             flags.insert(flag.to_owned(), false);
         }
@@ -596,6 +601,7 @@ fn stored_capabilities(record: &PersistedAgentRuntimeRecord) -> AgentCapabilityF
         flags.insert("supportsStreaming".to_owned(), true);
     }
     if record.internal {
+        flags.insert("supportsSteer".to_owned(), false);
         for flag in READ_ONLY_SESSION_FLAGS
             .into_iter()
             .chain(CHILD_CONTROL_FLAGS)

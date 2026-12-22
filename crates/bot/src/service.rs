@@ -13,6 +13,7 @@ use domain::{BotTurnId, ChannelId, ConversationId, TicketId};
 use model::ErrorCode;
 use model::bot::Store;
 use model::hub::Center;
+use model::methods::{Method, split};
 use model::workspace::registry::{ProjectRegistry, WorkspaceRegistry};
 use model::workspace::worktrees::WorktreeProvisioning;
 use secrecy::SecretString;
@@ -21,19 +22,21 @@ use tokio::sync::{Mutex, OwnedMutexGuard, mpsc, oneshot, watch};
 use tokio_util::sync::CancellationToken;
 use tokio_util::task::TaskTracker;
 
-use crate::channels::Incoming;
 use crate::channels::feishu::onboarding::Onboarding as FeishuOnboarding;
 use crate::channels::photon::onboarding::Onboarding as ImessageOnboarding;
 use crate::channels::qq::onboarding::Onboarding as QqOnboarding;
 use crate::channels::telegram::onboarding::Onboarding as TelegramOnboarding;
 use crate::channels::weixin::onboarding::Onboarding as WeixinOnboarding;
+use crate::channels::{Incoming, media};
 use crate::follow::{FollowTarget, Ports, PullRead, Targets};
 use crate::mcp::Scopes;
 use crate::ports::{Credentials, Executor};
 use crate::protocol::TicketAnswer;
-use crate::protocol::{ChannelCreate, decode};
+use crate::protocol::{ChannelCreate, InlineImage, decode};
 use crate::recall::{Origin, Read, Sight};
-use crate::state::{GithubSave, ReviewPreparation, ReviewPublication, State, StoredChannel};
+use crate::state::{
+    GithubSave, Reception, ReviewPreparation, ReviewPublication, State, StoredChannel,
+};
 use crate::tickets::{AssignTicket, OpenTicket, OpenedTicket, WorkerReport};
 use domain::bot::follow::Delivery;
 use domain::forge::PullSnapshot;
@@ -138,7 +141,11 @@ struct Worker {
 pub struct Bots(Arc<Worker>);
 
 enum Operation {
-    Rpc(String, Value),
+    Rpc(Method, Value),
+    /// Whether a client message may be sent to this built-in conversation of a Workspace.
+    Sendable(String, ConversationId),
+    /// What a Channel should do about the pictures of this message before admitting it.
+    Reception(Box<Incoming>),
     Accept(Box<Incoming>),
     Cursor(ChannelId, i64),
     ChannelCursor(ChannelId),
@@ -161,6 +168,7 @@ enum Operation {
     RecordWorkspace(String, String),
     ChannelAdmission(String),
     ChatAdmission(ChannelId, String, bool, bool),
+    ChatGroup(ChannelId, String),
     AccountAvailable(String),
     CreateStored(StoredChannel, SecretString),
     SaveGithub(Box<GithubSave>),
@@ -281,94 +289,137 @@ impl Bots {
     }
 
     /// Execute a canonical Bot RPC; accepted messages return durable receipts immediately.
+    ///
+    /// The method is matched segment by segment after `bot`: answers, GitHub deliveries and
+    /// platform onboarding run here, and every other request goes to the state worker with its
+    /// method unchanged.
+    ///
+    /// # Arguments
+    /// * `method` - Full canonical method name, nothing consumed, such as `bot.get.request`.
+    /// * `params` - Request parameters, decoded by the selected operation.
+    ///
     /// # Errors
     /// Returns validation, ownership, resource, persistence or lifecycle failures.
-    pub async fn execute(&self, method: &str, params: Value) -> Result<Value, ErrorCode> {
-        let (feishu, telegram) = (&self.0.feishu, &self.0.telegram);
+    pub async fn execute(
+        &self,
+        method: impl Into<Method>,
+        params: Value,
+    ) -> Result<Value, ErrorCode> {
+        let method = method.into();
+        let ("bot", path) = method.split() else {
+            return Err(ErrorCode::MethodNotFound);
+        };
+        let (resource, path) = split(path);
+        match (resource, split(path)) {
+            ("ticket", ("answer", "")) => self.answer(decode(params)?).await,
+            ("message", ("send", "")) => self.send_message(method, params).await,
+            ("github", ("webhook", "receive")) => self.github_webhook(decode(params)?).await,
+            (
+                "channel",
+                (
+                    platform @ ("feishu" | "lark" | "telegram" | "imessage" | "weixin" | "qq"
+                    | "webhook" | "github"),
+                    action,
+                ),
+            ) => self.channel(platform, action, params).await,
+            _ => self.call(Operation::Rpc(method, params)).await,
+        }
+    }
+
+    /// Admit a built-in message, first storing its inline pictures so that the worker and the
+    /// turn record only ever hold file records.
+    ///
+    /// A client cannot name a stored file itself: whatever `images` it sends is decoded as
+    /// inline pictures here before the worker sees the request.
+    async fn send_message(&self, method: Method, mut params: Value) -> Result<Value, ErrorCode> {
+        let images = params
+            .as_object_mut()
+            .and_then(|request| request.remove("images"));
+        if let Some(images) = images {
+            let inline: Vec<InlineImage> = decode(images)?;
+            // Nothing is written for a message the worker would not take: a stored picture
+            // stays until the store's budget pushes it out.
+            let request: crate::protocol::Send = decode(params.clone())?;
+            self.call(Operation::Sendable(
+                request.workspace_id,
+                request.conversation_id,
+            ))
+            .await?;
+            let stored = media::store_inline(
+                self.0.image_directory.as_deref(),
+                inline.into_iter().map(|image| image.data),
+            )
+            .await?;
+            params["images"] = serde_json::to_value(stored).map_err(|_| ErrorCode::BotIo)?;
+        }
+        self.call(Operation::Rpc(method, params)).await
+    }
+
+    /// Run a platform-specific Channel operation; `action` follows `bot.channel.<platform>`.
+    async fn channel(
+        &self,
+        platform: &str,
+        action: &str,
+        params: Value,
+    ) -> Result<Value, ErrorCode> {
+        use crate::channels::feishu::Platform;
+        let (feishu, telegram, imessage) = (&self.0.feishu, &self.0.telegram, &self.0.imessage);
         let (weixin, qq) = (&self.0.weixin, &self.0.qq);
-        match method {
-            "bot.ticket.answer.request" => self.answer(decode(params)?).await,
-            "bot.channel.feishu.scan.start.request" => feishu.start(self, decode(params)?).await,
-            // Status runs detached so a client disconnecting mid-poll cannot lose an approval.
-            "bot.channel.feishu.scan.status.request" => {
-                let bots = self.clone();
+        match (platform, split(action)) {
+            ("feishu", ("scan", "start")) => feishu.start(self, decode(params)?).await,
+            ("feishu", ("scan", "status")) => {
                 let request = decode(params)?;
-                tokio::spawn(async move { bots.0.feishu.status(&bots, request).await })
+                self.detached(|bots| async move { bots.0.feishu.status(&bots, request).await })
                     .await
-                    .map_err(|_| ErrorCode::BotIo)?
             }
-            "bot.channel.feishu.scan.cancel.request" => feishu.cancel(decode(params)?).await,
-            "bot.channel.feishu.connect.request" => {
+            ("feishu", ("scan", "cancel")) => feishu.cancel(decode(params)?).await,
+            ("feishu", ("connect", "")) => {
                 feishu
-                    .connect(
-                        self,
-                        decode(params)?,
-                        crate::channels::feishu::Platform::Feishu,
-                    )
+                    .connect(self, decode(params)?, Platform::Feishu)
                     .await
             }
-            "bot.channel.lark.connect.request" => {
-                feishu
-                    .connect(
-                        self,
-                        decode(params)?,
-                        crate::channels::feishu::Platform::Lark,
-                    )
-                    .await
+            ("lark", ("connect", "")) => {
+                feishu.connect(self, decode(params)?, Platform::Lark).await
             }
-            "bot.channel.telegram.pair.start.request" => {
-                telegram.start(self, decode(params)?).await
-            }
-            "bot.channel.telegram.pair.status.request" => {
-                let bots = self.clone();
+            ("telegram", ("pair", "start")) => telegram.start(self, decode(params)?).await,
+            ("telegram", ("pair", "status")) => {
                 let request = decode(params)?;
-                tokio::spawn(async move { bots.0.telegram.status(&bots, request).await })
+                self.detached(|bots| async move { bots.0.telegram.status(&bots, request).await })
                     .await
-                    .map_err(|_| ErrorCode::BotIo)?
             }
-            "bot.channel.telegram.pair.cancel.request" => telegram.cancel(decode(params)?).await,
-            "bot.channel.imessage.pair.start.request" => {
-                self.0.imessage.start(self, decode(params)?).await
-            }
-            "bot.channel.imessage.pair.status.request" => {
-                let bots = self.clone();
+            ("telegram", ("pair", "cancel")) => telegram.cancel(decode(params)?).await,
+            ("imessage", ("pair", "start")) => imessage.start(self, decode(params)?).await,
+            ("imessage", ("pair", "status")) => {
                 let request = decode(params)?;
-                tokio::spawn(async move { bots.0.imessage.status(&bots, request).await })
+                self.detached(|bots| async move { bots.0.imessage.status(&bots, request).await })
                     .await
-                    .map_err(|_| ErrorCode::BotIo)?
             }
-            "bot.channel.imessage.pair.cancel.request" => {
-                self.0.imessage.cancel(decode(params)?).await
-            }
-            "bot.channel.weixin.scan.start.request" => weixin.start(self, decode(params)?).await,
-            "bot.channel.weixin.scan.status.request" => {
-                let bots = self.clone();
+            ("imessage", ("pair", "cancel")) => imessage.cancel(decode(params)?).await,
+            ("weixin", ("scan", "start")) => weixin.start(self, decode(params)?).await,
+            ("weixin", ("scan", "status")) => {
                 let request = decode(params)?;
-                tokio::spawn(async move { bots.0.weixin.status(&bots, request).await })
+                self.detached(|bots| async move { bots.0.weixin.status(&bots, request).await })
                     .await
-                    .map_err(|_| ErrorCode::BotIo)?
             }
-            "bot.channel.weixin.scan.cancel.request" => weixin.cancel(decode(params)?).await,
-            "bot.channel.qq.scan.start.request" => qq.start(self, decode(params)?).await,
-            "bot.channel.qq.scan.status.request" => {
-                let bots = self.clone();
+            ("weixin", ("scan", "cancel")) => weixin.cancel(decode(params)?).await,
+            ("qq", ("scan", "start")) => qq.start(self, decode(params)?).await,
+            ("qq", ("scan", "status")) => {
                 let request = decode(params)?;
-                tokio::spawn(async move { bots.0.qq.status(&bots, request).await })
+                self.detached(|bots| async move { bots.0.qq.status(&bots, request).await })
                     .await
-                    .map_err(|_| ErrorCode::BotIo)?
             }
-            "bot.channel.qq.scan.cancel.request" => qq.cancel(decode(params)?).await,
-            "bot.channel.qq.connect.request" => qq.connect(self, decode(params)?).await,
-            "bot.channel.webhook.create.request" => {
+            ("qq", ("scan", "cancel")) => qq.cancel(decode(params)?).await,
+            ("qq", ("connect", "")) => qq.connect(self, decode(params)?).await,
+            ("webhook", ("create", "")) => {
                 crate::channels::webhook::create(self, decode(params)?).await
             }
-            "bot.channel.webhook.rotate.request" => {
+            ("webhook", ("rotate", "")) => {
                 crate::channels::webhook::rotate(self, decode(params)?).await
             }
-            "bot.channel.github.create.request" => {
+            ("github", ("create", "")) => {
                 crate::channels::github::create(self, decode(params)?).await
             }
-            "bot.channel.github.configure.request" => {
+            ("github", ("configure", "")) => {
                 crate::channels::github::configure(
                     self,
                     decode(params)?,
@@ -376,9 +427,20 @@ impl Bots {
                 )
                 .await
             }
-            "bot.github.webhook.receive.request" => self.github_webhook(decode(params)?).await,
-            _ => self.call(Operation::Rpc(method.to_owned(), params)).await,
+            _ => Err(ErrorCode::MethodNotFound),
         }
+    }
+
+    /// Run `operation` on its own task, so a client disconnecting mid-poll cannot cancel it and
+    /// lose an approval that the poll is about to record.
+    async fn detached<F, Fut>(&self, operation: F) -> Result<Value, ErrorCode>
+    where
+        F: FnOnce(Self) -> Fut,
+        Fut: Future<Output = Result<Value, ErrorCode>> + Send + 'static,
+    {
+        tokio::spawn(operation(self.clone()))
+            .await
+            .map_err(|_| ErrorCode::BotIo)?
     }
 
     /// Verify and admit one GitHub App webhook delivery.
@@ -900,6 +962,20 @@ impl Bots {
             == true)
     }
 
+    /// Whether `channel`'s chat `peer` is a group, as its events last reported it.
+    /// # Errors
+    /// Returns worker failures while the service is unreachable.
+    pub(crate) async fn chat_group(
+        &self,
+        channel: ChannelId,
+        peer: &str,
+    ) -> Result<bool, ErrorCode> {
+        Ok(self
+            .call(Operation::ChatGroup(channel, peer.to_owned()))
+            .await?
+            == true)
+    }
+
     /// Resolve once the service stops admitting work, so host feeders can end with it.
     pub async fn stopped(&self) {
         self.0.cancellation.cancelled().await;
@@ -986,6 +1062,16 @@ impl Bots {
         } else {
             Admission::Backlogged
         })
+    }
+    /// Decide what a Channel should do about the pictures of `incoming` before admitting it.
+    ///
+    /// A worker that cannot answer counts as [`Reception::Fetch`]; admission then reports why.
+    pub(crate) async fn reception(&self, incoming: &Incoming) -> Reception {
+        self.call(Operation::Reception(Box::new(incoming.clone())))
+            .await
+            .ok()
+            .and_then(|reception| serde_json::from_value(reception).ok())
+            .unwrap_or(Reception::Fetch)
     }
     /// Hold exclusive access to GitHub Channel provisioning.
     pub(crate) async fn github_setup(&self) -> tokio::sync::MutexGuard<'_, ()> {
@@ -1408,11 +1494,10 @@ fn apply(
     operation: Operation,
 ) -> Result<Value, ErrorCode> {
     match operation {
-        Operation::Rpc(method, params) if method == "bot.turn.cancel.request" => {
-            state.cancel(&decode(params)?)
-        }
-        Operation::Rpc(method, params) => state.execute(&method, params),
+        Operation::Rpc(method, params) => state.execute(method, params),
+        Operation::Sendable(workspace, conversation) => state.sendable(&workspace, conversation),
         Operation::Accept(incoming) => state.accept_channel(*incoming),
+        Operation::Reception(incoming) => Ok(json!(state.reception(&incoming))),
         Operation::SyncToken(channel, token) => {
             state.advance_sync(channel, token).map(|()| Value::Null)
         }
@@ -1463,6 +1548,7 @@ fn apply(
         Operation::ChatAdmission(channel, peer, group, mentioned) => {
             state.admit_chat(channel, peer, group, mentioned)
         }
+        Operation::ChatGroup(channel, peer) => Ok(Value::Bool(state.chat_group(channel, &peer))),
         Operation::Github(operation) => apply_github(state, *operation),
         Operation::SaveGithub(setup) => state.save_github_channel(*setup, credentials),
         Operation::DeliveryNext(channel) => {

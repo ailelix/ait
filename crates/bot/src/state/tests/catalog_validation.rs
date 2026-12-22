@@ -186,6 +186,7 @@ fn capacity_counts_only_live_bots_and_channels() {
             cursor: None,
             sync_token: None,
             deleted: true,
+            access: domain::bot::permissions::ChannelAccess::Same,
             config: ChannelConfig::Telegram {
                 token_ref: "env:AIT_SERVER_CREDENTIAL_TEST".into(),
                 allowed_senders: vec!["1".into()],
@@ -368,12 +369,14 @@ fn reply_references_may_exceed_the_identifier_limit_but_stay_bounded() {
         .unwrap();
     let channel_id = fixture.channel(&channel["channel"]).id;
     let incoming = |message: &str, reply_to: String| Incoming {
+        images: Vec::new(),
         sender_type: None,
         passive: false,
         channel_id,
         peer: "peer".into(),
         sender: "1".into(),
         thread: None,
+        root: None,
         message_id: message.into(),
         text: "hello".into(),
         reply_to: Some(reply_to),

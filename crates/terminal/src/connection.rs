@@ -1,15 +1,15 @@
 /// Client methods implemented by this component; consumed by capability discovery.
 pub const METHODS: &[MethodSpec] = &[
-    MethodSpec::request("terminal.list.request"),
-    MethodSpec::request("terminal.list.subscribe.request"),
-    MethodSpec::request("terminal.list.unsubscribe.request"),
-    MethodSpec::request("terminal.create.request"),
-    MethodSpec::request("terminal.rename.request"),
-    MethodSpec::request("terminal.subscribe.request"),
-    MethodSpec::request("terminal.unsubscribe.request"),
-    MethodSpec::request("terminal.kill.request"),
-    MethodSpec::request("terminal.capture.request"),
-    MethodSpec::event("terminal.input"),
+    MethodSpec::request("terminal.list.request").read(GuestTarget::TerminalFilter),
+    MethodSpec::request("terminal.list.subscribe.request").read(GuestTarget::TerminalFilter),
+    MethodSpec::request("terminal.list.unsubscribe.request").read(GuestTarget::TerminalFilter),
+    MethodSpec::request("terminal.create.request").write(GuestTarget::TerminalCreate),
+    MethodSpec::request("terminal.rename.request").write(GuestTarget::TerminalDrive),
+    MethodSpec::request("terminal.subscribe.request").read(GuestTarget::Terminal),
+    MethodSpec::request("terminal.unsubscribe.request").read(GuestTarget::Terminal),
+    MethodSpec::request("terminal.kill.request").write(GuestTarget::TerminalDrive),
+    MethodSpec::request("terminal.capture.request").read(GuestTarget::Terminal),
+    MethodSpec::event("terminal.input").write(GuestTarget::TerminalDrive),
 ];
 
 use std::collections::BTreeMap;
@@ -18,7 +18,7 @@ use crate::ports::Observation;
 use crate::protocol::{self as wire, Input, Opcode};
 use crate::rpc::decode;
 use crate::service::Terminals;
-use model::methods::MethodSpec;
+use model::methods::{GuestTarget, Method, MethodSpec};
 use model::{ErrorCode, ServerMessage};
 use serde_json::{Value, json};
 use uuid::Uuid;
@@ -50,7 +50,7 @@ struct Listing {
 
 pub(crate) struct Request {
     pub(crate) id: String,
-    pub(crate) method: String,
+    pub(crate) method: Method,
     pub(crate) params: Value,
     pub(crate) actor: model::share::Actor,
     pub(crate) available: usize,
@@ -95,25 +95,25 @@ impl TerminalConnection {
             actor,
             available,
         } = request;
-        let result = match method.as_str() {
-            "terminal.subscribe.request" => {
+        let result = match method.split() {
+            ("subscribe", "") => {
                 return self
                     .subscribe((id, params, available), state, outbound)
                     .await;
             }
-            "terminal.list.subscribe.request" => {
+            ("list", "subscribe") => {
                 return self
                     .subscribe_list((id, params, available), state, outbound)
                     .await;
             }
-            "terminal.unsubscribe.request" => decode::<wire::TerminalRequest>(params)
+            ("unsubscribe", "") => decode::<wire::TerminalRequest>(params)
                 .map(|request| {
                     self.streams
                         .retain(|_, stream| stream.terminal != request.terminal_id);
                     json!({"terminalId":request.terminal_id})
                 })
                 .map_err(Into::into),
-            "terminal.list.unsubscribe.request" => decode::<wire::ListRequest>(params)
+            ("list", "unsubscribe") => decode::<wire::ListRequest>(params)
                 .and_then(|request| {
                     if request.cwd.is_none() {
                         return Err(crate::Error::Invalid);
@@ -430,9 +430,6 @@ pub(crate) async fn run<R: Send + 'static>(
     state: &Shared,
     execute: impl FnOnce(&mut Terminals) -> Result<R, crate::Error> + Send + 'static,
 ) -> Result<R, ErrorCode> {
-    if state.terminals.is_none() {
-        return Err(ErrorCode::NotImplemented);
-    }
     if state.cancellation.is_cancelled() {
         return Err(ErrorCode::ServerDraining);
     }
@@ -457,9 +454,6 @@ pub(crate) async fn run_queued<R: Send + 'static>(
     state: &Shared,
     execute: impl FnOnce(&mut Terminals) -> Result<R, crate::Error> + Send + 'static,
 ) -> Result<R, ErrorCode> {
-    if state.terminals.is_none() {
-        return Err(ErrorCode::NotImplemented);
-    }
     let permit = tokio::select! {
         biased;
         () = state.cancellation.cancelled() => return Err(ErrorCode::ServerDraining),
@@ -475,7 +469,7 @@ async fn run_with_permit<R: Send + 'static>(
     execute: impl FnOnce(&mut Terminals) -> Result<R, crate::Error> + Send + 'static,
     permit: tokio::sync::OwnedSemaphorePermit,
 ) -> Result<R, ErrorCode> {
-    let service = state.terminals.clone().ok_or(ErrorCode::NotImplemented)?;
+    let service = state.terminals.clone();
     let admission = state.admission.lock().map_err(|_| ErrorCode::TerminalIo)?;
     if state.cancellation.is_cancelled() {
         return Err(ErrorCode::ServerDraining);
@@ -521,9 +515,6 @@ pub(crate) fn send_error(outbound: &Outbound, code: ErrorCode) -> Result<(), Que
 
 /// Reconcile archive/removal even when no WebSocket clients remain connected.
 pub fn maintain(state: &std::sync::Arc<Shared>) {
-    if state.terminals.is_none() {
-        return;
-    }
     let weak = std::sync::Arc::downgrade(state);
     let cancellation = state.cancellation.clone();
     state.tasks.spawn(async move {

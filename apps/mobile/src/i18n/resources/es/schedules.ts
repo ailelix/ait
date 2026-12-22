@@ -3,6 +3,8 @@ import { schedules as enSchedules } from "../en/schedules";
 import { scheduleTemplatePrompts } from "./schedule-template-prompts";
 
 export const schedules = {
+  openInWorkspace: "Ver en el espacio de trabajo",
+  openTargetSession: "Abrir sesión de destino",
   pageDescription: "Ejecuta agentes automáticamente según un horario.",
   activeToggle: "Activo: {{title}}",
   templates: {
@@ -105,6 +107,10 @@ export const schedules = {
     },
   },
   history: "Historial de ejecuciones",
+  runDetails: {
+    duration: "Duración: {{duration}}",
+    scheduledFor: "Programada para {{time}}",
+  },
   noRuns: "Esta programación aún no se ha ejecutado.",
   back: "Volver a la programación",
   running: "En ejecución",
@@ -208,7 +214,8 @@ export const schedules = {
     noWorkspaces: "No se encontraron espacios de trabajo activos",
     workspaceHint: "La tarea y todos sus agentes se ejecutan en este espacio de trabajo.",
     executionAgent: "Agente de ejecución",
-    newAgent: "Nuevo agente en cada ejecución",
+    newAgent: "Agente nuevo",
+    tempAgent: "Agente temporal",
     searchAgents: "Buscar agentes...",
     noMatchingAgents: "No hay agentes que coincidan",
     executionAgentHint:

@@ -70,6 +70,7 @@ fn request(call_id: &str, segment_id: &str, recorded_at: i64) -> RequestRecord {
         agent_id: "agent-1".into(),
         recorded_at,
         usage: RequestUsage {
+            metrics: provider_core::ports::usage_ledger::RequestMetrics::default(),
             segment_id: segment_id.into(),
             parent: None,
             model: None,

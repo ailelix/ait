@@ -3,7 +3,28 @@ use crate::service::bot_execution::Action;
 use domain::bot::{AgentOwner, ExecutionConfig};
 use domain::{BotId, ConversationId};
 
+mod pictures;
 mod profile;
+
+#[tokio::test]
+async fn bot_input_after_restart_does_not_read_the_display_history() {
+    let fixture = Fixture::new();
+    let (execution, _) = worker(&fixture);
+    let (owner, id) = create_permission_bot(&execution, "codex", None).await;
+    execution.shutdown().await.unwrap();
+    fixture.mode("long-timeline");
+    let (restarted, _) = worker(&fixture);
+    assert_bot_reply(&restarted, &owner, &id, "continue", "Echo: continue").await;
+    restarted.shutdown().await.unwrap();
+    assert_eq!(
+        fixture
+            .requests()
+            .iter()
+            .filter(|request| request["method"] == "thread/timeline/list")
+            .count(),
+        0
+    );
+}
 
 #[tokio::test]
 async fn codex_bot_denies_commands_files_questions_and_computer_use() {
@@ -86,6 +107,7 @@ async fn assert_bot_reply(
                 agent_id: id.into(),
                 message_id: uuid::Uuid::new_v4().to_string(),
                 text: prompt.into(),
+                images: Vec::new(),
                 output_schema: None,
             },
         )
@@ -156,6 +178,7 @@ async fn bot_session_is_hidden_from_birth_owner_checked_and_idempotent() {
                     agent_id: id.clone(),
                     message_id: "message-1".into(),
                     text: "intrusion".into(),
+                    images: Vec::new(),
                     output_schema: None,
                 }
             )
@@ -260,6 +283,7 @@ async fn assert_execution_and_close(
         agent_id: id.to_owned(),
         message_id: "message-1".into(),
         text: "hello".into(),
+        images: Vec::new(),
         output_schema: None,
     };
     execution.bot(owner, send.clone()).await.unwrap();
@@ -393,6 +417,7 @@ async fn assert_release_and_resume(
                 agent_id: id.into(),
                 message_id: "message-2".into(),
                 text: "resumed".into(),
+                images: Vec::new(),
                 output_schema: None,
             },
         )

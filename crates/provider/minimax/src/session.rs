@@ -7,7 +7,8 @@ use serde_json::{Value, json};
 use uuid::Uuid;
 
 use super::file_changes::FileCalls;
-use super::{MiniMaxClient, PROVIDER, catalog, config, questions};
+use super::{MiniMaxClient, PROVIDER, catalog, config, questions, quota};
+use provider_core::ports::account_usage::{PreparedUsage, UsageIdentity};
 use provider_core::ports::agent_session::{
     AgentSession, AgentSessionError, AgentSessionSpec, AgentTurnEvent,
 };
@@ -27,18 +28,18 @@ use provider_native::{
 pub(super) struct Session {
     transport: Transport,
     id: String,
-    cwd: String,
-    initial_config: StoredAgentConfig,
+    client: MiniMaxClient,
+    spec: AgentSessionSpec,
+    /// Only read quota for the native login observed throughout ACP startup.
+    account: Option<UsageIdentity>,
     /// Last confirmed native configuration, including normalized workflow modes.
     pub(super) options: Value,
     capabilities: Value,
+    supports_steer: bool,
     active: Option<(String, String)>,
     stream: Stream,
     /// File-tool calls of the active prompt, for typed change rows.
     files: FileCalls,
-    images: provider_native::images::ImageStore,
-    /// What the client's sessions learned about native model variants.
-    outcomes: catalog::Outcomes,
     permissions: BTreeMap<String, acp_permissions::Pending>,
     /// Latest `ask_user` tool update of the active prompt, which labels the form that follows.
     asked: Option<Value>,
@@ -55,6 +56,7 @@ const ADMISSION_RETRY: Duration = Duration::from_millis(50);
 const ADMISSION_WINDOW: Duration = Duration::from_secs(1);
 /// Native refusal of a prompt while another Turn of the session is still running.
 const BUSY_REFUSAL: &str = "Session already has an active Turn";
+const STEER: &str = "mcode/session/steer";
 
 /// Create or resume a native ACP writer; rejects foreign handles and unsupported settings.
 /// Uses `client` launch settings and `spec`; `handle` selects native resume when present.
@@ -79,9 +81,11 @@ pub(super) async fn open(
     if let Some(prompt) = &spec.config.system_prompt {
         command.arg("--append-system-prompt").arg(prompt);
     }
+    let account = quota::login_key(client).await;
     let mut transport = Transport::spawn(command, &spec.cwd, client.deadline, PROVIDER)?;
     let acp_session::Opened {
         capabilities,
+        initialize_meta,
         result,
         id,
     } = acp_session::open(
@@ -91,18 +95,21 @@ pub(super) async fn open(
         handle,
     )
     .await?;
+    let observed = quota::login_key(client).await;
     let mut session = Session {
         transport,
         id,
-        cwd: spec.cwd.clone(),
-        initial_config: spec.config.clone(),
+        client: client.clone(),
+        spec: spec.clone(),
+        account: account.filter(|identity| Some(identity) == observed.as_ref()),
         options: config::state(&result, None)?,
         capabilities,
+        supports_steer: initialize_meta["minimax-code/extensions"]["methods"]
+            .as_array()
+            .is_some_and(|methods| methods.iter().any(|method| method == STEER)),
         active: None,
         stream: Stream::new(client.images.clone()),
         files: FileCalls::default(),
-        images: client.images.clone(),
-        outcomes: client.outcomes.clone(),
         permissions: BTreeMap::new(),
         asked: None,
         cancelled: false,
@@ -143,7 +150,7 @@ impl Session {
             }
             self.stream.events.clear();
         }
-        config::details(&initial, &probes, &self.outcomes)
+        config::details(&initial, &probes, &self.client.outcomes)
     }
 
     /// Report this disposable session's features without running prompts.
@@ -161,12 +168,14 @@ impl Session {
             Some(native) => catalog::alternate(native)?,
             None => None,
         };
-        if let Some(value) = alternate.filter(|value| self.outcomes.accepted(value).is_none()) {
+        if let Some(value) =
+            alternate.filter(|value| self.client.outcomes.accepted(value).is_none())
+        {
             // The features below describe the state before the probe, so its failure only
             // leaves the outcome unrecorded.
             let _ = self.probe(value).await;
         }
-        config::features(&initial, &self.outcomes, &self.initial_config)
+        config::features(&initial, &self.client.outcomes, &self.spec.config)
     }
 
     /// Select the native model `value` alone; `false` when the native agent refuses it.
@@ -192,7 +201,7 @@ impl Session {
             transport: &mut self.transport,
             id: &self.id,
             options: &mut self.options,
-            outcomes: &self.outcomes,
+            outcomes: &self.client.outcomes,
         };
         config::apply(native, config, apply_defaults).await
     }
@@ -205,21 +214,20 @@ impl Session {
         if self.closed
             || self.active.is_some()
             || !self.permissions.is_empty()
-            || config.mcp_servers != self.initial_config.mcp_servers
+            || config.mcp_servers != self.spec.config.mcp_servers
             || prompt.output_schema.is_some()
-            || (!prompt.images.is_empty()
-                && self.capabilities["promptCapabilities"]["image"] != true)
-            || config.system_prompt != self.initial_config.system_prompt
+            || (!prompt.images.is_empty() && !self.accepts_images())
+            || config.system_prompt != self.spec.config.system_prompt
         {
             return Err(AgentSessionError::Rejected);
         }
-        prompt.validate()?;
         let blocks = prompt.blocks()?;
         let sources = prompt
             .images
             .iter()
             .map(|image| {
-                self.images
+                self.client
+                    .images
                     .source(&json!({"data":image.data,"mimeType":image.mime_type}))
                     .map(Cow::into_owned)
             })
@@ -235,24 +243,12 @@ impl Session {
             (self.transport.begin("session/prompt", params).await?, None)
         };
         self.stream.begin(turn.clone());
-        let mut item = json!({
-            "type":"user_message",
-            "messageId":format!("native:{turn}:user"),
-            "text":user_text
-        });
-        if !sources.is_empty() {
-            item["imageSources"] = json!(sources);
-        }
-        if let Some(id) = &prompt.client_message_id {
-            item["clientMessageId"] = json!(id);
-        }
-        self.stream.events.push_back(AgentTurnEvent::Timeline(
-            provider_core::protocol::timeline::NativeItem {
-                key: format!("native:{turn}:user"),
-                turn_id: Some(turn.clone()),
-                timestamp: chrono::Utc::now().to_rfc3339(),
-                item,
-            },
+        self.stream.events.push_back(user_message(
+            &turn,
+            format!("native:{turn}:user"),
+            &user_text,
+            prompt.client_message_id.as_deref(),
+            &sources,
         ));
         self.active = Some((turn.clone(), rpc_id));
         self.stream
@@ -265,6 +261,58 @@ impl Session {
             self.consume(&message)?;
         }
         Ok(turn)
+    }
+
+    /// A failed exchange leaves admission uncertain. Close the writer before any later input.
+    async fn send_steer(&mut self, prompt: &AgentPrompt) -> Result<(), AgentSessionError> {
+        let mut params = json!({"sessionId":self.id,"text":prompt.text});
+        // mcode applies JavaScript String.trim() to this idempotency key. Let it generate
+        // a key if trimming could merge distinct host IDs or leave an empty string.
+        if let Some(id) = prompt.client_message_id.as_deref()
+            && id.trim_matches(|c: char| c.is_whitespace() || c == '\u{feff}') == id
+        {
+            params["clientRequestId"] = json!(id);
+        }
+        let id = self.transport.begin(STEER, params).await?;
+        let deadline = self.transport.control_deadline();
+        let reply = tokio::time::timeout(deadline, self.confirm_steer(&id)).await;
+        let result =
+            self.transport
+                .diagnostics
+                .settle(reply, STEER, &[AgentSessionError::Rejected]);
+        if result == Err(AgentSessionError::Failed) {
+            self.closed = true;
+            let _ = self.transport.close().await;
+        }
+        result
+    }
+
+    /// Keep polling the original prompt, including permission callbacks, until this RPC replies.
+    /// A transport control request would reject those callbacks and buffer the stream.
+    async fn confirm_steer(&mut self, id: &str) -> Result<(), AgentSessionError> {
+        loop {
+            let frame = self.transport.receive().await?;
+            if frame.get("method").is_some() || frame["id"] != id {
+                self.consume(&frame)
+                    .map_err(|_| AgentSessionError::Failed)?;
+                continue;
+            }
+            if let Some(error) = frame.get("error") {
+                if frame.get("result").is_none() && steer_refused(error) {
+                    return Err(AgentSessionError::Rejected);
+                }
+                self.transport
+                    .diagnostics
+                    .observe_native(error, "rpc", STEER);
+                return Err(AgentSessionError::Failed);
+            }
+            let result = &frame["result"];
+            // The native turn ID belongs to mcode. Ait identifies this prompt by a local UUID.
+            if result["mode"] != "steered" || text(result, "turnId")?.trim().is_empty() {
+                return Err(AgentSessionError::Failed);
+            }
+            return Ok(());
+        }
     }
 
     /// Submit a prompt after a cancelled one; resubmits while the native Turn is still ending.
@@ -445,6 +493,42 @@ impl Session {
     }
 }
 
+/// Only a definite refusal may fall back to the Host's durable queue. `MiniMax` also uses
+/// invalid params for a mismatched turn *after* delivery, so the code alone is insufficient.
+fn steer_refused(error: &Value) -> bool {
+    match error["code"].as_i64() {
+        Some(-32601) => true,
+        Some(-32602) => error["message"].as_str().is_some_and(|message| {
+            message.contains("Steering requires an admitted, active ACP prompt Turn")
+                || message.contains("Turn changed before steering was admitted")
+        }),
+        Some(-32603) => error["data"]["code"] == "local_session_busy",
+        _ => false,
+    }
+}
+
+fn user_message(
+    turn: &str,
+    key: String,
+    text: &str,
+    client_id: Option<&str>,
+    sources: &[String],
+) -> AgentTurnEvent {
+    let mut item = json!({"type":"user_message","messageId":key,"text":text});
+    if !sources.is_empty() {
+        item["imageSources"] = json!(sources);
+    }
+    if let Some(id) = client_id {
+        item["clientMessageId"] = json!(id);
+    }
+    AgentTurnEvent::Timeline(provider_core::protocol::timeline::NativeItem {
+        key,
+        turn_id: Some(turn.to_owned()),
+        timestamp: chrono::Utc::now().to_rfc3339(),
+        item,
+    })
+}
+
 /// Ledger segment for the whole-turn `usage` of a prompt result, or `None` when it is all zero.
 ///
 /// The provider reports one total per turn, so the segment is a `Turn` boundary; it is complete only
@@ -453,6 +537,15 @@ pub(super) fn turn_request(turn: &str, usage: &Value) -> Option<RequestUsage> {
     let input = usage["inputTokens"].as_u64();
     let output = usage["outputTokens"].as_u64();
     let request = RequestUsage {
+        metrics: provider_core::ports::usage_ledger::RequestMetrics {
+            input_known: input.is_some(),
+            output_known: output.is_some(),
+            cache: provider_core::ports::usage_ledger::CacheCoverage {
+                read: usage["cachedReadTokens"].is_u64(),
+                write: usage["cachedWriteTokens"].is_u64(),
+            },
+            ..provider_core::ports::usage_ledger::RequestMetrics::default()
+        },
         segment_id: format!("minimax:{turn}"),
         parent: None,
         model: None,
@@ -482,14 +575,30 @@ pub(super) fn turn_request(turn: &str, usage: &Value) -> Option<RequestUsage> {
 
 #[async_trait::async_trait]
 impl AgentSession for Session {
+    async fn prepare_account_usage(&self) -> Result<PreparedUsage<'_>, AgentSessionError> {
+        let expected = self
+            .account
+            .as_ref()
+            .ok_or(AgentSessionError::Unavailable)?;
+        let prepared = quota::prepare(&self.client, None, Some(&self.spec)).await?;
+        if prepared.identity.as_ref() != Some(expected) {
+            return Err(AgentSessionError::Unavailable);
+        }
+        Ok(prepared)
+    }
+
+    async fn account_usage(&self) -> Result<Value, AgentSessionError> {
+        self.prepare_account_usage().await?.report.await
+    }
+
     fn reports_token_usage(&self) -> bool {
         true
     }
 
     fn validate_config_update(&self, config: &StoredAgentConfig) -> Result<(), AgentSessionError> {
         config::validate(config)?;
-        if config.system_prompt != self.initial_config.system_prompt
-            || config.mcp_servers != self.initial_config.mcp_servers
+        if config.system_prompt != self.spec.config.system_prompt
+            || config.mcp_servers != self.spec.config.mcp_servers
         {
             return Err(AgentSessionError::Rejected);
         }
@@ -497,7 +606,9 @@ impl AgentSession for Session {
     }
 
     fn control_settings(&self, config: &StoredAgentConfig) -> Option<Value> {
-        Some(config::settings(&self.options, &self.outcomes, config))
+        let mut settings = config::settings(&self.options, &self.client.outcomes, config);
+        settings["capabilities"]["supportsSteer"] = json!(self.supports_steer);
+        Some(settings)
     }
 
     fn failure_diagnostic(&self) -> Option<provider_core::ports::diagnostics::Diagnostic> {
@@ -517,7 +628,7 @@ impl AgentSession for Session {
     }
 
     fn persistence(&self) -> Option<AgentPersistenceHandle> {
-        Some(acp_session::persistence(PROVIDER, &self.id, &self.cwd))
+        Some(acp_session::persistence(PROVIDER, &self.id, &self.spec.cwd))
     }
 
     async fn start_turn(
@@ -528,12 +639,70 @@ impl AgentSession for Session {
         self.start(&AgentPrompt::text(text), config).await
     }
 
+    fn accepts_images(&self) -> bool {
+        !self.closed && self.capabilities["promptCapabilities"]["image"] == true
+    }
+
     async fn start_input(
         &mut self,
         prompt: &AgentPrompt,
         config: &StoredAgentConfig,
     ) -> Result<String, AgentSessionError> {
         self.start(prompt, config).await
+    }
+
+    async fn steer_turn(&mut self, turn_id: &str, text: &str) -> Result<(), AgentSessionError> {
+        self.steer_input(turn_id, &AgentPrompt::text(text)).await
+    }
+
+    async fn steer_input(
+        &mut self,
+        turn_id: &str,
+        prompt: &AgentPrompt,
+    ) -> Result<(), AgentSessionError> {
+        if self.closed
+            || !self.supports_steer
+            || self.active.as_ref().is_none_or(|(turn, _)| turn != turn_id)
+            || !self.permissions.is_empty()
+            || !prompt.images.is_empty()
+            || !prompt.attachments.is_empty()
+            || prompt.output_schema.is_some()
+            || prompt.text.starts_with('/')
+        {
+            return Err(AgentSessionError::Rejected);
+        }
+        prompt.validate()?;
+        self.send_steer(prompt).await?;
+
+        self.stream.flush();
+        let event = user_message(
+            turn_id,
+            format!("native:{turn_id}:steer:{}", Uuid::new_v4()),
+            &prompt.text,
+            prompt.client_message_id.as_deref(),
+            &[],
+        );
+        // The original prompt can settle before the steer response. Its terminal event must
+        // still be the last event the Host sees for this turn.
+        if self.active.is_some() {
+            self.stream.events.push_back(event);
+        } else {
+            let terminal = self
+                .stream
+                .events
+                .iter()
+                .rposition(|event| {
+                    matches!(
+                        event,
+                        AgentTurnEvent::Completed(_)
+                            | AgentTurnEvent::Failed
+                            | AgentTurnEvent::Cancelled
+                    )
+                })
+                .ok_or(AgentSessionError::Failed)?;
+            self.stream.events.insert(terminal, event);
+        }
+        Ok(())
     }
 
     async fn cancel_turn(&mut self, turn_id: &str) -> Result<(), AgentSessionError> {

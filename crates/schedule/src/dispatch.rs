@@ -1,74 +1,62 @@
 //! Schedule request dispatch with bounded, connection-independent execution.
 use domain::storage::schedule::Error;
-use model::methods::InboundKind;
-use model::{Context, DispatchError, ErrorCode};
+use model::methods::Method;
+use model::outbound::QueueError;
+use model::{Context, ErrorCode};
 
+use crate::protocol::Operation;
 use crate::service::Schedules;
 
 /// Host-composed schedule service.
 #[derive(Debug)]
 pub struct State {
-    /// Persistent scheduler, absent in capability-limited hosts.
-    pub schedules: Option<Schedules>,
+    /// Persistent scheduler.
+    pub schedules: Schedules,
 }
-/// Execute schedule requests; run-once waits do not block subsequent connection messages.
-/// Leaves `context` unchanged for other crates; takes it when this crate handles the method.
-/// Returns `DispatchError::NotImplemented` while leaving an unmatched Context available.
+/// Execute a request routed to this crate by its `schedule` namespace; run-once waits do not
+/// block subsequent connection messages.
 ///
 /// # Arguments
-/// * `context` - Pending request, consumed only when this crate recognizes its method.
+/// * `method` - The request's method, split on entry, positioned after its namespace.
+/// * `context` - Request payload whose namespace belongs to this crate.
 /// * `state` - Installed services and resources used to execute the request.
 ///
 /// # Errors
-/// Returns `NotImplemented` for an unmatched method and `Delivery` for an outbound failure.
+/// Returns an encoding or queue failure when the response cannot be delivered.
 /// Business failures use the stable schedule RPC error code.
 pub async fn dispatch(
-    context: &mut Option<Context<'_>>,
+    method: Method,
+    mut context: Context,
     state: &State,
-) -> Result<(), DispatchError> {
-    if context.is_none() {
-        return Ok(());
-    }
-    let Some(mut context) = context.take_if(|context| {
-        crate::service::METHODS.iter().any(|method| {
-            method.kind == InboundKind::Request && method.name == context.request.method
-        })
-    }) else {
-        return Err(DispatchError::NotImplemented);
+) -> Result<(), QueueError> {
+    let schedules = &state.schedules;
+    let Some(operation) = Operation::parse(&method) else {
+        return context.respond(Err(ErrorCode::MethodNotFound));
     };
-
-    let Some(schedules) = &state.schedules else {
-        return context
-            .respond(Err(ErrorCode::UnsupportedCapability))
-            .map_err(Into::into);
-    };
-    let admission = context
-        .runtime
+    let runtime = std::sync::Arc::clone(&context.runtime);
+    let admission = runtime
         .admission
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    if context.runtime.cancellation.is_cancelled() {
-        return context
-            .respond(Err(ErrorCode::ServerDraining))
-            .map_err(Into::into);
+    if runtime.cancellation.is_cancelled() {
+        return context.respond(Err(ErrorCode::ServerDraining));
     }
-    if context.request.method == "schedule.run_once.request" {
-        let Ok(permit) = context.runtime.execution_waits.clone().try_acquire_owned() else {
-            return context
-                .respond(Err(ErrorCode::ResourceExhausted))
-                .map_err(Into::into);
+    if operation == Operation::RunOnce {
+        let Ok(permit) = runtime.execution_waits.clone().try_acquire_owned() else {
+            return context.respond(Err(ErrorCode::ResourceExhausted));
         };
         let schedules = schedules.clone();
-        let outbound = context.outbound.clone();
+        let Context {
+            outbound, request, ..
+        } = context;
         let failure = outbound.failure();
-        let cancel = context.runtime.cancellation.clone();
-        let request = context.request;
-        context.runtime.tasks.spawn(async move {
+        let cancel = runtime.cancellation.clone();
+        runtime.tasks.spawn(async move {
             let _permit = permit;
             tokio::select! {
                 () = cancel.cancelled() => {},
                 () = failure.cancelled() => {},
-                result = schedules.execute(&request.method, request.params) => {
+                result = schedules.execute(operation, request.params) => {
                     let _ = outbound.respond(request.id, result.map_err(error_code));
                 }
             }
@@ -78,11 +66,8 @@ pub async fn dispatch(
     }
     drop(admission);
     let params = std::mem::take(&mut context.request.params);
-    let method = context.request.method.clone();
-    let result = schedules.execute(&method, params).await;
-    context
-        .respond(result.map_err(error_code))
-        .map_err(Into::into)
+    let result = schedules.execute(operation, params).await;
+    context.respond(result.map_err(error_code))
 }
 
 fn error_code(error: Error) -> ErrorCode {

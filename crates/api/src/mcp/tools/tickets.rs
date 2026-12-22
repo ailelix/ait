@@ -13,6 +13,7 @@ use domain::bot::ticket::{
 };
 use domain::{ConversationId, TicketId};
 use model::ErrorCode;
+use model::methods::Method;
 use serde_json::{Value, json};
 
 use crate::Shared;
@@ -84,7 +85,8 @@ pub(super) async fn execute(
         "bot_ticket_list" => {
             let params = json!({"workspaceId":root,
                 "includeClosed":arguments.get("includeClosed").unwrap_or(&json!(false))});
-            let mut listed = rpc::execute(state, "bot.ticket.list.request", params).await?;
+            let mut listed =
+                rpc::execute(state, Method::from("bot.ticket.list.request"), params).await?;
             recall::restrict_tickets(
                 &mut listed,
                 recall::sight(state, scope, context).await?.as_ref(),
@@ -93,9 +95,9 @@ pub(super) async fn execute(
         }
         "bot_ticket_update" => {
             originated(state, scope, &arguments["ticketId"]).await?;
-            update(bots(state)?, root, arguments).await
+            update(&state.bot.bots, root, arguments).await
         }
-        _ => report(bots(state)?, scope, &arguments, context).await,
+        _ => report(&state.bot.bots, scope, &arguments, context).await,
     }
 }
 
@@ -119,6 +121,7 @@ pub(super) async fn create_agent(
     scope: &Scope,
     mut arguments: Value,
     context: Option<&Value>,
+    actor: model::share::Actor,
 ) -> Result<Value, Failure> {
     let requested = take(&mut arguments, "ticketId")?;
     let joined = match (&scope.caller.kind, requested) {
@@ -138,19 +141,19 @@ pub(super) async fn create_agent(
     };
     let notify = super::waiter(Some(scope), context).is_some();
     let Some(joined) = joined else {
-        return Ok(creation::agent(state, arguments, context, notify).await?);
+        return Ok(creation::agent(state, arguments, context, notify, actor).await?);
     };
     let ticket = joined.ticket();
     let workspace = arguments["workspaceId"].clone();
     arguments["labels"][BOT_TICKET_LABEL] = json!(ticket);
-    let created = creation::agent(state, arguments, context, notify).await;
+    let created = creation::agent(state, arguments, context, notify, actor).await;
     let agent = created
         .as_ref()
         .ok()
         .and_then(|result| result["agent"]["id"].as_str());
     let Some(agent) = agent else {
         if let Join::Opened(OpenedTicket { created: true, .. }) = joined {
-            abandon(bots(state)?, &scope.caller.root, ticket).await;
+            abandon(&state.bot.bots, &scope.caller.root, ticket).await;
         }
         return Ok(created?);
     };
@@ -160,7 +163,7 @@ pub(super) async fn create_agent(
         agent_id: agent.to_owned(),
         workspace_id: workspace.as_str().unwrap_or_default().to_owned(),
     };
-    if let Err(error) = bots(state)?.assign_ticket(assignment).await {
+    if let Err(error) = state.bot.bots.assign_ticket(assignment).await {
         tracing::warn!(?error, %ticket, "Agent was created without its ticket assignment");
     }
     let mut created = created?;
@@ -188,10 +191,6 @@ impl Join {
     }
 }
 
-fn bots(state: &Shared) -> Result<&Bots, ErrorCode> {
-    state.bot.bots.as_ref().ok_or(ErrorCode::BotNotFound)
-}
-
 /// Open the ticket of a Bot session's new Agent, titled and asked as the Agent is, keyed by the
 /// creation's idempotency key (written into `arguments` when absent).
 ///
@@ -214,7 +213,7 @@ async fn open(
         .as_str()
         .ok_or(ErrorCode::InvalidMessage)?
         .to_owned();
-    let bots = bots(state)?;
+    let bots = &state.bot.bots;
     let mut request = OpenTicket {
         root: scope.caller.root.clone(),
         draft: TicketDraft {
@@ -260,7 +259,7 @@ async fn open(
 async fn free_open_slots(state: &Shared, bots: &Bots, root: &str) -> bool {
     let listed = rpc::execute(
         state,
-        "bot.ticket.list.request",
+        Method::from("bot.ticket.list.request"),
         json!({"workspaceId":root}),
     )
     .await;
@@ -327,7 +326,7 @@ fn leftover(ticket: &Value, now: DateTime<Utc>) -> Option<(TicketId, Leftover)> 
 async fn unlabelled(state: &Shared, ticket: TicketId, archived: bool) -> bool {
     let page = rpc::execute(
         state,
-        "agent.list.request",
+        Method::from("agent.list.request"),
         json!({"filter":{"labels":{BOT_TICKET_LABEL:ticket},"includeArchived":archived},
             "page":{"limit":1}}),
     )
@@ -349,7 +348,7 @@ async fn named(state: &Shared, scope: &Scope, ticket: &Value) -> Result<TicketId
         .ok_or(Failure::Refused(UNKNOWN_TICKET))?;
     let found = rpc::execute(
         state,
-        "bot.ticket.get.request",
+        Method::from("bot.ticket.get.request"),
         json!({"workspaceId":scope.caller.root,"ticketId":id}),
     )
     .await;
@@ -386,7 +385,7 @@ async fn originated(state: &Shared, scope: &Scope, ticket: &Value) -> Result<(),
     }
     let found = rpc::execute(
         state,
-        "bot.ticket.get.request",
+        Method::from("bot.ticket.get.request"),
         json!({"workspaceId":scope.caller.root,"ticketId":ticket}),
     )
     .await;
@@ -519,11 +518,17 @@ pub(super) async fn reopen_for_prompt(
     scope: &Scope,
     arguments: &Value,
 ) -> Option<String> {
-    let (CallerKind::Bot { .. }, Ok(bots)) = (&scope.caller.kind, bots(state)) else {
+    let CallerKind::Bot { .. } = &scope.caller.kind else {
         return None;
     };
+    let bots = &state.bot.bots;
     let agent = arguments["agentId"].as_str()?;
-    let record = rpc::execute(state, "agent.get.request", json!({"agentId":agent})).await;
+    let record = rpc::execute(
+        state,
+        Method::from("agent.get.request"),
+        json!({"agentId":agent}),
+    )
+    .await;
     let ticket = record.ok().and_then(|record| {
         record["agent"]["labels"][BOT_TICKET_LABEL]
             .as_str()

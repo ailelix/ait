@@ -2,8 +2,9 @@
 
 use std::sync::{Arc, Mutex};
 
-use model::methods::InboundKind;
-use model::{Context, DispatchError, ErrorCode, Runtime};
+use model::methods::Method;
+use model::outbound::QueueError;
+use model::{Context, ErrorCode, Runtime};
 
 /// Services installed for this capability crate, sharing server-wide runtime resources.
 #[derive(Debug)]
@@ -11,7 +12,7 @@ pub struct State {
     /// Shared Tokio admission, cancellation and task tracking.
     pub runtime: Arc<Runtime>,
     /// Installed terminals service.
-    pub terminals: Option<Arc<Mutex<crate::service::Terminals>>>,
+    pub terminals: Arc<Mutex<crate::service::Terminals>>,
 }
 
 impl std::ops::Deref for State {
@@ -22,47 +23,37 @@ impl std::ops::Deref for State {
     }
 }
 
-/// Dispatch an admitted terminal request using its connection-owned streams.
-/// Leaves `context` unchanged for other crates; takes it when this crate handles the method.
-/// Returns `DispatchError::NotImplemented` while leaving an unmatched Context available.
+/// Dispatch a request routed to this crate by its `terminal` namespace using the connection's
+/// streams.
 ///
 /// # Arguments
-/// * `context` - Pending request, consumed only when this crate recognizes its method.
+/// * `method` - The request's method, split on entry, positioned after its namespace.
+/// * `context` - Request payload whose namespace belongs to this crate.
 /// * `state` - Installed services and resources used to execute the request.
 /// * `connection` - Connection-owned subscriptions and streams for this capability.
 ///
 /// # Errors
-/// Returns `NotImplemented` for an unmatched method and `Delivery` for an outbound failure.
+/// Returns an encoding or queue failure when the response cannot be delivered.
 /// Terminal errors are sent as protocol responses.
 pub async fn dispatch(
-    context: &mut Option<Context<'_>>,
+    method: Method,
+    context: Context,
     state: &State,
     connection: &mut crate::connection::TerminalConnection,
-) -> Result<(), DispatchError> {
-    if context.is_none() {
-        return Ok(());
-    }
-    let Some(context) = context.take_if(|context| {
-        crate::connection::METHODS.iter().any(|method| {
-            method.kind == InboundKind::Request && method.name == context.request.method
-        })
-    }) else {
-        return Err(DispatchError::NotImplemented);
-    };
+) -> Result<(), QueueError> {
     connection
         .request(
             crate::connection::Request {
                 id: context.request.id,
-                method: context.request.method,
+                method,
                 params: context.request.params,
                 actor: context.actor,
                 available: context.available_subscriptions,
             },
             state,
-            context.outbound,
+            &context.outbound,
         )
         .await
-        .map_err(Into::into)
 }
 
 /// Resolve a retained terminal's Workspace without requiring its process to be running.
@@ -103,11 +94,8 @@ pub async fn close_many(state: &State, ids: Vec<String>) -> Result<serde_json::V
 /// Kill terminals whose creator lost authorization, waiting for terminal capacity.
 /// Unknown or already exited terminals are ignored.
 /// # Errors
-/// Returns shutdown or admission errors; absent terminal services are ignored.
+/// Returns shutdown or admission errors.
 pub async fn revoke(state: &State, ids: Vec<String>) -> Result<(), ErrorCode> {
-    if state.terminals.is_none() {
-        return Ok(());
-    }
     crate::connection::run_queued(state, move |terminals| {
         for id in &ids {
             // A terminal the guest already closed has nothing left to end.
@@ -136,11 +124,8 @@ pub async fn report_activity(
 
 /// Clear focused-terminal attention after the metadata owner validates a visible heartbeat.
 /// # Errors
-/// Returns shutdown or admission errors; absent terminal services are ignored.
+/// Returns shutdown or admission errors.
 pub async fn clear_attention(state: &State, terminal_id: String) -> Result<(), ErrorCode> {
-    if state.terminals.is_none() {
-        return Ok(());
-    }
     crate::connection::run(state, move |terminals| {
         terminals.clear_attention(&terminal_id);
         Ok(())
@@ -155,9 +140,6 @@ pub async fn reconcile_workspaces(
     state: &State,
     workspace_ids: Vec<String>,
 ) -> Result<(), ErrorCode> {
-    if state.terminals.is_none() {
-        return Ok(());
-    }
     crate::connection::run_queued(state, move |terminals| {
         terminals.close_workspaces(&workspace_ids)
     })

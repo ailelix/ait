@@ -26,6 +26,7 @@ import {
   FolderPlus,
   GitBranch,
   GitPullRequest,
+  Layers,
   Lock,
   ShieldCheck,
 } from "lucide-react-native";
@@ -111,6 +112,7 @@ import {
   type HostProjectListItem,
 } from "@/projects/host-projects";
 import { useProjectIcons } from "@/projects/icons";
+import { isSuperWorkspaceProject } from "@/projects/workspace-structure";
 import { ICON_SIZE } from "@/styles/theme";
 import type { ComposerAttachment, UserComposerAttachment } from "@/attachments/types";
 import { useDraftWorkspaceAttachmentScopeKey } from "@/attachments/workspace-attachments-store";
@@ -144,7 +146,9 @@ import {
   resolveNewWorkspaceInitialServerId,
 } from "./new-workspace-initial-context";
 import { buildNewWorkspaceProjectIconTargets } from "./new-workspace/project-icon-targets";
-import { useNewWorkspaceProjectPicker } from "./new-workspace/project-picker";
+import { projectOptionId, useNewWorkspaceProjectPicker } from "./new-workspace/project-picker";
+import { useSuperWorkspaceProjects } from "./new-workspace/super-workspace-projects";
+import { buildWorkspaceCreateSource, withWorktreeSlug } from "./new-workspace/create-source";
 import {
   buildTerminalsQueryKey,
   type ListTerminalsPayload,
@@ -158,6 +162,8 @@ import {
   createsWorktree,
   parseIsolationOptionId,
   resolveEffectiveIsolation,
+  resolveWorktreeSupport,
+  type WorktreeSupport,
 } from "./new-workspace/isolation";
 import {
   buildWorkspaceCreationRequestKey,
@@ -455,6 +461,7 @@ function IsolationIcon({
   iconColor: string;
 }) {
   if (isolation === "sandboxed-worktree") return <ShieldCheck size={iconSize} color={iconColor} />;
+  if (isolation === "super-workspace") return <Layers size={iconSize} color={iconColor} />;
   if (isolation === "readonly") return <Lock size={iconSize} color={iconColor} />;
   if (isolation === "worktree") return <FolderGit2 size={iconSize} color={iconColor} />;
   return <Folder size={iconSize} color={iconColor} />;
@@ -733,22 +740,28 @@ function FormRow({ children }: { children: React.ReactNode }) {
 }
 
 interface WorkspaceIsolationState {
-  isolation: WorkspaceIsolation;
+  needsSelection: boolean;
   setIsolation: (value: WorkspaceIsolation) => void;
   effectiveIsolation: WorkspaceIsolation;
   canCreateWorktree: boolean;
   canSandboxWorktree: boolean;
+  canCreateSuperWorkspace: boolean;
   canReadOnly: boolean;
   showRefPicker: boolean;
 }
 
-// Preserve the user's worktree choice while route metadata is provisional. Once
-// the authoritative placement arrives, unsupported projects fall back to local.
+// Preserve the user's worktree choice while the project's worktree support is still unknown.
+// Once the selected directory has been read, unsupported projects fall back to local.
 function useWorkspaceIsolation(input: {
+  embeddedAgent: boolean;
   supportsMultiplicity: boolean;
   supportsSandbox: boolean;
   supportsReadOnly: boolean;
-  worktreeSupport: "supported" | "unsupported" | "unknown";
+  supportsSuperWorkspace: boolean;
+  hasSuperWorkspaceProject: boolean;
+  /** The screen was opened to add a super workspace, whatever choice is remembered. */
+  opensSuperWorkspace: boolean;
+  worktreeSupport: WorktreeSupport;
 }): WorkspaceIsolationState {
   const { supportsMultiplicity, supportsSandbox, supportsReadOnly, worktreeSupport } = input;
   // The last isolation choice is remembered alongside the other New Workspace
@@ -756,38 +769,59 @@ function useWorkspaceIsolation(input: {
   // the remembered default until the screen remounts.
   const { preferences, updatePreferences } = useFormPreferences();
   const [manualIsolation, setManualIsolation] = useState<WorkspaceIsolation | null>(null);
-  const isolation = manualIsolation ?? preferences.isolation ?? "local";
+  const [embeddedPlacement, setEmbeddedPlacement] = useState<WorkspaceIsolation | null>(null);
+  const initialIsolation = input.opensSuperWorkspace ? "super-workspace" : preferences.isolation;
+  const requested = manualIsolation ?? initialIsolation ?? "local";
+  // An explicit placement for an embedded agent must not weaken the remembered
+  // confinement policy when switching back to an external provider.
+  const separatePlacement =
+    input.embeddedAgent && (requested === "sandboxed-worktree" || requested === "readonly");
+  const needsSelection = separatePlacement && !embeddedPlacement;
+  const isolation = separatePlacement ? (embeddedPlacement ?? requested) : requested;
   const canCreateWorktree = supportsMultiplicity && worktreeSupport !== "unsupported";
-  const canSandboxWorktree = canCreateWorktree && supportsSandbox;
+  const canSandboxWorktree = canCreateWorktree && supportsSandbox && !input.embeddedAgent;
+  // Its members are picked separately, so the selected project's support does not matter.
+  const canCreateSuperWorkspace =
+    supportsMultiplicity && input.supportsSuperWorkspace && input.hasSuperWorkspaceProject;
   // Read-only keeps the local directory, so it needs no worktree support.
-  const canReadOnly = supportsMultiplicity && supportsReadOnly;
+  const canReadOnly = supportsMultiplicity && supportsReadOnly && !input.embeddedAgent;
   const effectiveIsolation = resolveEffectiveIsolation(isolation, {
     canCreateWorktree,
     canSandboxWorktree,
+    canCreateSuperWorkspace,
     canReadOnly,
   });
 
   const setIsolation = useCallback(
     (value: WorkspaceIsolation) => {
+      if (input.embeddedAgent && (value === "sandboxed-worktree" || value === "readonly")) return;
+      if (separatePlacement) {
+        setEmbeddedPlacement(value);
+        return;
+      }
+      setEmbeddedPlacement(null);
       setManualIsolation(value);
       void updatePreferences({ isolation: value });
     },
-    [updatePreferences],
+    [input.embeddedAgent, separatePlacement, updatePreferences],
   );
 
   return {
-    isolation,
+    needsSelection,
     setIsolation,
     effectiveIsolation,
     canCreateWorktree,
     canSandboxWorktree,
+    canCreateSuperWorkspace,
     canReadOnly,
-    showRefPicker: !supportsMultiplicity || createsWorktree(effectiveIsolation),
+    showRefPicker:
+      !needsSelection && (!supportsMultiplicity || createsWorktree(effectiveIsolation)),
   };
 }
 
 function isolationLabel(t: TFunction, isolation: WorkspaceIsolation): string {
   if (isolation === "sandboxed-worktree") return t("newWorkspace.isolation.sandboxedWorktree");
+  if (isolation === "super-workspace") return t("newWorkspace.isolation.superWorkspace");
   if (isolation === "readonly") return t("newWorkspace.isolation.readOnly");
   if (isolation === "worktree") return t("newWorkspace.isolation.worktree");
   return t("newWorkspace.isolation.local");
@@ -850,12 +884,38 @@ interface WorkspaceCreationResult {
   agent?: AgentSnapshotPayload;
 }
 
+function superWorkspaceProjectIds(
+  projects: readonly HostProjectListItem[],
+  serverId: string,
+): string[] {
+  return projects.flatMap((project) => getHostProjectId(project, serverId) ?? []);
+}
+
+/**
+ * The Agent's directory is chosen before the workspace exists, and the host maps it into the new
+ * checkout. A super workspace has no single source, so its first project's directory stands in and
+ * the host starts the Agent at the workspace root.
+ */
+function agentForCreation(input: {
+  agent?: CreateWorkspaceRequestOptions["agent"];
+  isolation: WorkspaceIsolation;
+  superWorkspaceProjects: readonly HostProjectListItem[];
+  serverId: string;
+}): CreateWorkspaceRequestOptions["agent"] {
+  const { agent, superWorkspaceProjects } = input;
+  const firstProject = superWorkspaceProjects[0];
+  if (input.isolation !== "super-workspace" || !agent?.config || !firstProject) return agent;
+  const cwd = getHostProjectSourceDirectory(firstProject, input.serverId) ?? agent.config.cwd;
+  return { ...agent, config: { ...agent.config, cwd } };
+}
+
 async function createMultiplicityWorkspace(input: {
   draftId: string;
   client: NonNullable<ReturnType<typeof useHostRuntimeClient>>;
   isolation: WorkspaceIsolation;
   project: HostProjectListItem;
   sourceDirectory: string;
+  superWorkspaceProjects: readonly HostProjectListItem[];
   checkoutRequest: PickerCheckoutRequest | undefined;
   withInitialAgent: boolean;
   agent?: CreateWorkspaceRequestOptions["agent"];
@@ -871,29 +931,22 @@ async function createMultiplicityWorkspace(input: {
 }): Promise<WorkspaceCreationResult> {
   const projectId = getHostProjectId(input.project, input.serverId);
   if (!projectId) throw new Error("Project is not available on the selected host");
-  const isWorktree = createsWorktree(input.isolation);
   const firstAgentContext = buildFirstAgentContext({
     prompt: input.prompt,
     attachments: input.attachments,
   });
   const request: CreateWorkspaceRequestOptions = {
-    agent: input.agent,
-    source: isWorktree
-      ? {
-          kind: "worktree",
-          cwd: input.sourceDirectory,
-          projectId,
-          ...input.checkoutRequest,
-          ...(input.isolation === "sandboxed-worktree" ? { sandbox: "worktree_writes" } : {}),
-        }
-      : {
-          kind: "directory",
-          path: input.sourceDirectory,
-          projectId,
-          // Only reachable when the host advertises `workspaceReadOnly`; older daemons ignore
-          // the field and would create an unconfined local workspace.
-          ...(input.isolation === "readonly" ? { sandbox: "read_only" } : {}),
-        },
+    agent: agentForCreation(input),
+    source: buildWorkspaceCreateSource({
+      isolation: input.isolation,
+      projectId,
+      sourceDirectory: input.sourceDirectory,
+      checkoutRequest: input.checkoutRequest,
+      superWorkspaceProjectIds: superWorkspaceProjectIds(
+        input.superWorkspaceProjects,
+        input.serverId,
+      ),
+    }),
     ...(firstAgentContext ? { firstAgentContext } : {}),
   };
   const attempt = useWorkspaceDraftSubmissionStore.getState().prepareWorkspaceCreation({
@@ -904,10 +957,7 @@ async function createMultiplicityWorkspace(input: {
   const payload = await input.client.createWorkspace({
     ...request,
     idempotencyKey: attempt.idempotencyKey,
-    source:
-      request.source.kind === "worktree"
-        ? { ...request.source, worktreeSlug: attempt.worktreeSlug }
-        : request.source,
+    source: withWorktreeSlug(request.source, attempt.worktreeSlug),
     onEvent: input.onEvent,
   });
   if (payload.error || !payload.workspace) {
@@ -970,19 +1020,23 @@ function buildWorkspaceDraftSetupFromComposer(input: {
 
 function buildWorkspaceDraftSetupForCreatedWorkspace(input: {
   forkDraftSetup: PendingWorkspaceDraftSetup | null | undefined;
-  workspaceDirectory: string;
+  workspace: WorkspaceDescriptor;
   provider: AgentProvider;
   composerState: NewWorkspaceComposerState;
 }): WorkspaceDraftTabSetup | undefined {
   if (!input.forkDraftSetup) {
     return undefined;
   }
+  const { workspaceDirectory } = input.workspace;
   return buildWorkspaceDraftSetupFromComposer({
-    cwd: remapDraftCwdToWorkspace({
-      cwd: input.forkDraftSetup.setup.cwd,
-      sourceDirectory: input.forkDraftSetup.sourceDirectory,
-      workspaceDirectory: input.workspaceDirectory,
-    }),
+    // A super workspace's root is not a copy of the forked directory, so its Agent starts there.
+    cwd: input.workspace.superWorkspace
+      ? workspaceDirectory
+      : remapDraftCwdToWorkspace({
+          cwd: input.forkDraftSetup.setup.cwd,
+          sourceDirectory: input.forkDraftSetup.sourceDirectory,
+          workspaceDirectory,
+        }),
     provider: input.provider,
     composerState: input.composerState,
   });
@@ -1056,7 +1110,7 @@ async function createWorkspaceChatAgent(input: CreateChatAgentInput): Promise<Su
           ]);
           const initialSetup = buildWorkspaceDraftSetupForCreatedWorkspace({
             forkDraftSetup: input.forkDraftSetup,
-            workspaceDirectory: workspace.workspaceDirectory,
+            workspace,
             provider,
             composerState,
           });
@@ -1447,6 +1501,8 @@ interface NewWorkspaceFormStackInput {
   isPending: boolean;
   project: FormPickerControl & {
     options: ComboboxOptionType[];
+    /** Every project of a super workspace is picked here, so the picker stays open. */
+    multiple: boolean;
     triggerLabel: string;
     selectedProject: HostProjectListItem | null;
     iconDataByProjectViewKey: Map<string, string | null>;
@@ -1462,6 +1518,7 @@ interface NewWorkspaceFormStackInput {
   };
   isolation: FormPickerControl & {
     effectiveIsolation: WorkspaceIsolation;
+    needsSelection: boolean;
     options: ComboboxOptionType[];
     onSelect: (id: string) => void;
     renderOption: RefPickerRenderOption;
@@ -1496,7 +1553,9 @@ function useNewWorkspaceFormStack(input: NewWorkspaceFormStackInput): ReactEleme
   const selectedHostLabel =
     host.allHosts.find((h) => h.serverId === host.selectedServerId)?.label ?? t("hostPicker.host");
   const showHostControl = groupHosts(host.allHosts).length > 1;
-  const isolationTriggerLabel = isolationLabel(t, isolation.effectiveIsolation);
+  const isolationTriggerLabel = isolation.needsSelection
+    ? t("newWorkspace.tooltips.isolation")
+    : isolationLabel(t, isolation.effectiveIsolation);
   const addProjectAction = useMemo(
     () => <AddProjectPickerAction onPress={project.onAddProject} />,
     [project.onAddProject],
@@ -1522,7 +1581,11 @@ function useNewWorkspaceFormStack(input: NewWorkspaceFormStackInput): ReactEleme
         disabled={isPending}
         badgePressableStyle={badgePressableStyle}
         label={project.triggerLabel}
-        tooltipLabel={t("newWorkspace.tooltips.project")}
+        tooltipLabel={
+          project.multiple
+            ? t("newWorkspace.projectPicker.multipleTitle")
+            : t("newWorkspace.tooltips.project")
+        }
         projectViewKey={project.selectedProject?.viewKey ?? null}
         iconDataUri={
           project.selectedProject
@@ -1538,7 +1601,12 @@ function useNewWorkspaceFormStack(input: NewWorkspaceFormStackInput): ReactEleme
         onSelect={project.onSelect}
         searchable
         searchPlaceholder={t("newWorkspace.projectPicker.searchPlaceholder")}
-        title={t("newWorkspace.projectPicker.title")}
+        keepOpenOnSelect={project.multiple}
+        title={
+          project.multiple
+            ? t("newWorkspace.projectPicker.multipleTitle")
+            : t("newWorkspace.projectPicker.title")
+        }
         open={project.openState}
         onOpenChange={project.onOpenChange}
         desktopPlacement="bottom-start"
@@ -1608,7 +1676,7 @@ function useNewWorkspaceFormStack(input: NewWorkspaceFormStackInput): ReactEleme
       />
       <Combobox
         options={isolation.options}
-        value={isolation.effectiveIsolation}
+        value={isolation.needsSelection ? "" : isolation.effectiveIsolation}
         onSelect={isolation.onSelect}
         title={t("newWorkspace.isolation.label")}
         open={isolation.openState}
@@ -1731,6 +1799,7 @@ export function NewWorkspaceScreen({
   const supportsForgeSearch = useHostFeature(selectedServerId, "forgeSearch");
   const supportsWorkspaceSandbox = useHostFeature(selectedServerId, "workspaceSandbox");
   const supportsWorkspaceReadOnly = useHostFeature(selectedServerId, "workspaceReadOnly");
+  const supportsSuperWorkspace = useHostFeature(selectedServerId, "workspaceSuper");
   const [creationDraftId] = useState(() => draftId?.trim() || generateDraftId());
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [creationResult, setCreationResult] = useState<
@@ -1880,28 +1949,60 @@ export function NewWorkspaceScreen({
   const hasSelectedSourceDirectory = selectedSourceDirectory !== null;
   const pickerQueryEnabled = pickerOpen && clientReady && hasSelectedSourceDirectory;
 
-  const { status: checkoutStatus } = useCheckoutStatusQuery({
+  // Opening this screen and selecting a project read the project's directory again: the
+  // isolation levels below depend on what is there now, and the host pushes status only for
+  // directories an open workspace uses.
+  const { status: checkoutStatus, refresh: refreshCheckoutStatus } = useCheckoutStatusQuery({
     serverId: selectedServerId,
     cwd: selectedSourceDirectory ?? "",
+    refreshOnWatch: true,
   });
 
   const worktreeSupport = selectedProject
-    ? getWorktreeSupportForHostProject({ project: selectedProject, serverId: selectedServerId })
+    ? resolveWorktreeSupport(
+        getWorktreeSupportForHostProject({ project: selectedProject, serverId: selectedServerId }),
+        checkoutStatus,
+      )
     : "unsupported";
+  const superWorkspace = useSuperWorkspaceProjects({
+    projects,
+    serverId: selectedServerId,
+    selectedProject,
+    selectedWorktreeSupport: worktreeSupport,
+  });
   const isPending = pendingAction !== null || isDraftHandoffActive;
+  // AIT Agent runs inside the daemon. The host cannot confine it as a child process.
+  // A terminal launch is independent of the provider in the inactive chat draft.
+  const embeddedAgent = !isTerminalLaunch && composerState?.selectedProvider === "ait-agent";
   const {
+    needsSelection: needsIsolationSelection,
     effectiveIsolation,
     setIsolation,
     canCreateWorktree,
     canSandboxWorktree,
+    canCreateSuperWorkspace,
     canReadOnly,
     showRefPicker,
   } = useWorkspaceIsolation({
+    embeddedAgent,
     supportsMultiplicity: supportsWorkspaceMultiplicity,
     supportsSandbox: supportsWorkspaceSandbox,
     supportsReadOnly: supportsWorkspaceReadOnly,
+    supportsSuperWorkspace,
+    hasSuperWorkspaceProject: superWorkspace.options.length > 0,
+    // The synthetic project cannot be a source, so a route to it asks for another super workspace.
+    opensSuperWorkspace: routeProject !== null && isSuperWorkspaceProject(routeProject),
     worktreeSupport,
   });
+  const isSuperWorkspace = !needsIsolationSelection && effectiveIsolation === "super-workspace";
+  const isolationWarning = needsIsolationSelection
+    ? t("newWorkspace.errors.chooseAitPlacement")
+    : null;
+  const projectsWarning =
+    isSuperWorkspace && superWorkspace.members.length === 0
+      ? t("newWorkspace.errors.chooseProjects")
+      : null;
+  const submitWarning = isolationWarning ?? projectsWarning;
 
   const branchSuggestionsQuery = useQuery({
     queryKey: [
@@ -2013,11 +2114,42 @@ export function NewWorkspaceScreen({
       selectProjectOption(id);
       if (id !== selectedProjectOptionId) {
         setErrorMessage(null);
+      } else {
+        // Another project is read because its directory differs; picking the same one again
+        // asks for the same directory, so read it here.
+        void refreshCheckoutStatus();
       }
       setProjectPickerOpen(false);
       clearPickerSelectionForTargetChange(selectedProjectOptionId, id);
     },
-    [clearPickerSelectionForTargetChange, selectProjectOption, selectedProjectOptionId],
+    [
+      clearPickerSelectionForTargetChange,
+      refreshCheckoutStatus,
+      selectProjectOption,
+      selectedProjectOptionId,
+    ],
+  );
+
+  const handleToggleSuperWorkspaceProject = useCallback(
+    (id: string) => {
+      setErrorMessage(null);
+      const members = superWorkspace.toggle(id);
+      const firstMember = members[0];
+      if (!firstMember || !selectedProject) return;
+      if (members.some((member) => member.viewKey === selectedProject.viewKey)) return;
+      // The composer reads files, commands and models from the selected project's directory,
+      // so that project stays one of the members.
+      const nextOptionId = projectOptionId(firstMember.viewKey);
+      selectProjectOption(nextOptionId);
+      clearPickerSelectionForTargetChange(selectedProjectOptionId, nextOptionId);
+    },
+    [
+      clearPickerSelectionForTargetChange,
+      selectProjectOption,
+      selectedProject,
+      selectedProjectOptionId,
+      superWorkspace,
+    ],
   );
 
   const handleSelectWorkspaceHost = useCallback(
@@ -2066,27 +2198,33 @@ export function NewWorkspaceScreen({
   }, []);
 
   // Worktree levels are omitted entirely (not disabled) when the project isn't a
-  // git checkout, the sandboxed level when the host cannot confine writes, and
-  // read-only when the host cannot run a directory read-only.
+  // git checkout, the sandboxed level when the host cannot confine writes, the super
+  // workspace when the host cannot create one or has no Git project, and read-only
+  // when the host cannot run a directory read-only.
   const isolationOptions = useMemo<ComboboxOptionType[]>(
     () =>
-      availableIsolations({ canCreateWorktree, canSandboxWorktree, canReadOnly }).map((id) => ({
+      availableIsolations({
+        canCreateWorktree,
+        canSandboxWorktree,
+        canCreateSuperWorkspace,
+        canReadOnly,
+      }).map((id) => ({
         id,
         label: isolationLabel(t, id),
       })),
-    [canCreateWorktree, canSandboxWorktree, canReadOnly, t],
+    [canCreateWorktree, canSandboxWorktree, canCreateSuperWorkspace, canReadOnly, t],
   );
 
   const handleSelectIsolationOption = useCallback(
     (id: string) => {
       const nextIsolation = parseIsolationOptionId(id);
       setIsolation(nextIsolation);
-      if (nextIsolation !== effectiveIsolation) {
+      if (needsIsolationSelection || nextIsolation !== effectiveIsolation) {
         setErrorMessage(null);
       }
       setIsolationPickerOpen(false);
     },
-    [effectiveIsolation, setIsolation],
+    [effectiveIsolation, needsIsolationSelection, setIsolation],
   );
 
   const renderIsolationOption = useCallback(
@@ -2139,6 +2277,9 @@ export function NewWorkspaceScreen({
       if (!selectedSourceDirectory) {
         throw new Error(t("newWorkspace.errors.chooseHost"));
       }
+      if (projectsWarning) {
+        throw new Error(projectsWarning);
+      }
       const isolation = supportsWorkspaceMultiplicity ? effectiveIsolation : "worktree";
       const requestKey = buildWorkspaceCreationRequestKey({
         serverId: selectedServerId,
@@ -2146,6 +2287,10 @@ export function NewWorkspaceScreen({
         sourceDirectory: selectedSourceDirectory,
         isolation,
         selectedItem,
+        superWorkspaceProjectIds: superWorkspaceProjectIds(
+          superWorkspace.members,
+          selectedServerId,
+        ),
       });
       if (
         creationResult.workspace &&
@@ -2177,6 +2322,7 @@ export function NewWorkspaceScreen({
         isolation,
         project: selectedProject,
         sourceDirectory: selectedSourceDirectory,
+        superWorkspaceProjects: superWorkspace.members,
         checkoutRequest,
         withInitialAgent: input.withInitialAgent,
         prompt: input.prompt,
@@ -2195,11 +2341,13 @@ export function NewWorkspaceScreen({
       creationResult,
       effectiveIsolation,
       mergeWorkspaces,
+      projectsWarning,
       queryClient,
       selectedItem,
       selectedProject,
       selectedServerId,
       selectedSourceDirectory,
+      superWorkspace.members,
       supportsWorkspaceMultiplicity,
       t,
       withConnectedClient,
@@ -2208,6 +2356,7 @@ export function NewWorkspaceScreen({
 
   const handleCreateVoiceAgent = useCallback(async () => {
     if (isPending) return null;
+    if (submitWarning) throw new Error(submitWarning);
     if (!composerState?.selectedProvider) {
       throw new Error(t("newWorkspace.errors.selectModel"));
     }
@@ -2253,6 +2402,7 @@ export function NewWorkspaceScreen({
     }
   }, [
     isPending,
+    submitWarning,
     composerState,
     t,
     draftId,
@@ -2269,6 +2419,14 @@ export function NewWorkspaceScreen({
 
   const handleSubmitNewWorkspace = useCallback(
     async (payload: MessagePayload) => {
+      if (isolationWarning) {
+        openIsolationPicker();
+        return;
+      }
+      if (projectsWarning) {
+        openProjectPicker();
+        return;
+      }
       try {
         setErrorMessage(null);
         await composerState?.persistFormPreferences();
@@ -2327,6 +2485,10 @@ export function NewWorkspaceScreen({
     },
     [
       composerState,
+      isolationWarning,
+      openIsolationPicker,
+      projectsWarning,
+      openProjectPicker,
       draftContextScopeKey,
       creationDraftId,
       chatDraft.clear,
@@ -2345,6 +2507,10 @@ export function NewWorkspaceScreen({
   );
 
   const handleSubmitTerminalLaunch = useCallback(async () => {
+    if (projectsWarning) {
+      openProjectPicker();
+      return;
+    }
     try {
       setErrorMessage(null);
       await updateFormPreferences({ launchTarget });
@@ -2407,6 +2573,8 @@ export function NewWorkspaceScreen({
     ensureWorkspace,
     isStillOnCreateScreen,
     launchTarget,
+    openProjectPicker,
+    projectsWarning,
     queryClient,
     selectedServerId,
     selectedSourceDirectory,
@@ -2437,10 +2605,14 @@ export function NewWorkspaceScreen({
     }) => (
       <NewWorkspaceProjectPickerOption
         {...props}
+        selected={isSuperWorkspace ? superWorkspace.isSelected(props.option.id) : props.selected}
         projectByOptionId={projectByOptionId}
         projectIconDataByProjectViewKey={projectIconDataByProjectViewKey}
         selectedServerId={selectedServerId}
-        isPending={isPending}
+        isPending={
+          isPending ||
+          (isSuperWorkspace && superWorkspace.isFull && !superWorkspace.isSelected(props.option.id))
+        }
         supportsWorkspaceMultiplicity={supportsWorkspaceMultiplicity}
       />
     ),
@@ -2448,7 +2620,9 @@ export function NewWorkspaceScreen({
       isPending,
       projectByOptionId,
       projectIconDataByProjectViewKey,
+      isSuperWorkspace,
       selectedServerId,
+      superWorkspace,
       supportsWorkspaceMultiplicity,
     ],
   );
@@ -2475,12 +2649,28 @@ export function NewWorkspaceScreen({
     project: {
       anchorRef: projectPickerAnchorRef,
       open: openProjectPicker,
-      options: projectPickerOptions,
-      triggerLabel: projectTriggerLabel,
-      selectedProject,
+      ...(isSuperWorkspace
+        ? {
+            multiple: true,
+            options: superWorkspace.options,
+            triggerLabel:
+              superWorkspace.members.map((member) => member.projectName).join(", ") ||
+              t("newWorkspace.projectPicker.multipleTitle"),
+            // One icon would stand for only one of several projects.
+            selectedProject:
+              superWorkspace.members.length === 1 ? (superWorkspace.members[0] ?? null) : null,
+            selectedOptionId: "",
+            onSelect: handleToggleSuperWorkspaceProject,
+          }
+        : {
+            multiple: false,
+            options: projectPickerOptions,
+            triggerLabel: projectTriggerLabel,
+            selectedProject,
+            selectedOptionId: selectedProjectOptionId,
+            onSelect: handleSelectProjectOption,
+          }),
       iconDataByProjectViewKey: projectIconDataByProjectViewKey,
-      selectedOptionId: selectedProjectOptionId,
-      onSelect: handleSelectProjectOption,
       onAddProject: handleAddProject,
       openState: projectPickerOpen,
       onOpenChange: setProjectPickerOpen,
@@ -2499,13 +2689,13 @@ export function NewWorkspaceScreen({
       anchorRef: isolationPickerAnchorRef,
       open: openIsolationPicker,
       effectiveIsolation,
+      needsSelection: needsIsolationSelection,
       options: isolationOptions,
       onSelect: handleSelectIsolationOption,
       openState: isolationPickerOpen,
       onOpenChange: setIsolationPickerOpen,
       renderOption: renderIsolationOption,
-      // Local is always offered; show the picker only when there is something else to choose.
-      showPicker: isolationOptions.length > 1,
+      showPicker: needsIsolationSelection || isolationOptions.length > 1,
     },
     base: {
       anchorRef: pickerAnchorRef,
@@ -2609,9 +2799,9 @@ export function NewWorkspaceScreen({
           formStack={formStack}
         >
           {composer}
-          {errorMessage ? (
+          {submitWarning || errorMessage ? (
             <Text accessibilityRole="alert" style={styles.errorText}>
-              {errorMessage}
+              {submitWarning ?? errorMessage}
             </Text>
           ) : null}
         </NewWorkspaceLayout>

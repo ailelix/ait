@@ -53,6 +53,7 @@ pub(crate) struct CreateModelPreset {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct CreateRequest {
+    pub(crate) author: Option<Box<model::share::MessageAuthor>>,
     /// Durable key for retries and creation observers.
     pub(crate) idempotency_key: Option<String>,
     /// Optional first text turn, submitted after native registration commits.
@@ -134,6 +135,7 @@ pub(crate) enum ActiveTurnBehavior {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct SendRequest {
+    pub(crate) author: Option<Box<model::share::MessageAuthor>>,
     /// Full ID, unambiguous prefix, or exact title.
     pub(crate) agent_id: String,
     /// Nonempty text, at most 64 KiB.
@@ -162,13 +164,50 @@ impl SendRequest {
     #[must_use]
     pub(crate) fn into_prompt(self) -> provider_core::protocol::prompt::AgentPrompt {
         provider_core::protocol::prompt::AgentPrompt {
+            author: self.author,
             text: self.text,
             images: self.images,
             attachments: self.attachments,
             client_message_id: self.message_id,
+            host_generated_id: false,
             output_schema: self.output_schema,
         }
     }
+}
+
+/// Interrupt an active turn, optionally retaining queued next-turn inputs.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct CancelRequest {
+    /// Full ID, unambiguous prefix, or exact title.
+    pub(crate) agent_id: String,
+    /// When true, queued next-turn inputs remain pending and start after cancellation settles.
+    #[serde(default)]
+    pub(crate) keep_queue: bool,
+}
+
+/// Action to apply to one queued next-turn input.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum QueueUpdateAction {
+    Edit,
+    Remove,
+    Steer,
+}
+
+/// Edit, remove, or promote one queued next-turn input.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct QueueUpdateRequest {
+    /// Full ID, unambiguous prefix, or exact title.
+    pub(crate) agent_id: String,
+    /// Queued input's client message ID.
+    pub(crate) message_id: String,
+    /// Requested queue mutation.
+    pub(crate) action: QueueUpdateAction,
+    /// Replacement message text (required for `edit`, forbidden otherwise).
+    #[serde(default)]
+    pub(crate) text: Option<String>,
 }
 
 /// Await native completion without occupying the Provider command lane.

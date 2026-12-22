@@ -1,6 +1,6 @@
 //! Live guest connections and the resources each visiting account created.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::Arc;
 
 use model::share::VisitorGrant as Grant;
@@ -19,11 +19,26 @@ pub(super) struct Revoked {
 struct Live {
     grant: Grant,
     cancel: CancellationToken,
+    timeline_visit: Option<serde_json::Value>,
+}
+
+/// Bounded, memory-only device picker entries. Separate from live timeline reads.
+#[derive(Debug, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct DeviceVisit {
+    #[serde(flatten)]
+    grant: Grant,
+    device_id: uuid::Uuid,
+    device_name: Option<String>,
+    display_name: Option<String>,
+    last_seen_at: chrono::DateTime<chrono::Utc>,
 }
 
 /// Registry of live guest connections and the grants seen since the daemon started.
 #[derive(Debug, Default)]
 pub(super) struct Guests {
+    /// Last verified admissions, newest first. Never used for authorization.
+    pub(super) recent_devices: VecDeque<DeviceVisit>,
     next: u64,
     live: BTreeMap<u64, Live>,
     grants: BTreeMap<Grant, BTreeSet<String>>,
@@ -38,6 +53,7 @@ impl Guests {
             Live {
                 grant,
                 cancel: cancel.clone(),
+                timeline_visit: None,
             },
         );
         self.grants.entry(grant).or_default();
@@ -46,6 +62,17 @@ impl Guests {
 
     pub(super) fn unregister(&mut self, id: u64) {
         self.live.remove(&id);
+    }
+
+    /// The owner's snapshot of connections that successfully read a shared Agent.
+    pub(super) fn timeline_visits(&self) -> Vec<&serde_json::Value> {
+        self.live
+            .values()
+            .rev()
+            .filter(|live| !live.cancel.is_cancelled())
+            .filter_map(|live| live.timeline_visit.as_ref())
+            .take(64)
+            .collect()
     }
 
     /// Remember `terminal_id` for `grant`; false when the grant was already revoked.
@@ -95,8 +122,16 @@ impl Guests {
             .is_some_and(|terminals| terminals.contains(terminal_id))
     }
 
+    /// Re-evaluate changed permissions on reconnect, keeping the grant and its resources.
+    pub(super) fn disconnect(&self, affected: impl Fn(Grant) -> bool) {
+        for live in self.live.values().filter(|live| affected(live.grant)) {
+            live.cancel.cancel();
+        }
+    }
+
     /// End every connection of each grant for which `stale` holds and forget the grant.
     pub(super) fn revoke(&mut self, stale: impl Fn(&Grant) -> bool) -> Vec<Revoked> {
+        self.recent_devices.retain(|visit| !stale(&visit.grant));
         let revoked: Vec<Grant> = self.grants.keys().copied().filter(&stale).collect();
         for live in self.live.values().filter(|live| stale(&live.grant)) {
             live.cancel.cancel();
@@ -124,16 +159,27 @@ impl Guests {
 #[derive(Debug)]
 pub(crate) struct Registration {
     shares: Arc<Shares>,
+    /// Local grant captured under the admission lock together with the rules.
+    pub(crate) permission: model::share::ShareRole,
+    /// Policy snapshot taken under the same lock as admission and disconnect.
+    pub(crate) policies: Arc<authz::Policies>,
     id: u64,
     grant: Grant,
     cancel: CancellationToken,
 }
 
 impl Registration {
-    pub(super) fn new(shares: &Arc<Shares>, guests: &mut Guests, grant: Grant) -> Self {
-        let (id, cancel) = guests.register(grant);
+    pub(super) fn new(
+        shares: &Arc<Shares>,
+        book: &mut super::Book,
+        grant: Grant,
+        permission: model::share::ShareRole,
+    ) -> Self {
+        let (id, cancel) = book.guests.register(grant);
         Self {
             shares: shares.clone(),
+            permission,
+            policies: book.policies.clone(),
             id,
             grant,
             cancel,
@@ -143,6 +189,45 @@ impl Registration {
     /// Cancelled when the share stops admitting this connection.
     pub(crate) fn cancellation(&self) -> &CancellationToken {
         &self.cancel
+    }
+
+    /// Remember the verified installation in `author` after successful admission.
+    pub(crate) fn note_device(&self, author: &model::share::GuestAuthor) {
+        let Some(device_id) = author.device_id else {
+            return;
+        };
+        let mut book = super::lock(&self.shares.book);
+        if self.cancel.is_cancelled() {
+            return;
+        }
+        let devices = &mut book.guests.recent_devices;
+        devices.retain(|visit| visit.grant != self.grant || visit.device_id != device_id);
+        devices.truncate(63);
+        devices.push_front(DeviceVisit {
+            grant: self.grant,
+            device_id,
+            device_name: author.device_name.clone(),
+            display_name: author.display_name.clone(),
+            last_seen_at: chrono::Utc::now(),
+        });
+    }
+
+    /// Record the first successful read for this connection using Host-authenticated
+    /// attribution. A connected client is not necessarily still looking at the Agent.
+    pub(crate) fn note_timeline_opened(&self, author: &model::share::GuestAuthor) {
+        let mut book = super::lock(&self.shares.book);
+        if let Some(live) = book.guests.live.get_mut(&self.id) {
+            live.timeline_visit.get_or_insert_with(|| {
+                serde_json::json!({
+                    "openedAt": chrono::Utc::now().to_rfc3339(),
+                    "shareId": self.grant.share_id,
+                    "userId": self.grant.user_id,
+                    "displayName": author.display_name,
+                    "deviceName": author.device_name,
+                    "deviceId": author.device_id,
+                })
+            });
+        }
     }
 
     /// Remember a terminal this guest created so revocation can end it.

@@ -3,6 +3,7 @@
 mod change_request;
 mod directory;
 mod include;
+mod removal;
 
 use std::fs::{File, OpenOptions};
 use std::path::{Component, Path, PathBuf};
@@ -11,15 +12,18 @@ use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
 use chrono::{DateTime, Utc};
+use domain::storage::daemon_config::GitWorktreeSubcommand;
 use domain::workspace::provisioning::{LEGACY_PROJECT_CONFIG_FILE_NAME, PROJECT_CONFIG_FILE_NAME};
 use domain::workspace::records::PersistedWorkspaceRecord;
 use sha2::{Digest, Sha256};
 
 use domain::workspace::worktrees::{
     ArchivedWorktreeRestore, ChangeRequestCheckout, CreatedManagedWorktree, DirectoryGit,
-    ManagedWorktreeCreate, ManagedWorktreeInfo, OwnedWorktree, WorkspaceRecoveryRuntimeError,
-    WorktreeChangeRequest, WorktreeCreateMode, WorktreeError,
+    ManagedWorktreeCreate, ManagedWorktreeInfo, OwnedSuperWorkspace, OwnedWorktree,
+    SuperWorkspaceSlot, WorkspaceRecoveryRuntimeError, WorktreeChangeRequest, WorktreeCreateMode,
+    WorktreeError,
 };
+use model::storage::daemon_config::DaemonConfigStore;
 use model::workspace::worktrees::{
     ChangeRequestResolver, ManagedWorktrees, WorkspaceRecoveryRuntime,
 };
@@ -30,11 +34,15 @@ use crate::support::process::{self, Bounds, RunError};
 const OUTPUT_LIMIT: u64 = 64 * 1024;
 const READ_TIMEOUT: Duration = Duration::from_secs(10);
 const WRITE_TIMEOUT: Duration = Duration::from_secs(120);
+/// Empty directory below the managed root that is the root of the super workspace Project.
+/// The leading dot keeps it apart from repository and super workspace directories.
+const SUPER_PROJECT_DIRECTORY: &str = ".super-workspaces";
 
 /// Local Git adapter that owns worktrees below one server data directory.
 #[derive(Debug, Clone)]
 pub struct LocalManagedWorktrees {
     root: PathBuf,
+    config: Option<Arc<dyn DaemonConfigStore>>,
     change_requests: Arc<dyn ChangeRequestResolver>,
 }
 
@@ -45,8 +53,21 @@ impl LocalManagedWorktrees {
     pub fn new(root: PathBuf, change_requests: Arc<dyn ChangeRequestResolver>) -> Self {
         Self {
             root,
+            config: None,
             change_requests,
         }
+    }
+
+    /// Return this adapter with live Host `config` for Git worktree operations.
+    #[must_use]
+    pub fn with_daemon_config(mut self, config: Arc<dyn DaemonConfigStore>) -> Self {
+        self.config = Some(config);
+        self
+    }
+
+    fn subcommand(&self) -> Result<GitWorktreeSubcommand, WorktreeError> {
+        super::worktree_subcommand(self.config.as_deref())
+            .map_err(|error| WorktreeError::Io(error.to_string()))
     }
 
     fn repository(cwd: &str) -> Result<Repository, WorktreeError> {
@@ -120,6 +141,13 @@ impl LocalManagedWorktrees {
             && checkout_base::write(&git_dir, base).is_ok()
     }
 
+    /// Delete the checkouts that earlier removals moved aside but did not finish deleting,
+    /// such as when the daemon stopped mid-deletion. Blocks until done; run it off the
+    /// startup path.
+    pub fn purge_removed(&self) {
+        removal::purge(&self.root);
+    }
+
     /// Managed worktree root containing `path`: `<root>/<repository-hash>/<slug>`.
     fn owned_root(&self, path: &str) -> Result<PathBuf, WorktreeError> {
         let base = normalized_absolute(&self.root)?;
@@ -137,83 +165,49 @@ impl LocalManagedWorktrees {
         Ok(base.join(project).join(slug))
     }
 
-    fn normalize_owned(&self, path: &str) -> Result<OwnedWorktree, WorktreeError> {
-        let worktree_path = self.owned_root(path)?;
-        let repo_root = infer_repo_root(&worktree_path).and_then(|path| path_text(&path).ok());
-        Ok(OwnedWorktree {
-            path: path_text(&worktree_path)?,
-            repo_root,
-        })
-    }
-}
-
-impl ManagedWorktrees for LocalManagedWorktrees {
-    fn resolve_change_request(
-        &self,
-        cwd: &str,
-        source: &WorktreeChangeRequest,
-        head_ref: Option<&str>,
-    ) -> Result<ChangeRequestCheckout, WorktreeError> {
-        self.change_requests
-            .resolve_change_request(cwd, source, head_ref)
-    }
-
-    fn prepare_directory(&self, cwd: &str, intent: &DirectoryGit) -> Result<(), WorktreeError> {
-        directory::prepare(cwd, intent)
-    }
-
-    fn list(&self, cwd: &str) -> Result<Vec<ManagedWorktreeInfo>, WorktreeError> {
-        let repository = Self::repository(cwd)?;
-        let project_root = normalized_absolute(&self.project_root(&repository.repo_root))?;
-        let output = git(
-            &repository.repo_root,
-            &["worktree", "list", "--porcelain"],
-            READ_TIMEOUT,
-            &[0],
-        )?;
-        Ok(parse_worktree_list(&output.stdout)
-            .into_iter()
-            .filter_map(|entry| {
-                let path = normalized_absolute(Path::new(&entry.path)).ok()?;
-                path.strip_prefix(&project_root).ok()?;
-                Some(ManagedWorktreeInfo {
-                    created_at: created_at(&path),
-                    path: path_text(&path).ok()?,
-                    branch_name: entry.branch_name,
-                    head: entry.head,
-                })
-            })
-            .collect::<Vec<_>>())
+    /// Super workspace directory named by `path`: exactly `<root>/<name>`, where no
+    /// repository directory or the trash can be because `name` contains a hyphen.
+    fn super_directory(&self, path: &str) -> Result<PathBuf, WorktreeError> {
+        // A link in the directory's place would lead to whatever it names.
+        if Path::new(path)
+            .symlink_metadata()
+            .is_ok_and(|metadata| metadata.file_type().is_symlink())
+        {
+            return Err(WorktreeError::NotAllowed);
+        }
+        let base = normalized_absolute(&self.root)?;
+        let target = normalized_absolute(Path::new(path))?;
+        let mut components = target
+            .strip_prefix(&base)
+            .map_err(|_| WorktreeError::NotAllowed)?
+            .components();
+        match (components.next(), components.next()) {
+            (Some(Component::Normal(name)), None)
+                if name.to_str().is_some_and(is_super_directory_name) =>
+            {
+                Ok(base.join(name))
+            }
+            _ => Err(WorktreeError::NotAllowed),
+        }
     }
 
-    fn repository_root(&self, cwd: &str) -> Result<String, WorktreeError> {
-        path_text(&main_repository_root(&canonical_directory(cwd)?)?)
-    }
-
-    fn create(
+    /// Add the worktree `input` describes at `target` and finish its checkout, removing it
+    /// again when a step after `git worktree add` fails.
+    fn create_at(
         &self,
         input: &ManagedWorktreeCreate,
+        repository: Repository,
+        target: &Path,
+        subcommand: &str,
     ) -> Result<CreatedManagedWorktree, WorktreeError> {
-        validate_slug(&input.slug)?;
-        let repository = Self::repository(&input.cwd)?;
-        let project_root = self.project_root(&repository.repo_root);
-        create_private_directory(&self.root)?;
-        create_private_directory(&project_root)?;
-
-        let plan = create_plan(&repository.repo_root, &input.slug, &input.mode)?;
-        let initial_path = project_root.join(&input.slug);
-        let target = available_path(&initial_path)?;
+        let plan = create_plan(&repository.repo_root, &input.slug, &input.mode, subcommand)?;
         if let Some(parent) = target.parent() {
             create_private_directory(parent)?;
         }
-        let target_text = path_text(&target)?;
-        let arguments = plan
-            .arguments
-            .iter()
-            .map(String::as_str)
-            .collect::<Vec<_>>();
-        let mut git_arguments = vec!["worktree", "add", target_text.as_str()];
-        git_arguments.extend(arguments);
+        let target_text = path_text(target)?;
+        let mut git_arguments = Vec::with_capacity(3 + plan.arguments.len());
+        git_arguments.extend([subcommand, "add", target_text.as_str()]);
+        git_arguments.extend(plan.arguments.iter().map(String::as_str));
         git(&repository.repo_root, &git_arguments, WRITE_TIMEOUT, &[0])?;
 
         let result = (|| {
@@ -253,9 +247,69 @@ impl ManagedWorktrees for LocalManagedWorktrees {
                 path: target_text,
                 repo_root: path_text(&repository.repo_root).ok(),
             };
-            let _ = self.remove(&owned);
+            let _ = self.remove_worktree(&owned, subcommand);
         }
         result
+    }
+
+    fn normalize_owned(&self, path: &str) -> Result<OwnedWorktree, WorktreeError> {
+        let worktree_path = self.owned_root(path)?;
+        let repo_root = infer_repo_root(&worktree_path).and_then(|path| path_text(&path).ok());
+        Ok(OwnedWorktree {
+            path: path_text(&worktree_path)?,
+            repo_root,
+        })
+    }
+}
+
+impl ManagedWorktrees for LocalManagedWorktrees {
+    fn resolve_change_request(
+        &self,
+        cwd: &str,
+        source: &WorktreeChangeRequest,
+        head_ref: Option<&str>,
+    ) -> Result<ChangeRequestCheckout, WorktreeError> {
+        self.change_requests
+            .resolve_change_request(cwd, source, head_ref)
+    }
+
+    fn prepare_directory(&self, cwd: &str, intent: &DirectoryGit) -> Result<(), WorktreeError> {
+        directory::prepare(cwd, intent)
+    }
+
+    fn list(&self, cwd: &str) -> Result<Vec<ManagedWorktreeInfo>, WorktreeError> {
+        let repository = Self::repository(cwd)?;
+        let project_root = normalized_absolute(&self.project_root(&repository.repo_root))?;
+        let output = git(
+            &repository.repo_root,
+            &[self.subcommand()?.as_str(), "list", "--porcelain"],
+            READ_TIMEOUT,
+            &[0],
+        )?;
+        Ok(parse_worktree_list(&output.stdout)
+            .into_iter()
+            .filter_map(|entry| {
+                let path = normalized_absolute(Path::new(&entry.path)).ok()?;
+                path.strip_prefix(&project_root).ok()?;
+                Some(ManagedWorktreeInfo {
+                    created_at: created_at(&path),
+                    path: path_text(&path).ok()?,
+                    branch_name: entry.branch_name,
+                    head: entry.head,
+                })
+            })
+            .collect::<Vec<_>>())
+    }
+
+    fn repository_root(&self, cwd: &str) -> Result<String, WorktreeError> {
+        path_text(&main_repository_root(&canonical_directory(cwd)?)?)
+    }
+
+    fn create(
+        &self,
+        input: &ManagedWorktreeCreate,
+    ) -> Result<CreatedManagedWorktree, WorktreeError> {
+        self.create_worktree(input, self.subcommand()?.as_str())
     }
 
     fn owned(&self, path: &str) -> Result<OwnedWorktree, WorktreeError> {
@@ -279,6 +333,196 @@ impl ManagedWorktrees for LocalManagedWorktrees {
     }
 
     fn remove(&self, worktree: &OwnedWorktree) -> Result<(), WorktreeError> {
+        self.remove_worktree(worktree, self.subcommand()?.as_str())
+    }
+
+    fn super_project_root(&self) -> Result<String, WorktreeError> {
+        let directory = self.root.join(SUPER_PROJECT_DIRECTORY);
+        create_private_directory(&directory)?;
+        path_text(
+            &directory
+                .canonicalize()
+                .map_err(|error| WorktreeError::Io(error.to_string()))?,
+        )
+    }
+
+    fn create_super_directory(
+        &self,
+        name: &str,
+        repo_roots: &[String],
+    ) -> Result<String, WorktreeError> {
+        validate_slug(name)?;
+        if !is_super_directory_name(name) {
+            return Err(WorktreeError::Invalid(
+                "Invalid super workspace name".to_owned(),
+            ));
+        }
+        create_private_directory(&self.root)?;
+        // The name is every member's branch too, so a branch left by an earlier workspace
+        // of the same name rules it out: a member never starts from old work.
+        let unused = |candidate: &String| {
+            repo_roots
+                .iter()
+                .all(|repo_root| !branch_name_taken(Path::new(repo_root), candidate))
+        };
+        // Creating, not probing, claims the name: two creations never share a directory.
+        let directory = std::iter::once(name.to_owned())
+            .chain((1_u64..).map(|suffix| format!("{name}-{suffix}")))
+            .filter(unused)
+            .map(|candidate| self.root.join(candidate))
+            .find_map(|candidate| match create_new_private_directory(&candidate) {
+                Ok(()) => Some(Ok(candidate)),
+                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => None,
+                Err(error) => Some(Err(WorktreeError::Io(error.to_string()))),
+            })
+            .ok_or_else(|| {
+                WorktreeError::Io("unable to allocate super workspace directory".to_owned())
+            })??;
+        path_text(
+            &directory
+                .canonicalize()
+                .map_err(|error| WorktreeError::Io(error.to_string()))?,
+        )
+    }
+
+    fn create_member(
+        &self,
+        input: &ManagedWorktreeCreate,
+        slot: &SuperWorkspaceSlot,
+    ) -> Result<CreatedManagedWorktree, WorktreeError> {
+        validate_slug(&input.slug)?;
+        validate_member_name(&slot.name)?;
+        let WorktreeCreateMode::BranchOff { branch_name, .. } = &input.mode else {
+            return Err(WorktreeError::Invalid(
+                "A super workspace member starts on a new branch".to_owned(),
+            ));
+        };
+        let target = self.super_directory(&slot.directory)?.join(&slot.name);
+        if target.symlink_metadata().is_ok() {
+            return Err(WorktreeError::Invalid(format!(
+                "Super workspace already holds a directory named {}",
+                slot.name
+            )));
+        }
+        let repository = Self::repository(&input.cwd)?;
+        let repo_root = path_text(&repository.repo_root)?;
+        let taken =
+            || WorktreeError::Invalid(format!("Branch name {branch_name} is taken in {repo_root}"));
+        if branch_name_taken(&repository.repo_root, branch_name) {
+            return Err(taken());
+        }
+        let command = self.subcommand()?;
+        // The branch did not exist, so whatever a failure leaves of it was made here. Git
+        // keeps a branch that is checked out, so the checkout goes first.
+        let forget = |path: String, branch: &str| {
+            let owned = OwnedWorktree {
+                path,
+                repo_root: Some(repo_root.clone()),
+            };
+            let _ = self.remove_worktree(&owned, command.as_str());
+            let _ = git(
+                Path::new(&repo_root),
+                &[command.as_str(), "prune"],
+                READ_TIMEOUT,
+                &[0],
+            );
+            let _ = self.discard_branch(&repo_root, branch);
+        };
+        let created = match self.create_at(input, repository, &target, command.as_str()) {
+            Ok(created) => created,
+            Err(error) => {
+                // `git worktree add -b` makes the branch before the checkout.
+                forget(path_text(&target)?, branch_name);
+                return Err(error);
+            }
+        };
+        if created.branch_name == *branch_name {
+            return Ok(created);
+        }
+        // The branch appeared after the check, so the checkout started from it under
+        // another name.
+        forget(created.worktree_path, &created.branch_name);
+        Err(taken())
+    }
+
+    fn discard_branch(&self, repo_root: &str, branch: &str) -> Result<(), WorktreeError> {
+        let repo_root = Path::new(repo_root);
+        if !local_branch_exists(repo_root, branch) {
+            return Ok(());
+        }
+        let reference = format!("refs/heads/{branch}");
+        let others = format!("--exclude={reference}");
+        let own = git(
+            repo_root,
+            &[
+                "rev-list",
+                "--max-count=1",
+                &reference,
+                "--not",
+                &others,
+                "--all",
+            ],
+            READ_TIMEOUT,
+            &[0],
+        )?;
+        if !own.stdout.trim().is_empty() {
+            return Err(WorktreeError::Invalid(format!(
+                "Branch {branch} holds commits no other reference reaches"
+            )));
+        }
+        git(repo_root, &["branch", "-D", branch], WRITE_TIMEOUT, &[0])?;
+        Ok(())
+    }
+
+    fn remove_super_directory(&self, owned: &OwnedSuperWorkspace) -> Result<(), WorktreeError> {
+        let directory = self.super_directory(&owned.directory)?;
+        // Once the directory is gone, each member's `.git` pointer no longer leads back.
+        let command = self.subcommand()?;
+        let unregister = || {
+            for repo_root in &owned.repo_roots {
+                let _ = git(
+                    Path::new(repo_root),
+                    &[command.as_str(), "prune"],
+                    READ_TIMEOUT,
+                    &[0],
+                );
+            }
+        };
+        if let Some(trashed) = removal::move_aside(&self.root, &directory) {
+            unregister();
+            removal::delete_in_background(trashed);
+            return Ok(());
+        }
+        match std::fs::remove_dir_all(&directory) {
+            Ok(()) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(WorktreeError::Io(error.to_string())),
+        }
+        unregister();
+        Ok(())
+    }
+}
+
+impl LocalManagedWorktrees {
+    fn create_worktree(
+        &self,
+        input: &ManagedWorktreeCreate,
+        subcommand: &str,
+    ) -> Result<CreatedManagedWorktree, WorktreeError> {
+        validate_slug(&input.slug)?;
+        let repository = Self::repository(&input.cwd)?;
+        let project_root = self.project_root(&repository.repo_root);
+        create_private_directory(&self.root)?;
+        create_private_directory(&project_root)?;
+        let target = available_path(&project_root.join(&input.slug))?;
+        self.create_at(input, repository, &target, subcommand)
+    }
+
+    fn remove_worktree(
+        &self,
+        worktree: &OwnedWorktree,
+        subcommand: &str,
+    ) -> Result<(), WorktreeError> {
         let owned = self.normalize_owned(&worktree.path)?;
         let path = PathBuf::from(&owned.path);
         let repo_root = worktree
@@ -286,10 +530,18 @@ impl ManagedWorktrees for LocalManagedWorktrees {
             .as_deref()
             .or(owned.repo_root.as_deref())
             .map(PathBuf::from);
+        if let Some(trashed) = removal::move_aside(&self.root, &path) {
+            // The moved checkout's `.git` pointer no longer leads back, so prune unregisters it.
+            if let Some(repo_root) = &repo_root {
+                let _ = git(repo_root, &[subcommand, "prune"], READ_TIMEOUT, &[0]);
+            }
+            removal::delete_in_background(trashed);
+            return Ok(());
+        }
         if let Some(repo_root) = &repo_root {
             let _ = git(
                 repo_root,
-                &["worktree", "remove", &owned.path, "--force"],
+                &[subcommand, "remove", &owned.path, "--force"],
                 WRITE_TIMEOUT,
                 &[0],
             );
@@ -306,7 +558,7 @@ impl ManagedWorktrees for LocalManagedWorktrees {
             )));
         }
         if let Some(repo_root) = repo_root {
-            let _ = git(&repo_root, &["worktree", "prune"], READ_TIMEOUT, &[0]);
+            let _ = git(&repo_root, &[subcommand, "prune"], READ_TIMEOUT, &[0]);
         }
         Ok(())
     }
@@ -352,30 +604,38 @@ impl WorkspaceRecoveryRuntime for LocalManagedWorktrees {
                 )
             })?
             .to_owned();
+        let command = self.subcommand().map_err(map_recovery_error)?;
+        let subcommand = command.as_str();
         let _ = git(
             Path::new(&input.source_repo_root),
-            &["worktree", "prune"],
+            &[subcommand, "prune"],
             READ_TIMEOUT,
             &[0],
         );
         let created = self
-            .create(&ManagedWorktreeCreate {
-                cwd: input.source_repo_root.clone(),
-                slug,
-                mode: WorktreeCreateMode::Restore {
-                    branch_name: input.branch.clone(),
-                    base_ref: input.base_ref.clone(),
+            .create_worktree(
+                &ManagedWorktreeCreate {
+                    cwd: input.source_repo_root.clone(),
+                    slug,
+                    mode: WorktreeCreateMode::Restore {
+                        branch_name: input.branch.clone(),
+                        base_ref: input.base_ref.clone(),
+                    },
                 },
-            })
+                subcommand,
+            )
             .map_err(map_recovery_error)?;
         let created_root =
             normalized_absolute(Path::new(&created.worktree_path)).map_err(map_recovery_error)?;
         let restored_cwd = created_root.join(relative_cwd);
         if created_root != previous_root || !restored_cwd.is_dir() {
-            let _ = self.remove(&OwnedWorktree {
-                path: created.worktree_path,
-                repo_root: Some(created.repo_root),
-            });
+            let _ = self.remove_worktree(
+                &OwnedWorktree {
+                    path: created.worktree_path,
+                    repo_root: Some(created.repo_root),
+                },
+                subcommand,
+            );
             let message = if created_root == previous_root {
                 format!(
                     "Selected project directory is missing from the restored worktree: {}",
@@ -466,6 +726,7 @@ fn create_plan(
     repo_root: &Path,
     slug: &str,
     mode: &WorktreeCreateMode,
+    subcommand: &str,
 ) -> Result<CreatePlan, WorktreeError> {
     match mode {
         WorktreeCreateMode::ChangeRequest(target) => change_request::plan(repo_root, target),
@@ -509,7 +770,7 @@ fn create_plan(
         WorktreeCreateMode::Checkout { branch_name } => {
             validate_branch(repo_root, branch_name)?;
             ensure_local_branch(repo_root, branch_name)?;
-            if branch_checked_out(repo_root, branch_name)? {
+            if branch_checked_out(repo_root, branch_name, subcommand)? {
                 let actual_branch = unique_branch(repo_root, branch_name);
                 return Ok(CreatePlan {
                     branch_name: actual_branch.clone(),
@@ -537,7 +798,7 @@ fn create_plan(
         } => {
             validate_branch(repo_root, branch_name)?;
             ensure_local_branch(repo_root, branch_name)?;
-            if branch_checked_out(repo_root, branch_name)? {
+            if branch_checked_out(repo_root, branch_name, subcommand)? {
                 return Err(WorktreeError::BranchAlreadyCheckedOut(branch_name.clone()));
             }
             let comparison_base_ref = base_ref
@@ -592,6 +853,28 @@ fn validate_slug(slug: &str) -> Result<(), WorktreeError> {
         return Err(WorktreeError::Invalid("Invalid worktree name".to_owned()));
     }
     Ok(())
+}
+
+/// Whether `name` can name a super workspace directory below the managed root: one visible
+/// path component with a hyphen, which no repository-hash directory has.
+fn is_super_directory_name(name: &str) -> bool {
+    name.contains('-') && !name.starts_with('.') && !name.contains(['/', '\\'])
+}
+
+/// Check that `name` is one ordinary path component, so a member stays inside its super
+/// workspace directory.
+fn validate_member_name(name: &str) -> Result<(), WorktreeError> {
+    let mut components = Path::new(name).components();
+    if matches!(
+        (components.next(), components.next()),
+        (Some(Component::Normal(component)), None) if component == name
+    ) && !name.contains(['\\', '\0'])
+    {
+        return Ok(());
+    }
+    Err(WorktreeError::Invalid(format!(
+        "Invalid super workspace member name: {name}"
+    )))
 }
 
 fn validate_branch(repo_root: &Path, branch: &str) -> Result<(), WorktreeError> {
@@ -699,6 +982,22 @@ fn local_branch_exists(repo_root: &Path, branch: &str) -> bool {
     .is_ok()
 }
 
+/// Whether Git cannot create the local branch `name`: it exists, or a branch below
+/// `name/` occupies the place its reference would take.
+fn branch_name_taken(repo_root: &Path, name: &str) -> bool {
+    if local_branch_exists(repo_root, name) {
+        return true;
+    }
+    let below = format!("refs/heads/{name}/");
+    git(
+        repo_root,
+        &["for-each-ref", "--count=1", "--format=%(refname)", &below],
+        READ_TIMEOUT,
+        &[0],
+    )
+    .is_ok_and(|output| !output.stdout.trim().is_empty())
+}
+
 fn unique_branch(repo_root: &Path, candidate: &str) -> String {
     if !local_branch_exists(repo_root, candidate) {
         return candidate.to_owned();
@@ -709,10 +1008,14 @@ fn unique_branch(repo_root: &Path, candidate: &str) -> String {
         .expect("unbounded branch suffix iterator")
 }
 
-fn branch_checked_out(repo_root: &Path, branch: &str) -> Result<bool, WorktreeError> {
+fn branch_checked_out(
+    repo_root: &Path,
+    branch: &str,
+    subcommand: &str,
+) -> Result<bool, WorktreeError> {
     let output = git(
         repo_root,
-        &["worktree", "list", "--porcelain"],
+        &[subcommand, "list", "--porcelain"],
         READ_TIMEOUT,
         &[0],
     )?;
@@ -791,6 +1094,17 @@ fn create_private_directory(path: &Path) -> Result<(), WorktreeError> {
         ));
     }
     Ok(())
+}
+
+/// Create `path` as a directory only its owner can enter, failing when anything is there.
+fn create_new_private_directory(path: &Path) -> std::io::Result<()> {
+    let mut builder = std::fs::DirBuilder::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        builder.mode(0o700);
+    }
+    builder.create(path)
 }
 
 fn available_path(path: &Path) -> Result<PathBuf, WorktreeError> {

@@ -18,6 +18,7 @@ use persistence::storage::project_config::LocalProjectConfigStore;
 use persistence::storage::project_icon::LocalProjectIconStore;
 use persistence::storage::registry::{FileBackedProjectRegistry, FileBackedWorkspaceRegistry};
 use provider::service::bot_execution::Action;
+use schedule::protocol::Operation;
 use schedule::service::Schedules;
 use secrecy::SecretString;
 use serde_json::{Value, json};
@@ -37,6 +38,8 @@ const AGENT: &str = "11111111-1111-4111-8111-111111111111";
 #[derive(Debug, Default)]
 struct Recorded {
     calls: Mutex<Vec<(String, Value)>>,
+    approval_notices: Mutex<Vec<Value>>,
+    fail_notice: bool,
     /// Workspace of the existing heartbeat target Agent.
     workspace: String,
     /// Whether every prompt stops at a permission request instead of finishing.
@@ -58,6 +61,22 @@ impl AgentRpc for Recorded {
         failure: &str,
     ) -> Result<bool, provider::rpc::ErrorCode> {
         Ok(id == AGENT && failure == FAILURE)
+    }
+
+    async fn record_scheduled_approval_failure(
+        &self,
+        id: &str,
+        run_id: &str,
+        turn_id: Option<&str>,
+    ) -> Result<(), provider::rpc::ErrorCode> {
+        self.approval_notices
+            .lock()
+            .unwrap()
+            .push(json!({"agentId":id,"runId":run_id,"turnId":turn_id}));
+        if self.fail_notice {
+            return Err(provider::rpc::ErrorCode::AgentIo);
+        }
+        Ok(())
     }
 
     async fn execute(
@@ -98,7 +117,8 @@ impl AgentRpc for Recorded {
                     {"id":"q","kind":"question"}]}})
             }
             "agent.finish.wait.request" if self.asks_permission.load(Ordering::Relaxed) => {
-                json!({"status":"permission","final":{"pendingPermissions":[{"id":"p"}]}})
+                json!({"status":"permission","final":{"activeTurn":{"turnId":"turn"},
+                    "pendingPermissions":[{"id":"p"}]}})
             }
             "agent.finish.wait.request" => json!({"status":"idle","lastMessage":"done"}),
             _ => json!({}),
@@ -151,7 +171,7 @@ fn directory(
         workspaces: Box::new(workspaces.clone()),
         source: Box::new(LocalDirectorySource),
         config_store: Box::new(LocalProjectConfigStore),
-        icon_store: Box::new(LocalProjectIconStore::new(data.join("icons"))),
+        icon_store: Box::new(LocalProjectIconStore::new(data.join("icons"), data)),
         server_id: "test-server".into(),
     });
     (directory, projects, workspaces)
@@ -258,7 +278,7 @@ impl Fixture {
         }
         let created = self
             .schedules
-            .execute("schedule.create.request", params)
+            .execute(Operation::Create, params)
             .await
             .unwrap();
         created["schedule"]["id"].as_str().unwrap().to_owned()
@@ -268,7 +288,7 @@ impl Fixture {
     async fn run(&self, id: &str) -> (Value, Value) {
         let settled = self
             .schedules
-            .execute("schedule.run_once.request", json!({"scheduleId":id}))
+            .execute(Operation::RunOnce, json!({"scheduleId":id}))
             .await
             .unwrap();
         let schedule = &settled["schedule"];
@@ -674,11 +694,12 @@ async fn a_scheduled_turn_waits_for_the_answer_to_its_question() {
         ..Recorded::default()
     };
 
-    let output = finish_turn(&agents, AGENT, &CancellationToken::new()).await;
+    let output = finish_turn(&agents, AGENT, "run", &CancellationToken::new()).await;
 
     assert_eq!(output, Ok(Some("done".to_owned())));
     assert_eq!(agents.calls("agent.finish.wait.request").len(), 3);
     assert!(agents.calls("agent.cancel.request").is_empty());
+    assert!(agents.approval_notices.lock().unwrap().is_empty());
 }
 
 #[tokio::test(start_paused = true)]
@@ -694,9 +715,10 @@ async fn a_scheduled_turn_asking_a_question_is_cancelled_with_its_run() {
         stop.cancel();
     });
 
-    let output = finish_turn(&agents, AGENT, &cancel).await;
+    let output = finish_turn(&agents, AGENT, "run", &cancel).await;
 
     assert_eq!(output, Err("Scheduled run canceled"));
+    assert!(agents.approval_notices.lock().unwrap().is_empty());
     assert!(agents.calls("agent.finish.wait.request").len() > 1);
     assert_eq!(
         agents.calls("agent.cancel.request"),
@@ -711,10 +733,29 @@ async fn a_scheduled_turn_waiting_for_an_approval_is_cancelled() {
         ..Recorded::default()
     };
 
-    let output = finish_turn(&agents, AGENT, &CancellationToken::new()).await;
+    let output = finish_turn(&agents, AGENT, "run", &CancellationToken::new()).await;
 
     assert_eq!(output, Err("Scheduled agent is waiting for permission"));
     assert_eq!(agents.calls("agent.cancel.request").len(), 1);
+    assert_eq!(
+        *agents.approval_notices.lock().unwrap(),
+        [json!({"agentId":AGENT,"runId":"run","turnId":"turn"})]
+    );
+}
+
+#[tokio::test]
+async fn a_notice_write_failure_preserves_the_approval_failure() {
+    let agents = Recorded {
+        asks_permission: AtomicBool::new(true),
+        fail_notice: true,
+        ..Recorded::default()
+    };
+
+    let output = finish_turn(&agents, AGENT, "run", &CancellationToken::new()).await;
+
+    assert_eq!(output, Err("Scheduled agent is waiting for permission"));
+    assert_eq!(agents.calls("agent.cancel.request").len(), 1);
+    assert_eq!(agents.approval_notices.lock().unwrap().len(), 1);
 }
 
 #[tokio::test]
@@ -727,14 +768,14 @@ async fn quota_resume_checks_the_failure_and_delivers_once_to_the_original_agent
     assert!(
         fixture
             .schedules
-            .execute("schedule.create.request", request.clone())
+            .execute(Operation::Create, request.clone())
             .await
             .is_err()
     );
     request["quotaFailureId"] = json!(FAILURE);
     let created = fixture
         .schedules
-        .execute("schedule.create.request", request)
+        .execute(Operation::Create, request)
         .await
         .unwrap();
     let (run, status) = fixture
@@ -749,5 +790,29 @@ async fn quota_resume_checks_the_failure_and_delivers_once_to_the_original_agent
     assert_eq!(sends[0]["activeTurnBehavior"], "idle");
     assert_eq!(sends[0]["messageId"], run["id"]);
     assert!(fixture.agents.calls("agent.create.request").is_empty());
+    fixture.stop().await;
+}
+
+#[tokio::test]
+async fn bot_schedule_rechecks_the_whole_agent_config_on_every_run() {
+    let fixture = Fixture::start();
+    let config = json!({"provider":"codex","model":"vendor/model","modeId":"auto",
+        "thinkingOptionId":"high","featureValues":{"fast_mode":false}});
+    let mut grant = json!({"groups":GROUPS,"modes":{},"agentConfigs":[config]});
+    fixture.bot("bot.setup.request", grant.clone()).await;
+    let task = fixture
+        .schedule(json!({"type":"new-agent","config":config}), true)
+        .await;
+    let (run, _) = fixture.run(&task).await;
+    assert_eq!(run["status"], "succeeded", "{run}");
+    let created = fixture.agents.calls("agent.create.request");
+    for (key, value) in config.as_object().unwrap() {
+        assert_eq!(&created[0]["config"][key], value);
+    }
+    grant["agentConfigs"][0]["thinkingOptionId"] = json!("low");
+    fixture.bot("bot.permissions.update.request", grant).await;
+    let (run, _) = fixture.run(&task).await;
+    assert_eq!(run["error"], REVOKED);
+    assert_eq!(fixture.agents.calls("agent.create.request").len(), 1);
     fixture.stop().await;
 }

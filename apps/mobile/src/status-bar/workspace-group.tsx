@@ -14,6 +14,7 @@ import { StyleSheet, useUnistyles } from "react-native-unistyles";
 import { formatDiffCount } from "@/git/file-header-presentation";
 import { getForgePresentation } from "@/git/forge";
 import { selectPrHintFromStatus } from "@/git/pr-hint";
+import type { PrState } from "@/git/pr-status";
 import { useSettings } from "@/hooks/use-settings";
 import { useWorkspaceFields } from "@/stores/session-store-hooks";
 import { buildWorkspaceTabPersistenceKey } from "@/workspace-tabs/model";
@@ -106,7 +107,7 @@ export function WorkspaceGroup({
         key="branch"
         id="branch"
         zone="left"
-        shrink
+        shrink={branch.length > 5}
         onPress={openChanges}
         accessibilityLabel={t("statusBar.branch.headline", { name: branch })}
         content={
@@ -116,7 +117,7 @@ export function WorkspaceGroup({
           />
         }
       >
-        <GitBranch size={ICON_SIZE} color={muted} />
+        <GitBranch size={ICON_SIZE} color={muted} style={styles.icon} />
         <StatusBarValue>{branch}</StatusBarValue>
       </StatusBarItem>
     ) : null,
@@ -211,7 +212,7 @@ function PrItem({
   onPress,
 }: {
   number: number;
-  state: "open" | "merged" | "closed";
+  state: PrState;
   prefix: string;
   context: "mr" | undefined;
   checks: PrCheckSummary;
@@ -302,6 +303,7 @@ function checkLines(
 }
 
 const styles = StyleSheet.create((theme) => ({
+  icon: { flexShrink: 0 },
   additions: {
     color: theme.colors.statusSuccess,
     fontSize: theme.fontSize.sm,

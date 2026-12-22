@@ -1,4 +1,46 @@
 export const workspace = {
+  open: {
+    action: "Abrir workspace",
+    unavailable: "Workspace indisponível",
+  },
+  settings: {
+    guestTools: "Sem AIT MCP para agentes visitantes",
+    title: "Configurações do espaço de trabalho",
+    isolation: "Nível de isolamento",
+    writes: "Gravação de arquivos pelo agente",
+    worktree: "Árvore de trabalho",
+    policy: {
+      local: "Conforme o host e o agente",
+      worktree: "Sem limites extras fora da árvore",
+      sandboxedWorktree:
+        "Árvore de trabalho, dados Git permitidos, arquivos temporários e estado do provedor",
+      readOnly: "Apenas arquivos temporários e estado do provedor",
+    },
+    tools: "Ferramentas MCP",
+    sandboxTools: "Apenas este host",
+    readOnlyTools: "Consulta, colaboração e gestão de agentes deste espaço",
+    sharing: "Compartilhamento",
+    manage: "Compartilhar espaço…",
+    private: "Não compartilhado",
+    direct: "Convite direto",
+    operate: "Pode operar",
+    members: "Membros selecionados · {{total}}",
+    missing: "Membros sem acesso · {{total}}",
+    rejected: "Compartilhamento recusado",
+    permissions: "Permissões",
+    owner: "Sua função · Proprietário do host",
+    ownerHint: "Gerenciar o espaço, agentes, terminais e compartilhamento",
+    guest: "Sua função · Convidado",
+    scopedGuest: "Convidados do espaço ou do projeto",
+    scopedGuestHint:
+      "Editar arquivos no escopo. Controlar apenas agentes e terminais criados por este acesso.",
+    projectGuest: "Permissões adicionais do projeto",
+    projectGuestHint: "Criar, renomear e arquivar espaços",
+    nodeGuest: "Convidados do host inteiro",
+    nodeGuestHint: "Todos os espaços, agentes e terminais. Bots e agendamentos somente leitura.",
+    terminal: "Terminais independentes",
+    terminalHint: "Usuário do host, fora do isolamento do agente",
+  },
   computerUse: {
     label: "Controle da área de trabalho",
     hint: "Visualize e controle aplicativos em {{host}}.",
@@ -521,6 +563,8 @@ export const workspace = {
         deletedLines: "{{count}} linhas removidas",
         unpushedCommit: "{{count}} commit não enviado",
         unpushedCommits: "{{count}} commits não enviados",
+        superWorkspace:
+          "As árvores de trabalho destes projetos serão removidas do disco, junto com as alterações sem commit: {{projects}}\n\nOs commits que já estão nas branches permanecem em cada repositório.",
       },
     },
     diff: {
@@ -578,6 +622,12 @@ export const workspace = {
     },
     pr: {
       actions: {
+        ready: "Marcar para revisão",
+        close: "Fechar {{noun}}",
+        confirmClose: "Fechar {{ref}} sem mesclar?",
+        confirmMerge: "Mesclar {{ref}}?",
+        readySuccess: "{{ref}} pronta para revisão",
+        closeSuccess: "{{ref}} fechada",
         viewPullRequest: "Ver",
         openOn: "Abrir no {{brand}}",
         addAllToChat: "Adicionar tudo ao chat",
@@ -610,6 +660,7 @@ export const workspace = {
         threadActions: "Ações do tópico",
       },
       states: {
+        draft: "Rascunho",
         open: "Aberto",
         merged: "Mergeada",
         closed: "Fechada",
@@ -620,6 +671,7 @@ export const workspace = {
         outdated: "Desatualizado",
       },
       errors: {
+        updateFailed: "Não foi possível atualizar a solicitação",
         statusLoadFailed: "Não foi possível carregar o status da pull request",
         activityLoadFailed: "Não foi possível carregar a atividade da pull request",
       },

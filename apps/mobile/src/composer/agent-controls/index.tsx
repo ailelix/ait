@@ -1368,13 +1368,19 @@ export const AgentControls = memo(function AgentControls({
       await gate.run(async () => {
         try {
           const target = findModelByReference(models, modelId);
+          // Reset an explicit effort when the target model does not offer it. Providers emit
+          // `thinkingOptions: []` or omit the field for models without selectable efforts.
           const resetEffort =
-            agentProvider === "codex" &&
             supportsConfigApply &&
             agent?.thinkingOptionId &&
-            target?.thinkingOptions &&
-            !target.thinkingOptions.some((option) => option.id === agent.thinkingOptionId);
-          const effort = resetEffort ? (target.defaultThinkingOptionId ?? null) : undefined;
+            target &&
+            !target.thinkingOptions?.some((option) => option.id === agent.thinkingOptionId);
+          const defaultEffort =
+            target?.defaultThinkingOptionId &&
+            target.thinkingOptions?.some((option) => option.id === target.defaultThinkingOptionId)
+              ? target.defaultThinkingOptionId
+              : null;
+          const effort = resetEffort ? defaultEffort : undefined;
           const notice =
             effort === undefined
               ? await client.setAgentModel(agentId, modelId)

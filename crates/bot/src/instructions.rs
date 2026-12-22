@@ -3,7 +3,7 @@
 use std::fmt::Write as _;
 
 use chrono::SecondsFormat;
-use domain::bot::permissions::{BotPermissions, ToolGroup};
+use domain::bot::permissions::{BotPermissions, ManageScope, ToolGroup};
 use domain::bot::{StatusLanguage, notification::Notification};
 use domain::input_envelope;
 use serde_json::Value;
@@ -80,10 +80,25 @@ You can read every conversation of this Bot from every entry point. When asked a
 started in another chat, look it up with bot_read conversations and tickets before answering. \
 Keep the current reply separate from a task's original notification destination.";
 
+const PICTURES: &str = "People can send you pictures. The source metadata of such an input \
+lists them under images as file paths on this host, in the order they were sent. When your \
+model takes pictures you also see most of them directly. When you do not see a listed \
+picture, open its path with a tool that reads images if you have one; otherwise say that you \
+cannot view it instead of guessing what it shows. An agent you start cannot see what you see: \
+when its task needs a picture, put the picture's path in its prompt. To send a picture, write \
+a Markdown image in your reply, ![description](source), where the source is one of those \
+paths or an https URL, between angle brackets when it contains a space; Telegram, Feishu, Lark \
+and QQ deliver it as a real picture, and other channels show the text.";
+
 const CONFIRMATION: &str = "Ask the user and wait for a yes before a destructive or \
 outward-facing step they did not ask for, such as cancelling or archiving agents, deleting \
 schedules, merging a pull request, sending messages outside Ait or changing production. Work the \
 user asked for, including opening a pull request for it, needs no further confirmation.";
+
+const OWN_AGENTS_ONLY: &str = "The Bot settings let you prompt and reconfigure only agents \
+started by you or by agents you started. Agents the user started are not yours to steer: \
+agent_prompt, agent_update and agent_mode_set refuse them. Read their status freely, and when \
+one of them needs input, tell the user.";
 
 const NO_AGENT_CREATION: &str = "Starting agents is turned off in the Bot settings, so \
 agent_create is not available: you cannot hand new work to an agent. Follow up on existing \
@@ -144,10 +159,16 @@ pub(crate) fn compose(memory: &str, permissions: &BotPermissions) -> String {
         PULL_REQUESTS,
         NOTIFICATIONS,
         RECALL,
+        PICTURES,
         CONFIRMATION,
     ];
     if !permissions.groups.contains(&ToolGroup::CreateAgents) {
         sections.push(NO_AGENT_CREATION);
+    }
+    if permissions.manage_scope == ManageScope::Bot
+        && permissions.groups.contains(&ToolGroup::ManageAgents)
+    {
+        sections.push(OWN_AGENTS_ONLY);
     }
     if permissions.groups.contains(&ToolGroup::CreateWorkspaces) {
         sections.push(WORKSPACES);
@@ -194,7 +215,7 @@ pub(crate) fn review(memory: &str, language: StatusLanguage) -> String {
     instructions
 }
 
-/// Describes the enabled tool groups and the modes each provider may be started in.
+/// Describe the enabled tools and the complete choices for delegation.
 fn granted(permissions: &BotPermissions) -> String {
     let groups: Vec<_> = permissions
         .groups
@@ -203,8 +224,26 @@ fn granted(permissions: &BotPermissions) -> String {
         .filter_map(|group| group.as_str().map(str::to_owned))
         .collect();
     let mut text = format!("Enabled tool groups: {}.", groups.join(", "));
-    if permissions.modes.is_empty() {
-        text.push_str(" No provider may start agents yet.");
+    if let Some(configs) = &permissions.agent_configs
+        && !configs.is_empty()
+    {
+        text.push_str(
+            " For agent_create use exactly one listed provider/model and its settings. \
+            Never combine entries. Allowed launches (JSON): ",
+        );
+        for config in configs {
+            let settings = serde_json::json!({
+                "provider":format!("{}/{}",config.provider,config.model),
+                "settings":{"modeId":config.mode_id,"thinkingOptionId":config.thinking_option_id,
+                    "features":config.feature_values}
+            });
+            let _ = write!(text, "{} ", escape(&settings.to_string()));
+        }
+    } else if permissions.modes.is_empty() {
+        text.push_str(
+            " No provider may start agents yet. Do not attempt to start an agent. \
+            Ask the owner to add an Agent configuration in Bot settings first.",
+        );
     } else {
         text.push_str(" The only mode each provider may start agents in:");
         for (provider, modes) in &permissions.modes {
@@ -213,7 +252,7 @@ fn granted(permissions: &BotPermissions) -> String {
             }
         }
     }
-    text.push_str("\nAll inputs of this Bot share one context across chats and channels. Each input includes trusted source metadata; reply to the current source. For passive group input that needs no response, end with exactly NO_REPLY and no other assistant message. Existing tasks retain their original delivery destination. Cross-chat history and tasks can be read with bot_read. Delegate long-running tasks rather than waiting for them.\n");
+    text.push_str("\nAll inputs of this Bot share one context across chats and channels. Each input includes trusted source metadata; reply to the current source. For passive group input that needs no response, end with exactly NO_REPLY and no other assistant message. Existing tasks retain their original delivery destination. Cross-chat history and tasks can be read with bot_read. Delegate long-running tasks rather than waiting for them. When the source metadata has an access field, the owner narrowed that channel: with access observe you may only use Ait tools that read, with access chat no Ait tools; if such a sender asks for more, say that the Bot owner can allow it in Ait.\n");
     text
 }
 

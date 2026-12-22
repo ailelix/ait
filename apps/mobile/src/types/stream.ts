@@ -6,6 +6,7 @@ import type {
   CompactionTimelineItem,
   JsonValue,
   ToolCallDetail,
+  MessageAuthor,
   UserMessageOrigin,
   VoiceTranscriptEntry,
   VoiceTimelineItem,
@@ -117,6 +118,7 @@ export interface UserMessageItem {
   images?: UserMessageImageAttachment[];
   imageSources?: string[];
   voiceTranscript?: VoiceTranscriptEntry[];
+  author?: MessageAuthor;
   origin?: UserMessageOrigin;
   attachments?: AgentAttachment[];
 }
@@ -132,6 +134,7 @@ export interface UserMessageInput {
   images?: UserMessageImageAttachment[];
   imageSources?: string[];
   voiceTranscript?: VoiceTranscriptEntry[];
+  author?: MessageAuthor;
   origin?: UserMessageOrigin;
   attachments?: AgentAttachment[];
 }
@@ -153,6 +156,7 @@ export function createUserMessage(input: UserMessageInput): UserMessageItem {
     ...(input.images && input.images.length > 0 ? { images: input.images } : {}),
     ...(input.imageSources?.length ? { imageSources: input.imageSources } : {}),
     ...(input.voiceTranscript?.length ? { voiceTranscript: input.voiceTranscript } : {}),
+    ...(input.author ? { author: input.author } : {}),
     ...(input.origin ? { origin: input.origin } : {}),
     ...(input.attachments && input.attachments.length > 0
       ? { attachments: input.attachments }
@@ -289,6 +293,7 @@ function produceUserMessage(
   const presentation = useIncoming ? incoming : existing;
   const merged = createUserMessage({
     ...presentation,
+    author: incoming.author ?? existing.author,
     clientMessageId: incoming.clientMessageId ?? existing.clientMessageId,
     messageId: incoming.messageId ?? existing.messageId,
     timelineCursor: incoming.timelineCursor ?? existing.timelineCursor,
@@ -303,6 +308,7 @@ function produceUserMessage(
     existing.images === merged.images &&
     existing.imageSources === merged.imageSources &&
     existing.voiceTranscript === merged.voiceTranscript &&
+    existing.author === merged.author &&
     existing.origin === merged.origin &&
     existing.attachments === merged.attachments
   ) {
@@ -962,6 +968,7 @@ function appendUserMessage(
   imageSources?: string[],
   voiceTranscript?: VoiceTranscriptEntry[],
   origin?: UserMessageOrigin,
+  author?: MessageAuthor,
 ): StreamItem[] {
   const { chunk, hasContent } = normalizeChunk(text);
   if (!hasContent && !imageSources?.length && !voiceTranscript?.length) {
@@ -978,6 +985,7 @@ function appendUserMessage(
     text: chunk,
     imageSources,
     voiceTranscript,
+    author,
     origin,
     timestamp,
   });
@@ -1689,6 +1697,7 @@ function reduceTimelineEvent(
           item.imageSources,
           item.voiceTranscript,
           item.origin,
+          item.author,
         ),
       );
     case "assistant_message":
@@ -2113,6 +2122,7 @@ function applyCanonicalUserMessageEvent(params: {
     text: normalized.chunk,
     imageSources: event.item.imageSources,
     voiceTranscript: event.item.voiceTranscript,
+    author: event.item.author,
     origin: event.item.origin,
     timestamp,
   });

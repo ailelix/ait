@@ -12,7 +12,9 @@ use crate::test_support::{Fixture, OTHER_WORKSPACE, WORKSPACE, setup};
 
 mod catalog_validation;
 mod lifecycle;
+mod load_order;
 mod permissions;
+mod pictures;
 mod webhook;
 
 #[test]
@@ -48,6 +50,30 @@ fn setup_is_idempotent_and_single_per_workspace() {
         Err(ErrorCode::BotConflict)
     );
     assert_eq!(fixture.store.catalog().unwrap().bots.len(), 1);
+}
+
+#[test]
+fn methods_match_whole_segments_under_bot() {
+    let fixture = Fixture::new();
+    let mut state = fixture.state();
+    for method in [
+        "bot.get.extra.request",
+        "bot.channel.list.extra.request",
+        "bot.webhook.message.request",
+        "bot.ticket.answer.request",
+        "botget.request",
+        "agent.get.request",
+    ] {
+        assert_eq!(
+            state.execute(method, json!({"workspaceId":WORKSPACE})),
+            Err(ErrorCode::MethodNotFound),
+            "{method}"
+        );
+    }
+    assert_eq!(
+        state.execute("bot.get", json!({"workspaceId":WORKSPACE})),
+        Ok(json!({"bot":null}))
+    );
 }
 
 #[test]
@@ -146,10 +172,12 @@ fn channel_capabilities_status_and_conversations_are_scoped_to_the_bot() {
 
 fn external(channel: ChannelId, sender: &str, message: &str) -> Incoming {
     Incoming {
+        images: Vec::new(),
         channel_id: channel,
         peer: "group".into(),
         sender: sender.into(),
         thread: Some("thread".into()),
+        root: None,
         message_id: message.into(),
         text: "hello".into(),
         reply_to: None,
@@ -204,10 +232,12 @@ fn review_input(
     workspace: &str,
 ) -> Incoming {
     Incoming {
+        images: Vec::new(),
         channel_id: channel,
         peer: "repo:5:pr:7".to_owned(),
         sender: "github-review".to_owned(),
         thread: Some("2".repeat(40)),
+        root: None,
         message_id: "github-review:stable".to_owned(),
         text: text.to_owned(),
         reply_to: None,

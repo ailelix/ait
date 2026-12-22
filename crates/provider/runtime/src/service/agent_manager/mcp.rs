@@ -7,7 +7,7 @@ use domain::agent_runtime::{PersistedAgentRuntimeRecord, StoredAgentConfig};
 use super::host_instructions::{self, HostInstructions};
 use super::{AgentManager, AgentManagerError};
 use crate::ports::mcp_scope::McpSubject;
-use crate::service::agent_mcp::Binding;
+use crate::service::agent_mcp::{AgentMcp, Binding};
 use provider_core::ports::agent_session::{AgentResumePurpose, AgentSessionSpec};
 
 /// What one session's launch layers over the Agent's durable configuration.
@@ -40,7 +40,109 @@ impl LaunchOverlay {
     }
 }
 
+fn public_agent(record: &PersistedAgentRuntimeRecord) -> bool {
+    !record.internal
+        && record.owner.is_none()
+        && record.archived_at.is_none()
+        && record.observation.is_none()
+}
+
 impl AgentManager {
+    pub(crate) fn share_binding(&self) -> Option<&AgentMcp> {
+        self.mcp.as_ref()
+    }
+
+    pub(crate) fn supports_shared_input(&self, provider: &str) -> bool {
+        self.mcp.is_some()
+            && self
+                .clients
+                .get(provider)
+                .is_some_and(|client| client.supports_mcp_isolation())
+    }
+
+    /// An owner session may predate its share. Reopen only an idle, resumable session
+    /// and verify the actual binding. Never deliver to the old process on failure.
+    pub(super) async fn prepare_shared_input(
+        &mut self,
+        record: &PersistedAgentRuntimeRecord,
+        grant: model::share::VisitorGrant,
+    ) -> Result<(), model::ErrorCode> {
+        let id = &record.id;
+        if !self.admits_writer(record, grant) || record.persistence.is_none() {
+            return Err(model::ErrorCode::Forbidden);
+        }
+        if self.active_turn(id).is_some()
+            || self.has_pending_input(id)?
+            || self.live.get(id).is_some_and(|live| live.exclusive)
+        {
+            return Err(model::ErrorCode::CatalogBusy);
+        }
+        if !self.stripped(id) {
+            self.close(id)
+                .await
+                .map_err(|_| model::ErrorCode::Forbidden)?;
+            self.resume(id)
+                .await
+                .map_err(|_| model::ErrorCode::Forbidden)?;
+        }
+        if !self.stripped(id) || !self.admits_writer(record, grant) {
+            return Err(model::ErrorCode::Forbidden);
+        }
+        Ok(())
+    }
+
+    fn stripped(&self, id: &str) -> bool {
+        self.live
+            .get(id)
+            .is_some_and(|live| matches!(live.overlay.mcp, Some(Binding::Conversation)))
+    }
+
+    fn admits_writer(
+        &self,
+        record: &PersistedAgentRuntimeRecord,
+        grant: model::share::VisitorGrant,
+    ) -> bool {
+        public_agent(record)
+            && !record.labels.contains_key(domain::bot::BOT_SCOPE_LABEL)
+            && self.supports_shared_input(&record.provider)
+            && self
+                .share_binding()
+                .and_then(AgentMcp::shares)
+                .is_some_and(|book| book.writable(&record.id, Some(grant)))
+    }
+
+    /// Whole-Host operators use the existing owner session, including after queue recovery.
+    pub(super) fn allows_host_input(
+        &self,
+        record: &PersistedAgentRuntimeRecord,
+        author: &model::share::GuestAuthor,
+    ) -> bool {
+        public_agent(record)
+            && self
+                .share_binding()
+                .and_then(AgentMcp::shares)
+                .is_some_and(|book| book.allows_host_input(author))
+    }
+
+    /// Check the live credential again at native input, including after durable queue recovery.
+    pub(super) fn guest_input_allowed(
+        &self,
+        record: &PersistedAgentRuntimeRecord,
+        author: &model::share::GuestAuthor,
+    ) -> bool {
+        if record
+            .labels
+            .contains_key(crate::service::agent_mcp::GUEST_SHARE_LABEL)
+        {
+            return self
+                .live
+                .get(&record.id)
+                .is_some_and(|live| matches!(live.overlay.mcp, Some(Binding::Strip)));
+        }
+        self.allows_host_input(record, author)
+            || (self.stripped(&record.id) && self.admits_writer(record, author.grant))
+    }
+
     /// Bind the daemon MCP for an interactive session; guest-created Agents are stripped.
     ///
     /// The daemon MCP reaches every Workspace on this Host, so an Agent labelled with
@@ -139,9 +241,14 @@ impl AgentManager {
         let Some(mut agent) = self.live.remove(agent_id) else {
             return;
         };
+        let had_steers = !agent.pending_steers.is_empty();
+        agent.pending_steers.clear();
         super::ledger::interrupt(&mut agent);
         if agent.overlay.holds_scoped_credential() {
             self.release_mcp(agent_id);
+        }
+        if had_steers {
+            self.publish_queue_updated(agent_id);
         }
     }
 

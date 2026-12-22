@@ -128,10 +128,12 @@ import {
 import { resolveExplorerSidebarPresentation } from "@/workspace-tabs/explorer-sidebar";
 import { BottomSheetModalProvider } from "@gorhom/bottom-sheet";
 import { PortalProvider } from "@gorhom/portal";
+import { PortalProvider as TeleportProvider } from "react-native-teleport";
 import type * as Notifications from "expo-notifications";
 import { Stack, useNavigationContainerRef, usePathname, useRouter } from "expo-router";
 import {
   createContext,
+  Fragment,
   type ReactNode,
   useCallback,
   useContext,
@@ -905,10 +907,14 @@ function RootStack() {
         <Stack.Screen name="settings/[section]" />
         <Stack.Screen name="new" />
         <Stack.Screen name="open-project" />
-        <Stack.Screen name="sessions" />
-        <Stack.Screen name="schedules" />
-        <Stack.Screen name="tasks" />
-        <Stack.Screen name="bots" />
+        {/* Overview pages opened from the sidebar, status bar and command center: one copy
+            each, so opening one again brings the existing screen forward instead of pushing a
+            fresh one that mounts and loads from scratch. */}
+        <Stack.Screen name="sessions" dangerouslySingular />
+        <Stack.Screen name="schedules" dangerouslySingular />
+        <Stack.Screen name="tasks" dangerouslySingular />
+        <Stack.Screen name="bots" dangerouslySingular />
+        <Stack.Screen name="shared" dangerouslySingular />
       </Stack.Protected>
       <Stack.Screen name="h/[serverId]" />
       <Stack.Screen name="settings/hosts/[serverId]/index" />
@@ -961,6 +967,9 @@ function RuntimeProviders({ children }: { children: ReactNode }) {
   );
 }
 
+// Native views such as a live WebView need to move without remounting in React.
+const NativeViewPortalProvider = isNative ? TeleportProvider : Fragment;
+
 // PortalProvider must stay inside normal app-wide context providers.
 // `@gorhom/portal` renders portaled children at the host's location in the
 // tree, so any context a portaled sheet might consume (QueryClient, theme,
@@ -974,9 +983,11 @@ function RootProviders({ children }: { children: ReactNode }) {
         <KeyboardProvider>
           <KeyboardShiftProvider>
             <ToastProvider>
-              <PortalProvider>
-                <BottomSheetModalProvider>{children}</BottomSheetModalProvider>
-              </PortalProvider>
+              <NativeViewPortalProvider>
+                <PortalProvider>
+                  <BottomSheetModalProvider>{children}</BottomSheetModalProvider>
+                </PortalProvider>
+              </NativeViewPortalProvider>
             </ToastProvider>
           </KeyboardShiftProvider>
         </KeyboardProvider>

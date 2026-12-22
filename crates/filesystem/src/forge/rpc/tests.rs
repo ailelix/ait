@@ -3,13 +3,20 @@ use serde_json::{Value, json};
 
 mod failures;
 
-use super::execute;
+use model::methods::Method;
+
 use crate::forge::ports::{
     ChangeRequestDiffStat, CheckDetails, ForgeAuthState, ForgeRuntime, ForgeRuntimeError,
-    ForgeSearch, ForgeSearchItem, ForgeSearchKind, ForgeSearchStates, PullRequestCreated,
-    PullRequestMergeMethod, PullRequestStatus, PullRequestStatusRead, PullRequestTimeline,
-    PullRequestTimelineItem, TimelineReviewState,
+    ForgeSearch, ForgeSearchItem, ForgeSearchKind, ForgeSearchStates, PullRequestAction,
+    PullRequestCreated, PullRequestMergeMethod, PullRequestStatus, PullRequestStatusRead,
+    PullRequestTimeline, PullRequestTimelineItem, TimelineReviewState,
 };
+use crate::support::error::ErrorCode;
+
+/// Route a full method name, as the forge dispatcher matches from the root segment.
+fn execute(forge: &Forge, method: &str, params: Value) -> Result<Value, ErrorCode> {
+    super::execute(forge, &Method::from(method), params)
+}
 use crate::forge::service::Forge;
 
 #[test]
@@ -92,6 +99,7 @@ impl ForgeRuntime for FakeForge {
                     deletions: 3,
                     changed_files: 2,
                 }),
+                is_draft: Some(false),
             }],
             auth_state: ForgeAuthState::Authenticated,
         })
@@ -141,11 +149,21 @@ impl ForgeRuntime for FakeForge {
         })
     }
 
-    fn merge_current_pull_request(
+    fn update_current_pull_request(
         &self,
-        _cwd: &str,
-        _merge_method: PullRequestMergeMethod,
+        cwd: &str,
+        expected_url: Option<&str>,
+        action: PullRequestAction,
     ) -> Result<(), ForgeRuntimeError> {
+        assert_eq!(cwd, "/repo");
+        match action {
+            PullRequestAction::Merge(method) => {
+                assert_eq!(method, PullRequestMergeMethod::Squash);
+                assert_eq!(expected_url, None);
+            }
+            PullRequestAction::Ready => assert_eq!(expected_url, Some("https://example/pull/1")),
+            PullRequestAction::Close => assert_eq!(expected_url, Some("https://example/pull/2")),
+        }
         Ok(())
     }
 
@@ -238,6 +256,7 @@ fn projects_neutral_and_github_search_shapes() {
     assert_eq!(neutral["items"][0]["additions"], 12);
     assert_eq!(neutral["items"][0]["deletions"], 3);
     assert_eq!(neutral["items"][0]["changedFiles"], 2);
+    assert_eq!(neutral["items"][0]["isDraft"], false);
     assert_eq!(neutral["authState"], "authenticated");
     assert_eq!(neutral["items"][0]["state"], "open");
     let any_state = execute(
@@ -275,6 +294,16 @@ fn serves_pr_mutations_status_timeline_and_check_details() {
     )
     .unwrap();
     assert_eq!(merged["success"], true);
+    for (action, number) in [("ready", 1), ("close", 2)] {
+        let url = format!("https://example/pull/{number}");
+        let updated = execute(
+            &forge(),
+            "checkout.pr.update.request",
+            json!({"cwd":"/repo","action":action,"expectedUrl":url}),
+        )
+        .unwrap();
+        assert_eq!(updated, json!({"cwd":"/repo","success":true,"error":null}));
+    }
     let auto = execute(
         &forge(),
         "checkout.forge.set_auto_merge.request",

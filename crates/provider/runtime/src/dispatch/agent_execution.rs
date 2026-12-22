@@ -1,47 +1,51 @@
 /// Client methods implemented by this component; consumed by capability discovery.
 pub(crate) const METHODS: &[MethodSpec] = &[
-    MethodSpec::request("agent.create.request"),
-    MethodSpec::request("agent.resume.request"),
-    MethodSpec::request("agent.message.send.request"),
-    MethodSpec::request("agent.cancel.request"),
-    MethodSpec::request("agent.finish.wait.request"),
-    MethodSpec::request("agent.model.set.request"),
-    MethodSpec::request("agent.model_preset.select.request"),
-    MethodSpec::request("agent.model_preset.context.request"),
-    MethodSpec::request("agent.thinking.set.request"),
-    MethodSpec::request("agent.config.apply.request"),
-    MethodSpec::request("provider.sessions.recent.list.request"),
-    MethodSpec::request("provider.sessions.preview.get.request"),
-    MethodSpec::request("agent.import.request"),
-    MethodSpec::request("agent.refresh.request"),
-    MethodSpec::request("agent.fork_context.request"),
-    MethodSpec::request("agent.context.compact.request"),
-    MethodSpec::request("agent.rewind.request"),
-    MethodSpec::request("agent.commands.list.request"),
-    MethodSpec::request("agent.commands.list.v2.request"),
-    MethodSpec::request("agent.mode.set.request"),
-    MethodSpec::request("agent.feature.set.request"),
-    MethodSpec::request("agent.permission.resolve.request"),
-    MethodSpec::request("agent.provider_subagents.list.request"),
-    MethodSpec::request("agent.subagents.list.request"),
-    MethodSpec::request("agent.subagents.guide.request"),
-    MethodSpec::request("agent.subagents.stop.request"),
-    MethodSpec::request("agent.provider_subagents.timeline.get.request"),
-    MethodSpec::request("provider.diagnostic.request"),
-    MethodSpec::request("provider.mcp.list.request"),
-    MethodSpec::request("provider.presets.describe.request"),
-    MethodSpec::request("provider.presets.list.request"),
-    MethodSpec::request("provider.presets.save.request"),
-    MethodSpec::request("provider.presets.delete.request"),
-    MethodSpec::request("provider.usage.ledger.request"),
-    MethodSpec::request("agent.side_question.ask.request"),
-    MethodSpec::request("agent.side_question.cancel.request"),
-    MethodSpec::request("agent.side_question.history.request"),
-    MethodSpec::request("agent.side_question.transfer.request"),
+    MethodSpec::request("agent.create.request").write(GuestTarget::AgentCreate),
+    MethodSpec::request("agent.resume.request").write(GuestTarget::Legacy),
+    MethodSpec::request("agent.message.send.request").write(GuestTarget::Send),
+    MethodSpec::request("agent.queue.update.request").write(GuestTarget::AgentDrive),
+    MethodSpec::request("agent.cancel.request").write(GuestTarget::AgentDrive),
+    MethodSpec::request("agent.statistics.get.request").read(GuestTarget::Agent),
+    MethodSpec::request("agent.finish.wait.request").read(GuestTarget::Agent),
+    MethodSpec::request("agent.model.set.request").write(GuestTarget::AgentDrive),
+    MethodSpec::request("agent.model_preset.select.request").write(GuestTarget::Legacy),
+    MethodSpec::request("agent.model_preset.context.request").read(GuestTarget::Legacy),
+    MethodSpec::request("agent.thinking.set.request").write(GuestTarget::AgentDrive),
+    MethodSpec::request("agent.config.apply.request").write(GuestTarget::Legacy),
+    MethodSpec::request("provider.sessions.recent.list.request").read(GuestTarget::Legacy),
+    MethodSpec::request("provider.sessions.preview.get.request").read(GuestTarget::Legacy),
+    MethodSpec::request("agent.import.request").write(GuestTarget::Legacy),
+    MethodSpec::request("agent.refresh.request").write(GuestTarget::Legacy),
+    MethodSpec::request("agent.fork_context.request").write(GuestTarget::Legacy),
+    MethodSpec::request("agent.context.compact.request").write(GuestTarget::AgentDrive),
+    MethodSpec::request("agent.rewind.request").write(GuestTarget::AgentDrive),
+    MethodSpec::request("agent.commands.list.request").read(GuestTarget::AgentCommands),
+    MethodSpec::request("agent.commands.list.v2.request").read(GuestTarget::AgentCommands),
+    MethodSpec::request("agent.mode.set.request").write(GuestTarget::AgentDrive),
+    MethodSpec::request("agent.feature.set.request").write(GuestTarget::AgentDrive),
+    MethodSpec::request("agent.permission.resolve.request").write(GuestTarget::Approve),
+    MethodSpec::request("agent.provider_subagents.list.request").read(GuestTarget::ParentAgent),
+    MethodSpec::request("agent.subagents.list.request").read(GuestTarget::Legacy),
+    MethodSpec::request("agent.subagents.guide.request").write(GuestTarget::ParentAgentDrive),
+    MethodSpec::request("agent.subagents.stop.request").write(GuestTarget::ParentAgentDrive),
+    MethodSpec::request("agent.provider_subagents.timeline.get.request")
+        .read(GuestTarget::ParentAgent),
+    MethodSpec::request("provider.connection.request").read(GuestTarget::Legacy),
+    MethodSpec::request("provider.diagnostic.request").read(GuestTarget::Legacy),
+    MethodSpec::request("provider.mcp.list.request").read(GuestTarget::Legacy),
+    MethodSpec::request("provider.presets.describe.request").read(GuestTarget::Legacy),
+    MethodSpec::request("provider.presets.list.request").read(GuestTarget::Legacy),
+    MethodSpec::request("provider.presets.save.request").write(GuestTarget::Legacy),
+    MethodSpec::request("provider.presets.delete.request").write(GuestTarget::Legacy),
+    MethodSpec::request("provider.usage.ledger.request").read(GuestTarget::Legacy),
+    MethodSpec::request("agent.side_question.ask.request").write(GuestTarget::AgentDrive),
+    MethodSpec::request("agent.side_question.cancel.request").write(GuestTarget::AgentDrive),
+    MethodSpec::request("agent.side_question.history.request").read(GuestTarget::Agent),
+    MethodSpec::request("agent.side_question.transfer.request").write(GuestTarget::Agent),
 ];
 
 use model::ErrorCode;
-use model::methods::MethodSpec;
+use model::methods::{GuestTarget, MethodSpec};
 use serde_json::Value;
 use tokio_util::task::task_tracker::TaskTrackerToken;
 use tracing::Instrument;
@@ -49,14 +53,15 @@ use tracing::Instrument;
 use crate::dispatch::State as Shared;
 use crate::service::agent_execution::{AdmittedResponse, AgentExecution};
 use model::Context;
+use model::methods::Method;
 use model::outbound::{Outbound, QueueError};
 
 /// Admit ordered native work without holding the connection's capability worker.
 /// Response ownership and task tracking remain bounded until delivery.
 /// # Errors
 /// Returns delivery failure; admission and execution errors use the original request ID.
-pub(super) fn request(context: Context<'_>, state: &Shared) -> Result<(), QueueError> {
-    respond_admitted(context, state, AgentExecution::admit_request, ())
+pub(super) fn request(method: &Method, context: Context, state: &Shared) -> Result<(), QueueError> {
+    respond_admitted(method, context, state, AgentExecution::admit_request, ())
 }
 
 /// Admit ordered native work like [`request`], then apply `project` to a successful result
@@ -64,11 +69,13 @@ pub(super) fn request(context: Context<'_>, state: &Shared) -> Result<(), QueueE
 /// # Errors
 /// Returns delivery failure; admission and execution errors use the original request ID.
 pub(super) fn request_projected(
-    context: Context<'_>,
+    method: &Method,
+    context: Context,
     state: &Shared,
     project: fn(&mut Value),
 ) -> Result<(), QueueError> {
     respond_projected(
+        method,
         context,
         state,
         AgentExecution::admit_request,
@@ -81,7 +88,8 @@ pub(super) fn request_projected(
 /// tracked task so the connection's capability worker is never held.
 ///
 /// # Arguments
-/// * `context` - Pending request whose method and parameters are admitted.
+/// * `method` - Method admitted by name on the executor.
+/// * `context` - Pending request whose parameters are admitted.
 /// * `state` - Shared admission, cancellation, task tracking and the installed executor.
 /// * `admit` - Executor lane that reserves a bounded response slot for the request.
 /// * `retained` - Guard kept alive until the response is delivered, such as an operation
@@ -90,17 +98,19 @@ pub(super) fn request_projected(
 /// # Errors
 /// Returns delivery failure; admission and execution errors use the original request ID.
 pub(crate) fn respond_admitted<R: Send + 'static>(
-    context: Context<'_>,
+    method: &Method,
+    context: Context,
     state: &Shared,
     admit: fn(&AgentExecution, &str, Value) -> Result<AdmittedResponse, crate::rpc::ErrorCode>,
     retained: R,
 ) -> Result<(), QueueError> {
-    respond_projected(context, state, admit, None, retained)
+    respond_projected(method, context, state, admit, None, retained)
 }
 
 /// [`respond_admitted`] that applies `project`, when given, to a successful result before delivery.
 fn respond_projected<R: Send + 'static>(
-    context: Context<'_>,
+    method: &Method,
+    context: Context,
     state: &Shared,
     admit: fn(&AgentExecution, &str, Value) -> Result<AdmittedResponse, crate::rpc::ErrorCode>,
     project: Option<fn(&mut Value)>,
@@ -113,10 +123,11 @@ fn respond_projected<R: Send + 'static>(
     if state.cancellation.is_cancelled() {
         return context.respond(Err(ErrorCode::ServerDraining));
     }
-    let Some(execution) = &state.agent_execution else {
-        return context.respond(Err(ErrorCode::UnsupportedCapability));
-    };
-    let mut response = match admit(execution, &context.request.method, context.request.params) {
+    let mut response = match admit(
+        &state.agent_execution,
+        method.as_str(),
+        context.request.params,
+    ) {
         Ok(response) => response,
         Err(error) => {
             return context
@@ -124,7 +135,7 @@ fn respond_projected<R: Send + 'static>(
                 .respond(context.request.id, Err(error.into()));
         }
     };
-    let outbound = context.outbound.clone();
+    let outbound = context.outbound;
     let request_id = context.request.id;
     // Admission happens before spawn, and the response owner retains its permit until
     // outbound delivery. Dropping the socket cannot cancel accepted work, such as a catalog
@@ -159,8 +170,6 @@ pub(crate) fn wait(
     let permit = state.execution_waits.clone().try_acquire_owned();
     let error = if state.cancellation.is_cancelled() {
         Some(ErrorCode::ServerDraining)
-    } else if state.agent_execution.is_none() {
-        Some(ErrorCode::UnsupportedCapability)
     } else if permit.is_err() {
         Some(ErrorCode::ResourceExhausted)
     } else {
@@ -169,10 +178,7 @@ pub(crate) fn wait(
     if let Some(code) = error {
         return outbound.respond(request_id, Err(code));
     }
-    let execution = state
-        .agent_execution
-        .clone()
-        .expect("installed execution checked above");
+    let execution = state.agent_execution.clone();
     let outbound = outbound.clone();
     let cancellation = state.cancellation.clone();
     state.tasks.spawn(
@@ -210,11 +216,8 @@ pub(crate) async fn compact(params: Value, state: &Shared) -> Result<Value, Erro
     {
         return Err(ErrorCode::InvalidMessage);
     }
-    let source = state
+    let summary = state
         .summary_source
-        .as_ref()
-        .ok_or(ErrorCode::UnsupportedCapability)?;
-    let summary = source
         .generate(domain::summary::SummaryRequest {
             kind: domain::summary::SummaryKind::ChatHistory,
             cwd: request.cwd,
@@ -231,21 +234,20 @@ pub(crate) async fn compact(params: Value, state: &Shared) -> Result<Value, Erro
     Ok(serde_json::json!({"summary":summary["summary"]}))
 }
 
-/// Execute `method` on the installed native executor while tracking it for shutdown.
+/// Execute `method` on the native executor while tracking it for shutdown.
 /// # Errors
-/// Returns `UnsupportedCapability` without an executor, `ServerDraining` after shutdown
-/// begins, or the executor's failure.
+/// Returns `ServerDraining` after shutdown begins, or the executor's failure.
 pub(crate) async fn dispatch(
     method: &str,
     params: Value,
     state: &Shared,
 ) -> Result<Value, ErrorCode> {
-    let execution = state
-        .agent_execution
-        .as_ref()
-        .ok_or(ErrorCode::UnsupportedCapability)?;
     let tracking = track(state)?;
-    let result = execution.execute(method, params).await.map_err(Into::into);
+    let result = state
+        .agent_execution
+        .execute(method, params)
+        .await
+        .map_err(Into::into);
     drop(tracking);
     result
 }

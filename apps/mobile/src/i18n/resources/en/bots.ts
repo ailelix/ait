@@ -1,43 +1,78 @@
 export const bots = {
   modeCapWarning:
     "Modes that let agents run commands also let them read this computer's Ait credentials and bypass the Bot's Ait limits. Allow them only for work you would let an agent do unattended.",
-  commandReachWarning:
-    "The Bot can prompt and reconfigure every agent in this workspace, including ones you started. Those agents keep their own permissions, so a prompt from the Bot can reach capabilities beyond the Bot's own limits.",
   terminalsWarning:
     "Terminals run commands on this computer, so they can read its Ait credentials and bypass the Bot's Ait limits. Enable them only for work you would let an agent do unattended.",
-  noteInstructionsInInput:
-    "This provider does not support an updatable system prompt, so the Bot's built-in instructions and memory are added to the conversation input.",
-  noteNoReadOnlyMode:
-    "This provider has no read-only mode, so the Bot runs in its default mode. Writes that need approval are denied automatically, but actions the provider allows without approval are not blocked, including reading this computer's Ait credentials and bypassing the Bot's Ait limits.",
-  noteToolsNeedApproval:
-    "This provider cannot pre-approve Ait tools, so Ait tool calls that need approval are denied automatically. The Bot may only be able to chat, not start or manage agents.",
   noteNoAitTools: "This provider does not support Ait tool connections, so the Bot can only chat.",
   permissions: "Permissions",
   permissionsHint: "Permission changes take effect on the Bot's next turn.",
-  groupObserve: "Observe (always on): view agents, activity and providers",
-  groupAgents: "Agents: create agents and prompt or reconfigure them",
-  groupCreateAgents: "Create agents: start new agents for tasks",
-  groupManageAgents: "Manage agents: prompt and reconfigure agents",
-  groupCreateWorkspaces: "Create workspaces: new worktree workspaces in this project",
-  createWorkspacesHint:
-    "The Bot can give separate or parallel work its own branch and checkout, then start agents there. It can't create workspaces in other projects.",
+  groupObserve: "View agents, schedules and providers, and edit the notepad",
+  sectionAutomation: "Workspaces and automation",
+  modeCap: "Agents the Bot can start",
+  agentEmpty: "The list is empty. Add a session configuration to let the Bot start an agent.",
+  agentAdd: "Add agent",
+  agentEdit: "Edit",
+  agentRemove: "Remove",
+  agentDuplicate: "This configuration is already listed.",
+  agentUnavailable: "The model or permission mode is unavailable.",
+  agentUpgrade: "Upgrade the Host to configure individual agents.",
+  agentLegacy:
+    "Legacy permissions allow any model from these providers. Adding the first configuration replaces all legacy permissions below.",
+  agentClearLegacy: "Clear legacy permissions",
+  modeNotAllowed: "Don't use",
+  levelTitle: "What the Bot can do",
+  level: {
+    observe: "Observe",
+    assistant: "Assistant",
+    manager: "Manager",
+    custom: "Custom",
+  },
+  levelSummary: {
+    observe: "Answers questions about agents and schedules. Changes nothing.",
+    assistant:
+      "Starts and stops agents, prompts the ones it started, and manages schedules. Can't create worktrees, run scripts or use terminals.",
+    manager:
+      "Also prompts agents you started, creates worktrees in this project and runs workspace scripts. Terminals stay off.",
+    custom: "Choose each permission below.",
+  },
+  channelAccess: {
+    title: "Permissions",
+    option: {
+      same: "Same as Ait",
+      observe: "View only",
+      chat: "Chat only",
+    },
+    summary: {
+      same: "Anyone who can message this account gets everything the Bot is allowed in Ait.",
+      observe:
+        "Senders can ask about agents, schedules and tickets; the Bot changes nothing for them.",
+      chat: "Senders can only talk with the Bot; it uses no Ait tools for them.",
+    },
+  },
+  manageScope: {
+    off: "Off",
+    bot: "Only agents the Bot started",
+    all: "All agents",
+  },
+  alwaysAllowed: "Always on",
+  highRisk: "High risk",
+  commandRiskHint:
+    "Runs commands on this computer, which can read Ait credentials and bypass the Bot's limits.",
+  commandReachHint: "Also reaches agents you started yourself. They keep their own permissions.",
+  unattendedModeHint: "Runs commands without asking, so these agents can bypass the Bot's limits.",
+  agentModeFor: "Mode for {{provider}} agents",
+  providerUnavailableHint: "Unavailable. Choose Don't use to remove it.",
+  noProviders: "No provider is ready yet.",
+  groupAgents: "Create, prompt and configure agents",
+  groupCreateAgents: "Create agents",
+  groupManageAgents: "Prompt and configure agents",
+  groupCreateWorkspaces: "Create worktrees in this project",
   sectionAgents: "Agents",
-  sectionWorkspaces: "Workspaces",
-  sectionAutomation: "Automation",
-  groupStop: "Stop: cancel and stop agents",
-  groupSchedules: "Schedules: create and manage schedules",
-  groupScripts: "Scripts: run workspace scripts",
-  groupTerminals: "Terminals: create terminals and type into them",
-  permissionRiskHint: "Can run commands.",
-  modeCap: "Default agent mode",
-  modeNotAllowed: "Not allowed",
-  modeCapHint:
-    "Choose the mode of the agents the Bot starts for each provider. The Bot can only use this mode; choose Not allowed to stop it using a provider.",
-  providerUnavailable: "{{provider}} (unavailable)",
-  readOnlyHint:
-    "The Bot runs in the strictest mode its provider offers (for Claude, the default mode, where your own allow rules still apply) and leaves changes to the agents it starts.",
+  groupStop: "Cancel and stop agents",
+  groupSchedules: "Create and manage schedules",
+  groupScripts: "Run workspace scripts",
+  groupTerminals: "Create and type into terminals",
   title: "Bot",
-  chat: "Chat",
   settings: "Settings",
   provider: "Provider",
   model: "Model",
@@ -45,8 +80,7 @@ export const bots = {
   thinking: "Reasoning",
   defaultOption: "Provider default",
   save: "Save",
-  setupTitle: "Set up the workspace Bot",
-  setupHint: "The Bot manages this workspace and keeps running after you close this tab.",
+  enable: "Enable Bot",
   setup: "Set up Bot",
   clearMemory: "Clear saved memory",
   notConfigured: "This workspace has no Bot yet. Only the host owner can set one up.",
@@ -59,8 +93,6 @@ export const bots = {
   conversation: "Conversation",
   conversationOwner: "Ait (you)",
   conversationOtherChannel: "Other channel",
-  conversationReadOnly:
-    "Read-only: this conversation happens in {{channel}}. Only your Ait conversation takes messages here.",
   session: "Bot session",
   reset: "Reset conversation",
   resetSharedConfirm:
@@ -69,22 +101,22 @@ export const bots = {
     "Reset this conversation? Existing messages will be kept and the latest Bot settings will take effect.",
   configurationHint: "Model changes take effect after you reset the Bot conversation.",
   memory: "Memory",
-  memoryHint:
-    "Preferences the Bot reads before every reply, such as PR title language or reply style.",
   saveMemory: "Save memory",
   memoryConflict: "The memory changed elsewhere. Reload it before saving again.",
   resumeToEdit: "Resume the Bot to make changes.",
   reload: "Reload",
-  pause: "Pause",
   remove: "Remove Bot",
   removeConfirm:
     "Remove this Bot? Its conversation history will no longer be visible, its memory is kept, and Telegram and Feishu connections will be disconnected.",
   paused: "Paused",
-  resume: "Resume",
   directoryMissing:
     "The workspace directory is missing, so the Bot is paused. Restore the directory, then resume.",
   requestFailed: "Request failed",
   tooLong: "Messages must be at most 16 KiB.",
+  tooManyPictures: "A message can carry at most 8 pictures. Remove some and send again.",
+  picturesTooLarge:
+    "Each picture must be at most 10 MiB and 80 megapixels, and all of them together at most 40 MiB. Send smaller or fewer pictures.",
+  picturesOnly: "Bots accept only pictures.",
   memoryTooLong: "Memory must be at most 32 KiB.",
   channels: "Channels",
   githubChannel: {
@@ -182,7 +214,6 @@ export const bots = {
   receptionMentions: "Mentions only",
   receptionAll: "All messages",
   receptionDirect: "On",
-  chatDisabledHint: "Messages from this chat are ignored.",
   chatReception: "Chat reception",
   chatReceptionHint:
     "Each chat has its own reception settings. Chats connected to this Bot share its conversation.",
@@ -191,7 +222,6 @@ export const bots = {
   directChat: "Direct message",
   listenAllPermissions:
     "Requires {{platform}} permission to receive group messages from users and bots.",
-  mentionsOnly: "Only messages that mention the Bot are processed.",
   noReplyNeeded: "No reply needed.",
   channelEnabled: "Enabled",
   channelConnected: "Connected",
@@ -335,7 +365,7 @@ export const bots = {
     wakeScopeOwn: "Its own work (default)",
     wakeScopeAll: "Everything in this workspace",
     wakeScopeHint:
-      "Its own work covers the agents and schedules the Bot started. Everything also lets any other agent, schedule or terminal event in this workspace start a Bot turn, which uses more model calls.",
+      "Own work covers agents and schedules started by the Bot. All notifications can increase model usage.",
     recent: "Recent notifications",
     empty: "No notifications yet.",
     state: {
@@ -462,11 +492,13 @@ export const bots = {
     cancelled: "Cancelled",
   },
   directory: {
+    openChat: "Open Bot chat",
+    openSettings: "Bot settings",
     pageDescription:
       "Hand chat messages to an agent. Each Bot belongs to one workspace and uses one model.",
     title: "Bots",
     empty: "No Bots yet",
-    emptyDescription: "Open a workspace and add a Bot tab to set one up.",
+    emptyDescription: "Turn on Bot in Workspace settings.",
     active: "Active",
     directoryMissing: "Directory missing",
     open: "Open the Bot in {{workspace}}",

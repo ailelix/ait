@@ -5,7 +5,7 @@ use std::collections::BTreeSet;
 use serde::{Deserialize, Serialize};
 
 use self::notification::Wake;
-use self::permissions::BotPermissions;
+use self::permissions::{BotPermissions, ChannelAccess};
 
 use crate::{BotId, BotTurnId, ChannelId, ConversationId};
 
@@ -110,7 +110,7 @@ pub struct Bot {
     /// UTC creation timestamp.
     pub created_at: String,
     /// User-configured MCP tool groups and per-provider mode cap.
-    #[serde(default)]
+    #[serde(default = "BotPermissions::legacy")]
     pub permissions: BotPermissions,
     /// Unarchived worktree Workspaces this Bot created; Agents working there stay in its scope.
     #[serde(default)]
@@ -282,6 +282,9 @@ pub struct Channel {
     /// Deleted channels retain their routing identity for historical receipts.
     #[serde(default)]
     pub deleted: bool,
+    /// How much of the Bot's permissions this Channel's turns may use; absent reads as `Same`.
+    #[serde(default, skip_serializing_if = "ChannelAccess::is_same")]
+    pub access: ChannelAccess,
 }
 
 /// Scope verified by Provider before every private execution operation.
@@ -450,6 +453,16 @@ pub struct TurnMessage {
     pub status: TurnMessageStatus,
 }
 
+/// A picture attached to a Bot input, stored as a file in the Host's provider image directory.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct TurnImage {
+    /// Absolute path of the stored file, named by the SHA-256 of its bytes.
+    pub path: String,
+    /// Media type decided from the file's leading bytes.
+    pub mime_type: String,
+}
+
 /// Durable, idempotent user input and its final reply.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -464,8 +477,11 @@ pub struct Turn {
     pub sequence: u64,
     /// Conversation generation owning this input.
     pub generation: u64,
-    /// Original input text.
+    /// Original input text; may be empty when the input has pictures.
     pub text: String,
+    /// Pictures sent with the input, in the sender's order.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub images: Vec<TurnImage>,
     /// Durable Bot-wide admission order; absent on legacy receipts.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bot_sequence: Option<u64>,

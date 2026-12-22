@@ -143,14 +143,15 @@ describe("WorkspaceMetaRow", () => {
     mount({ prHint: pr });
     const link = screen.getByLabelText("Pull request #42");
     expect(screen.getByTestId("pr-state-open")).toBeTruthy();
-    fireEvent.mouseEnter(link);
+    fireEvent.pointerEnter(link, { pointerType: "mouse" });
     expect(screen.getByTestId("external-link-icon")).toBeTruthy();
     expect(screen.queryByTestId("pr-state-open")).toBeNull();
-    fireEvent.mouseLeave(link);
+    fireEvent.pointerLeave(link, { pointerType: "mouse" });
     expect(screen.getByTestId("pr-state-open")).toBeTruthy();
   });
 
   it.each([
+    ["draft", "42 Draft"],
     ["merged", "42 Merged"],
     ["closed", "42 Closed"],
   ] as const)("says when the pull request is %s", (state, text) => {
@@ -160,6 +161,12 @@ describe("WorkspaceMetaRow", () => {
 });
 
 describe("checks on the meta row", () => {
+  it("identifies checks that need manual action", () => {
+    const manual = { ...check("pending"), traits: ["manual", "action_required"] };
+    mount({ prHint: { ...pr, checks: [manual, check("pending")] } });
+    expect(screen.getByLabelText("Action required: 1").textContent).toBe("Action required: 1");
+  });
+
   it.each([
     ["passed", [check("success"), check("skipped")], "Checks passed"],
     ["failed", [check("success"), check("failure"), check("pending")], "Checks failed"],

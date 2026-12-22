@@ -4,6 +4,7 @@
 use bot::mcp::CallerKind;
 use bot::recall::{Origin, Read, Reader, Sight, Viewer};
 use model::ErrorCode;
+use model::methods::Method;
 use serde_json::{Value, json};
 
 use crate::Shared;
@@ -80,7 +81,7 @@ pub(super) async fn execute(
         ),
         _ => return Err(ErrorCode::Forbidden.into()),
     };
-    let bots = state.bot.bots.as_ref().ok_or(ErrorCode::BotNotFound)?;
+    let bots = &state.bot.bots;
     let resource = arguments["resource"]
         .as_str()
         .unwrap_or("ticket")
@@ -127,7 +128,7 @@ fn count(value: &Value) -> Result<Option<usize>, ErrorCode> {
 async fn agent(state: &Shared, scope: &Scope, id: &str) -> Result<Option<Value>, ErrorCode> {
     let mut found = rpc::execute(
         state,
-        "agent.get.request",
+        Method::from("agent.get.request"),
         json!({"agentId":id,"publicOnly":true}),
     )
     .await?;
@@ -150,7 +151,7 @@ async fn join_live(state: &Shared, page: &mut Value) {
         };
         let found = rpc::execute(
             state,
-            "agent.get.request",
+            Method::from("agent.get.request"),
             json!({"agentId":id,"publicOnly":true}),
         )
         .await;
@@ -184,9 +185,7 @@ pub(in crate::mcp) async fn sight(
     scope: &Scope,
     context: Option<&Value>,
 ) -> Result<Option<Sight>, ErrorCode> {
-    let Some(bots) = &state.bot.bots else {
-        return Ok(None);
-    };
+    let bots = &state.bot.bots;
     let origin = match &scope.caller.kind {
         CallerKind::Bot {
             conversation_id, ..

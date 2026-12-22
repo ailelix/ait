@@ -4,8 +4,9 @@ use std::collections::BTreeSet;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use model::methods::Method;
 use model::outbound::{Frame, Outbound, Queued};
-use model::{Context, Lifecycle, Limits, Request, Runtime, ServerInfo};
+use model::{Context, Lifecycle, Limits, Payload, Runtime, ServerInfo};
 use serde_json::{Value, json};
 use tokio::sync::mpsc;
 
@@ -13,8 +14,26 @@ use super::Connection;
 use crate::dispatch::{State, dispatch};
 use crate::files::local::LocalFiles;
 use crate::files::service::files::Files;
+use crate::forge::local::forge::LocalForge;
+use crate::forge::service::Forge;
 use crate::git::local::checkout::LocalCheckout;
 use crate::git::service::checkout::Checkout;
+
+/// A summary source that never generates, so requests use local wording.
+#[derive(Debug)]
+struct Unavailable;
+
+#[async_trait::async_trait]
+impl model::summary::SummarySource for Unavailable {
+    async fn generate(
+        &self,
+        _: domain::summary::SummaryRequest,
+    ) -> Result<Value, domain::summary::SummaryError> {
+        Err(domain::summary::SummaryError::Unavailable)
+    }
+
+    fn shutdown(&self) {}
+}
 
 struct Harness {
     root: Arc<tempfile::TempDir>,
@@ -29,7 +48,7 @@ impl Harness {
     fn new() -> Self {
         let root = Arc::new(tempfile::tempdir().unwrap());
         let state = Arc::new(State {
-            summary_source: None,
+            summary_source: Arc::new(Unavailable),
             runtime: Arc::new(Runtime::new(ServerInfo {
                 server_id: "test-server".to_owned(),
                 instance_id: "test-instance".to_owned(),
@@ -42,14 +61,14 @@ impl Harness {
                 features: Vec::new(),
                 limits: Limits::default(),
             })),
-            files: Some(Arc::new(Mutex::new(Files::new(Box::new(LocalFiles::new(
+            files: Arc::new(Mutex::new(Files::new(Box::new(LocalFiles::new(
                 root.path().to_owned(),
                 &root.path().join("data"),
-            )))))),
-            checkout: Some(Arc::new(Mutex::new(Checkout::new(Box::new(
-                LocalCheckout::new(root.path().join("managed")),
             ))))),
-            forge: None,
+            checkout: Arc::new(Mutex::new(Checkout::new(Box::new(LocalCheckout::new(
+                root.path().join("managed"),
+            ))))),
+            forge: Arc::new(Mutex::new(Forge::new(Box::new(LocalForge::new())))),
         });
         let (outbound, receiver) = Outbound::new();
         Self {
@@ -79,21 +98,24 @@ impl Harness {
     }
 
     async fn request(&mut self, method: &str, params: Value) -> Value {
-        let mut context = Some(Context {
-            request: Request {
+        let context = Context {
+            request: Payload {
                 id: "request".to_owned(),
-                method: method.to_owned(),
                 params,
             },
-            runtime: &self.state.runtime,
-            outbound: &self.outbound,
+            runtime: self.state.runtime.clone(),
+            outbound: self.outbound.clone(),
             actor: model::share::Actor::Owner,
             available_subscriptions: self.available,
-        });
-        dispatch(&mut context, &self.state, &mut self.connection)
-            .await
-            .unwrap();
-        assert!(context.is_none(), "request was not handled: {method}");
+        };
+        dispatch(
+            Method::from(method),
+            context,
+            &self.state,
+            &mut self.connection,
+        )
+        .await
+        .unwrap();
         let response = self.receive().await;
         assert_eq!(
             response["request_id"], "request",

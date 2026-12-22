@@ -4,12 +4,15 @@ use super::*;
 use crate::outbound::Frame;
 use crate::tests::runtime;
 
-fn request() -> Request {
-    Request {
+fn request() -> Payload {
+    Payload {
         id: "r1".to_owned(),
-        method: "test.operation".to_owned(),
         params: json!({"increment":3}),
     }
+}
+
+fn method() -> Method {
+    Method::from("test.operation")
 }
 
 fn decode(message: Frame) -> Value {
@@ -27,13 +30,14 @@ async fn admitted_rpc_waits_for_the_shared_job_instead_of_rejecting_another_lane
     let (outbound, mut receiver) = Outbound::new();
     let context = Context {
         request: request(),
-        runtime: &runtime,
-        outbound: &outbound,
+        runtime: runtime.clone(),
+        outbound: outbound.clone(),
         actor: crate::share::Actor::Owner,
         available_subscriptions: 16,
     };
     let mut queued = Box::pin(context.rpc(
-        Some(service.clone()),
+        method(),
+        service.clone(),
         ErrorCode::RegistryIo,
         |value, _, _| {
             *value += 1;
@@ -64,13 +68,14 @@ async fn shutdown_cancels_an_admitted_rpc_waiting_for_the_shared_job() {
     let (outbound, mut receiver) = Outbound::new();
     let context = Context {
         request: request(),
-        runtime: &runtime,
-        outbound: &outbound,
+        runtime: runtime.clone(),
+        outbound: outbound.clone(),
         actor: crate::share::Actor::Owner,
         available_subscriptions: 16,
     };
     let mut queued = Box::pin(context.rpc(
-        Some(service),
+        method(),
+        service,
         ErrorCode::RegistryIo,
         |(), _, _| -> Result<Value, ErrorCode> { panic!("shutdown prevents execution") },
     ));
@@ -95,14 +100,15 @@ async fn rpc_runs_the_selected_operation_with_the_owned_request() {
     let (outbound, mut receiver) = Outbound::new();
     let context = Context {
         request: request(),
-        runtime: &runtime,
-        outbound: &outbound,
+        runtime: runtime.clone(),
+        outbound: outbound.clone(),
         actor: crate::share::Actor::Owner,
         available_subscriptions: 16,
     };
     context
         .rpc(
-            Some(service.clone()),
+            method(),
+            service.clone(),
             ErrorCode::RegistryIo,
             |value, method, params| {
                 assert_eq!(method, "test.operation");
@@ -120,30 +126,30 @@ async fn rpc_runs_the_selected_operation_with_the_owned_request() {
 }
 
 #[tokio::test]
-async fn missing_services_and_business_failures_use_one_error_envelope() {
-    for (installed, expected) in [(false, "unsupported_capability"), (true, "registry_io")] {
-        let runtime = runtime();
-        let service = installed.then(|| Arc::new(Mutex::new(())));
-        let (outbound, mut receiver) = Outbound::new();
-        let context = Context {
-            request: request(),
-            runtime: &runtime,
-            outbound: &outbound,
-            actor: crate::share::Actor::Owner,
-            available_subscriptions: 16,
-        };
-        context
-            .rpc(service, ErrorCode::RegistryIo, |(), _, _| {
-                Err::<Value, _>(ErrorCode::RegistryIo)
-            })
-            .await
-            .unwrap();
-        let response = decode(receiver.recv().await.unwrap().message);
-        assert_eq!(response["type"], "error");
-        assert_eq!(response["request_id"], "r1");
-        assert_eq!(response["code"], expected);
-        assert!(receiver.try_recv().is_err());
-    }
+async fn business_failures_use_the_error_envelope() {
+    let runtime = runtime();
+    let (outbound, mut receiver) = Outbound::new();
+    let context = Context {
+        request: request(),
+        runtime: runtime.clone(),
+        outbound: outbound.clone(),
+        actor: crate::share::Actor::Owner,
+        available_subscriptions: 16,
+    };
+    context
+        .rpc(
+            method(),
+            Arc::new(Mutex::new(())),
+            ErrorCode::RegistryIo,
+            |(), _, _| Err::<Value, _>(ErrorCode::RegistryIo),
+        )
+        .await
+        .unwrap();
+    let response = decode(receiver.recv().await.unwrap().message);
+    assert_eq!(response["type"], "error");
+    assert_eq!(response["request_id"], "r1");
+    assert_eq!(response["code"], "registry_io");
+    assert!(receiver.try_recv().is_err());
 }
 
 #[test]
@@ -153,8 +159,8 @@ fn workspace_events_follow_the_response_and_absent_events_stay_absent() {
         let (outbound, mut receiver) = Outbound::new();
         let context = Context {
             request: request(),
-            runtime: &runtime,
-            outbound: &outbound,
+            runtime: runtime.clone(),
+            outbound: outbound.clone(),
             actor: crate::share::Actor::Owner,
             available_subscriptions: 16,
         };
@@ -180,8 +186,8 @@ fn failed_response_prevents_the_workspace_event() {
     drop(receiver);
     let context = Context {
         request: request(),
-        runtime: &runtime,
-        outbound: &outbound,
+        runtime: runtime.clone(),
+        outbound: outbound.clone(),
         actor: crate::share::Actor::Owner,
         available_subscriptions: 16,
     };
@@ -190,32 +196,4 @@ fn failed_response_prevents_the_workspace_event() {
         Err(QueueError::Full)
     ));
     assert!(outbound.failure().is_cancelled());
-}
-
-#[test]
-fn declining_a_request_preserves_its_context() {
-    let runtime = runtime();
-    let (outbound, mut receiver) = Outbound::new();
-    let pending = Some(Context {
-        request: request(),
-        runtime: &runtime,
-        outbound: &outbound,
-        actor: crate::share::Actor::Owner,
-        available_subscriptions: 16,
-    });
-    Context::assert_unhandled(&pending, "test::declining_handler");
-    assert_eq!(pending.as_ref().unwrap().request.id, "r1");
-    assert_eq!(
-        pending.as_ref().unwrap().request.params,
-        json!({"increment":3})
-    );
-    assert!(receiver.try_recv().is_err());
-}
-
-#[test]
-#[should_panic(
-    expected = "Handler `test::broken_handler` returned NotImplemented after consuming Context"
-)]
-fn declining_a_consumed_context_violates_the_handler_contract() {
-    Context::assert_unhandled(&None, "test::broken_handler");
 }

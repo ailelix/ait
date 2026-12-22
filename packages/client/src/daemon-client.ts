@@ -34,6 +34,9 @@ export type {
 } from "@ait/protocol/messages";
 import type {
   ShareAudience,
+  AccessRule,
+  RecentDenial,
+  ShareGrant,
   ShareListResponse,
   ShareRemoveResponse,
   ShareResourceKind,
@@ -58,9 +61,11 @@ import {
   type ServerInfoStatusPayload,
 } from "@ait/protocol/messages";
 import { validateWSOutboundMessage } from "@ait/protocol/validation/ws-outbound";
+import type { AgentMessagePlacement, AgentQueueUpdateAction } from "@ait/protocol/agent-types";
 import type {
   AgentStreamEventPayload,
   AgentSnapshotPayload,
+  UpdateAgentQueueResponseMessage,
   ProjectPlacementPayload,
   AgentPermissionResolvedMessage,
   CreateAgentRequestMessage,
@@ -85,6 +90,8 @@ import type {
   CheckoutPushResponse,
   CheckoutRefreshResponse,
   CheckoutPrCreateResponse,
+  CheckoutPrUpdate,
+  CheckoutPrUpdateResponse,
   CheckoutPrMergeResponse,
   CheckoutPrMergeMethod,
   CheckoutForgeSetAutoMergeResponse,
@@ -123,12 +130,15 @@ import type {
   ListAvailableProvidersResponse,
   GetProvidersSnapshotResponseMessage,
   RefreshProvidersSnapshotResponseMessage,
+  ProviderConnectionAction,
+  ProviderConnectionResponseMessage,
   ProviderDiagnosticResponseMessage,
   ProviderPreset,
   ProviderPresetsDescribeResponseMessage,
   ProviderPresetsListResponseMessage,
   ProviderPresetsMutationResponseMessage,
   ProviderUsageListResponseMessage,
+  AgentStatistics,
   ProviderUsageLedgerResponseMessage,
   UsageLedgerGroup,
   DaemonGetStatusResponse,
@@ -187,6 +197,7 @@ import {
   type WebSocketFactory,
 } from "./daemon-client-transport.js";
 import { describeValidationIssues, formatDiagnosticFields } from "./diagnostic-log.js";
+import { normalizeListProviderFeaturesPayload } from "./compat/normalize-provider-features.js";
 import {
   normalizeListProviderModelsPayload,
   normalizeProviderSnapshotUpdateMessage,
@@ -770,6 +781,10 @@ export type WorkspaceNotepadPayload = Extract<
 export type WorkspaceNotepadWritePayload = Extract<
   SessionOutboundMessage,
   { type: "workspace.notepad.write.response" }
+>["payload"];
+export type WorkspaceStoragePayload = Extract<
+  SessionOutboundMessage,
+  { type: "workspace.storage.get.response" }
 >["payload"];
 export type WorkspaceLabelListPayload = Extract<
   SessionOutboundMessage,
@@ -2603,6 +2618,27 @@ export class DaemonClient {
     });
   }
 
+  /**
+   * Read the host's current or last scan of how much disk each Workspace's directory uses.
+   * Nothing is measured by reading: `state` is `idle` until `scanWorkspaceStorage` is called.
+   */
+  getWorkspaceStorage(): Promise<WorkspaceStoragePayload> {
+    return this.sendNamespacedCorrelatedSessionRequest<"workspace.storage.get.response">({
+      message: { type: "workspace.storage.get.request" },
+    });
+  }
+
+  /**
+   * Start measuring every unarchived Workspace's directory, unless a scan is already running.
+   * Resolves at once with the running scan; poll `getWorkspaceStorage` until `state` is
+   * `complete`.
+   */
+  scanWorkspaceStorage(): Promise<WorkspaceStoragePayload> {
+    return this.sendNamespacedCorrelatedSessionRequest<"workspace.storage.scan.response">({
+      message: { type: "workspace.storage.scan.request" },
+    });
+  }
+
   listWorkspaceLabels(
     options: {
       sync?: { generation: string; afterSeq: number };
@@ -2708,6 +2744,36 @@ export class DaemonClient {
     });
   }
 
+  submitSharedTask(input: {
+    prompt: string;
+    provider: "codex" | "claude";
+    workspaceId?: string;
+  }): Promise<{ id: string }> {
+    return this.sendNamespacedCorrelatedSessionRequest({
+      message: { type: "share.task.submit.request", ...input },
+    });
+  }
+
+  listSharedTasks(): Promise<{
+    tasks: { id: string; title: string; status: string; createdAt?: string }[];
+  }> {
+    return this.sendNamespacedCorrelatedSessionRequest({
+      message: { type: "share.task.list.request" },
+    });
+  }
+
+  listAccessRules(): Promise<{ rules: AccessRule[]; recentDenials?: RecentDenial[] }> {
+    return this.sendNamespacedCorrelatedSessionRequest({ message: { type: "rules.list.request" } });
+  }
+
+  setAccessRules(
+    rules: AccessRule[],
+  ): Promise<{ rules: AccessRule[]; recentDenials?: RecentDenial[] }> {
+    return this.sendNamespacedCorrelatedSessionRequest({
+      message: { type: "rules.set.request", rules },
+    });
+  }
+
   listShares(): Promise<ShareListResponse["payload"]> {
     return this.sendNamespacedCorrelatedSessionRequest({
       message: { type: "share.list.request" },
@@ -2715,6 +2781,8 @@ export class DaemonClient {
   }
 
   setShare(input: {
+    permission?: ShareGrant;
+    requiredDeviceId?: string | null;
     resourceKind: ShareResourceKind;
     resourceKey: string;
     groupId?: string;
@@ -2729,7 +2797,10 @@ export class DaemonClient {
         resourceKind: input.resourceKind,
         resourceKey: input.resourceKey,
         ...(input.groupId === undefined ? {} : { groupId: input.groupId }),
-        permission: "operate",
+        permission: input.permission ?? "viewer",
+        ...(input.requiredDeviceId === undefined
+          ? {}
+          : { requiredDeviceId: input.requiredDeviceId }),
         audience: input.audience ?? "group",
         recipients: input.recipients ?? [],
         ...(input.displayName ? { displayName: input.displayName } : {}),
@@ -3750,6 +3821,14 @@ export class DaemonClient {
     text: string,
     options?: SendMessageOptions,
   ): Promise<void> {
+    await this.sendAgentMessageWithPlacement(agentId, text, options);
+  }
+
+  async sendAgentMessageWithPlacement(
+    agentId: string,
+    text: string,
+    options?: SendMessageOptions,
+  ): Promise<{ messageId: string; placement?: AgentMessagePlacement }> {
     const requestId = this.createRequestId();
     const messageId = options?.messageId ?? crypto.randomUUID();
     const message = SessionInboundMessageSchema.parse({
@@ -3779,6 +3858,44 @@ export class DaemonClient {
     if (!payload.accepted) {
       throw new Error(payload.error ?? "sendAgentMessage rejected");
     }
+    return {
+      messageId: payload.messageId ?? messageId,
+      ...(payload.placement ? { placement: payload.placement } : {}),
+    };
+  }
+
+  /** Whether the host advertises host-owned input queue projection and controls. */
+  supportsAgentInputQueue(): boolean {
+    return this.lastServerInfoMessage?.features?.agentInputQueue === true;
+  }
+
+  async updateAgentQueue(
+    agentId: string,
+    params: { messageId: string; action: AgentQueueUpdateAction; text?: string },
+  ): Promise<UpdateAgentQueueResponseMessage["payload"]> {
+    const requestId = this.createRequestId();
+    const message = SessionInboundMessageSchema.parse({
+      type: "agent.queue.update.request",
+      requestId,
+      agentId,
+      messageId: params.messageId,
+      action: params.action,
+      ...(params.text === undefined ? {} : { text: params.text }),
+    });
+    return this.sendRequest({
+      requestId,
+      message,
+      options: { skipQueue: true },
+      select: (msg) => {
+        if (msg.type !== "agent.queue.update.response") {
+          return null;
+        }
+        if (msg.payload.requestId !== requestId) {
+          return null;
+        }
+        return msg.payload;
+      },
+    });
   }
 
   async sendMessage(agentId: string, text: string, options?: SendMessageOptions): Promise<void> {
@@ -3818,11 +3935,12 @@ export class DaemonClient {
     return payload;
   }
 
-  async cancelAgent(agentId: string): Promise<void> {
+  async cancelAgent(agentId: string, options?: { keepQueue?: boolean }): Promise<void> {
     const requestId = this.createRequestId();
     const message = SessionInboundMessageSchema.parse({
       type: "agent.cancel.request",
       agentId,
+      ...(options?.keepQueue ? { keepQueue: true } : {}),
       requestId,
     });
     const payload = await this.sendRequest({
@@ -4756,9 +4874,26 @@ export class DaemonClient {
     });
   }
 
+  async checkoutPrUpdate(
+    cwd: string,
+    input: { expectedUrl: string; action: CheckoutPrUpdate },
+    requestId?: string,
+  ): Promise<CheckoutPrUpdateResponse["payload"]> {
+    return this.sendCorrelatedSessionRequest({
+      requestId,
+      message: {
+        type: "checkout.pr.update.request",
+        cwd,
+        expectedUrl: input.expectedUrl,
+        action: input.action,
+      },
+      responseType: "checkout.pr.update.response",
+    });
+  }
+
   async checkoutPrMerge(
     cwd: string,
-    input: { method: CheckoutPrMergeMethod },
+    input: { method: CheckoutPrMergeMethod; expectedUrl?: string },
     requestId?: string,
   ): Promise<CheckoutPrMergePayload> {
     return this.sendCorrelatedSessionRequest({
@@ -4766,6 +4901,7 @@ export class DaemonClient {
       message: {
         type: "checkout.pr.merge.request",
         cwd,
+        expectedUrl: input.expectedUrl,
         mergeMethod: input.method,
       },
       responseType: "checkout.pr.merge.response",
@@ -4858,12 +4994,17 @@ export class DaemonClient {
     );
   }
 
-  async checkoutPrStatus(cwd: string, requestId?: string): Promise<CheckoutPrStatusPayload> {
+  async checkoutPrStatus(
+    cwd: string,
+    requestId?: string,
+    options?: { preferCached?: boolean },
+  ): Promise<CheckoutPrStatusPayload> {
     return this.sendCorrelatedSessionRequest({
       requestId,
       message: {
         type: "checkout.pr.status.request",
         cwd,
+        ...(options?.preferCached ? { preferCached: true } : {}),
       },
       responseType: "checkout.pr.status.response",
     });
@@ -5544,7 +5685,7 @@ export class DaemonClient {
     draftConfig: ListCommandsDraftConfig,
     options?: { requestId?: string },
   ): Promise<ListProviderFeaturesPayload> {
-    return this.sendCorrelatedSessionRequest({
+    const payload = await this.sendCorrelatedSessionRequest({
       requestId: options?.requestId,
       message: {
         type: "provider.features.list.request",
@@ -5553,6 +5694,7 @@ export class DaemonClient {
       responseType: "provider.features.list.response",
       timeout: 90000,
     });
+    return normalizeListProviderFeaturesPayload(payload);
   }
 
   async listAvailableProviders(options?: {
@@ -5745,6 +5887,20 @@ export class DaemonClient {
     });
   }
 
+  /** Configure host-owned model connections. Credentials are write-only. */
+  async manageModelConnections(
+    provider: AgentProvider,
+    action: ProviderConnectionAction,
+    options?: { requestId?: string },
+  ): Promise<ProviderConnectionResponseMessage["payload"]> {
+    return this.sendCorrelatedSessionRequest({
+      requestId: options?.requestId,
+      message: { type: "provider.connection.request", provider, action },
+      responseType: "provider.connection.response",
+      timeout: 30000,
+    });
+  }
+
   async getProviderDiagnostic(
     provider: AgentProvider,
     options?: { requestId?: string },
@@ -5848,6 +6004,23 @@ export class DaemonClient {
         ...(options?.providerId ? { providerId: options.providerId } : {}),
         ...(options?.forceRefresh ? { forceRefresh: true } : {}),
       },
+    });
+  }
+
+  /** Read counters for the current live session without starting or resuming one. */
+  async getAgentStatistics(options: {
+    agentId: string;
+    requestId?: string;
+  }): Promise<AgentStatistics> {
+    if (this.lastServerInfoMessage?.features?.agentStatistics !== true) {
+      throw Object.assign(new Error("Agent statistics unavailable"), {
+        code: "unsupported_capability",
+      });
+    }
+    const { requestId, ...params } = options;
+    return this.sendNamespacedCorrelatedSessionRequest({
+      requestId,
+      message: { type: "agent.statistics.get.request", ...params },
     });
   }
 

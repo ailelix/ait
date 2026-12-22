@@ -61,6 +61,123 @@ fn streaming_and_replay_use_the_same_keys_and_preserve_equal_timestamps() {
     assert_ne!(entry.key, second.key);
 }
 
+/// Drain the queued progress entries, failing on any other event.
+fn progress(stream: &mut Stream) -> Vec<NativeItem> {
+    stream
+        .events
+        .drain(..)
+        .map(|event| match event {
+            AgentTurnEvent::Progress { entry, .. } => entry,
+            other => panic!("unexpected {other:?}"),
+        })
+        .collect()
+}
+
+/// A `message_update` of `kind` as OMP sends it in full, or projected to its delta.
+fn update(message: &Value, id: &str, kind: &str, index: u64, delta: &str) -> [Value; 2] {
+    let event = json!({"type":kind,"contentIndex":index,"delta":delta});
+    [
+        json!({"type":"message_update","messageId":id,"message":message,
+            "assistantMessageEvent":event}),
+        json!({"type":"message_update","messageId":id,"message":{"role":message["role"]},
+            "assistantMessageEvent":event}),
+    ]
+}
+
+#[test]
+fn delta_only_updates_show_the_same_progress_as_full_snapshots() {
+    let message = json!({"role":"assistant","timestamp":1000,"content":[
+        {"type":"thinking","thinking":"Plan"},{"type":"text","text":"Hello"}],"stopReason":"stop"});
+    let extension = json!({"role":"custom","customType":"note","display":true,"timestamp":1001,
+        "content":[{"type":"text","text":"noted"}]});
+    let [full, delta] = [0, 1].map(|shape| {
+        let mut stream = Stream::new("session".to_owned(), ImageStore::default());
+        stream
+            .consume(&json!({"type":"message_start","messageId":"msg-1","message":message}))
+            .unwrap();
+        for (kind, index, text) in [("thinking_delta", 0, "Plan"), ("text_delta", 1, "Hel")] {
+            stream
+                .consume(&update(&message, "msg-1", kind, index, text)[shape])
+                .unwrap();
+        }
+        let before = progress(&mut stream);
+        // An extension announces a message while the reply streams; OMP then numbers the
+        // reply's updates by the innermost open message.
+        for kind in ["message_start", "message_end"] {
+            stream
+                .consume(&json!({"type":kind,"messageId":"msg-2","message":extension}))
+                .unwrap();
+        }
+        stream.events.clear();
+        stream
+            .consume(&update(&message, "msg-2", "text_delta", 1, "lo")[shape])
+            .unwrap();
+        let after = progress(&mut stream);
+        stream
+            .consume(&json!({"type":"message_end","messageId":"msg-1","message":message}))
+            .unwrap();
+        (before, after, timeline(&mut stream))
+    });
+
+    assert_eq!(delta, full);
+    let (before, after, rows) = delta;
+    assert_eq!(
+        before
+            .iter()
+            .map(|entry| (entry.key.as_str(), &entry.item["type"], &entry.item["text"]))
+            .collect::<Vec<_>>(),
+        [
+            (
+                "native:omp:session:assistant:1000:0:0",
+                &json!("reasoning"),
+                &json!("Plan")
+            ),
+            (
+                "native:omp:session:assistant:1000:0:1",
+                &json!("assistant_message"),
+                &json!("Hel")
+            ),
+        ]
+    );
+    assert_eq!(before[0].timestamp, "1970-01-01T00:00:01+00:00");
+    // The finished rows replace the progress of the row that was open when they arrived.
+    assert_eq!(after[0].item["text"], "lo");
+    assert_eq!(after[0].key, rows[1].key);
+    assert_eq!(after[0].timestamp, rows[1].timestamp);
+}
+
+#[test]
+fn a_delta_only_update_without_a_streamed_message_is_not_shown() {
+    let mut stream = Stream::new("session".to_owned(), ImageStore::default());
+    let message = json!({"role":"assistant","timestamp":1000,
+        "content":[{"type":"text","text":"Hello"}],"stopReason":"stop"});
+    let [_, delta] = update(&message, "msg-1", "text_delta", 0, "Hello");
+
+    stream.consume(&delta).unwrap();
+    assert!(stream.events.is_empty());
+
+    stream
+        .consume(&json!({"type":"message_start","messageId":"msg-1","message":message}))
+        .unwrap();
+    for (field, expected) in [
+        ("contentIndex", "assistantMessageEvent.contentIndex"),
+        ("delta", "assistantMessageEvent.delta"),
+    ] {
+        let mut invalid = delta.clone();
+        invalid["assistantMessageEvent"][field] = Value::Null;
+        let error = stream.consume(&invalid).unwrap_err().to_string();
+        assert!(error.contains(expected), "{error}");
+    }
+    stream
+        .consume(&json!({"type":"message_end","messageId":"msg-1","message":message}))
+        .unwrap();
+    stream.events.clear();
+
+    // The message ended, so a late delta belongs to no row.
+    stream.consume(&delta).unwrap();
+    assert!(stream.events.is_empty());
+}
+
 #[test]
 fn tool_failures_usage_images_and_invalid_native_messages_are_bounded() {
     let root = tempfile::tempdir().unwrap();
@@ -712,7 +829,7 @@ fn todo_results_and_reminders_show_lists_without_tool_rows_or_repeats() {
     assert_eq!(rows.len(), 1, "{rows:?}");
     assert_eq!(rows[0].key, "native:omp:session:todo:t1");
     assert_eq!(rows[0].item["items"][0]["text"], "one");
-    assert!(rows[0].turn_id.is_none());
+    assert_eq!(rows[0].turn_id.as_deref(), Some("turn"));
     assert_eq!(rows[0].item["items"].as_array().unwrap().len(), 2);
     assert_eq!(rows[0].item["items"][0]["group"]["title"], "Build");
     assert!(stream.tools.is_empty());
@@ -773,6 +890,67 @@ fn telemetry_events_show_rows_and_compactions_pair_their_lifecycle() {
         .consume(&json!({"type":"auto_compaction_start","reason":"overflow"}))
         .unwrap();
     assert_eq!(timeline(&mut stream).len(), 1);
+}
+
+#[test]
+fn live_rows_and_progress_carry_the_turn_id_while_replay_stays_untagged() {
+    let mut stream = Stream::new("session".to_owned(), ImageStore::default());
+    stream.begin("turn".to_owned(), Some("/help".to_owned()), None);
+    stream
+        .pending_inputs
+        .push_back(("prompt".to_owned(), Some("client-1".to_owned())));
+    stream.handled_locally("prompt");
+    stream.settle_prompt();
+    let message = json!({"role":"assistant","timestamp":1000,"content":[
+        {"type":"thinking","thinking":"Plan"},
+        {"type":"text","text":"Hello"},
+        {"type":"toolCall","id":"t1","name":"bash","arguments":{"command":"ls"}}
+    ],"stopReason":"stop"});
+    stream
+        .consume(&json!({"type":"message_start","message":message}))
+        .unwrap();
+    stream
+        .consume(&update(&message, "msg-1", "text_delta", 1, "Hel")[0])
+        .unwrap();
+    stream
+        .consume(
+            &json!({"type":"tool_execution_start","toolCallId":"t1","toolName":"bash",
+            "args":{"command":"ls"}}),
+        )
+        .unwrap();
+    stream
+        .consume(&json!({"type":"message_end","message":message}))
+        .unwrap();
+    stream.terminalize();
+
+    let mut live = 0;
+    for event in stream.events.drain(..) {
+        let entry = match event {
+            AgentTurnEvent::Timeline(entry) | AgentTurnEvent::Progress { entry, .. } => entry,
+            other => panic!("unexpected {other:?}"),
+        };
+        assert_eq!(entry.turn_id.as_deref(), Some("turn"), "{}", entry.key);
+        live += 1;
+    }
+    assert!(
+        live >= 5,
+        "expected prompt, messages, tool rows and terminal rows"
+    );
+
+    // History replay and settled-entry rows have no active turn to attach to.
+    let mut replay = Stream::new("session".to_owned(), ImageStore::default());
+    replay.message(&message).unwrap();
+    replay.running_calls(
+        &json!({"role":"assistant","timestamp":1001,"content":[
+            {"type":"toolCall","id":"t3","name":"bash","arguments":{"command":"ls"}}
+        ]}),
+        "entry",
+        &HashSet::new(),
+    );
+    replay.compaction(&json!({"id":"c1"}));
+    let rows = timeline(&mut replay);
+    assert_eq!(rows.len(), 4, "{rows:?}");
+    assert!(rows.iter().all(|row| row.turn_id.is_none()));
 }
 
 #[test]

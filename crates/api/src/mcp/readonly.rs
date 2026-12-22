@@ -2,9 +2,11 @@
 //!
 //! The OS sandbox confines what the Agent's own process tree writes. Tools that run commands
 //! outside it, or that steer work placed in another Workspace, would undo that, so they are
-//! refused. Like every caller rule, this is best effort: `X-Ait-Agent-Id` is not a permission
-//! boundary (ADR-340).
+//! refused. An Agent's own token names the caller, so the rule binds its injected tools
+//! (ADR-1080); under the daemon token it is best effort, as every caller rule is: there
+//! `X-Ait-Agent-Id` is not a permission boundary (ADR-340).
 
+use model::methods::Method;
 use serde_json::{Value, json};
 
 use crate::Shared;
@@ -115,7 +117,13 @@ enum Level {
 /// An Agent of an unknown Workspace is refused, as it is for calls to another Host; the
 /// root of a Bot session need not be a live Workspace, so a Bot session stays admitted.
 async fn level(state: &Shared, id: &str) -> Level {
-    match rpc::execute(state, "workspace.get.request", json!({"workspaceId":id})).await {
+    match rpc::execute(
+        state,
+        Method::from("workspace.get.request"),
+        json!({"workspaceId":id}),
+    )
+    .await
+    {
         Ok(found) => match found["workspace"].as_object() {
             Some(workspace) if workspace.get("readOnly") == Some(&Value::Bool(true)) => {
                 Level::ReadOnly

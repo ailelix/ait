@@ -1,4 +1,44 @@
 export const workspace = {
+  open: {
+    action: "打开工作区",
+    unavailable: "工作区不可用",
+  },
+  settings: {
+    guestTools: "访客 Agent 无 AIT MCP 权限",
+    title: "工作区设置",
+    isolation: "隔离级别",
+    writes: "Agent 文件写入",
+    worktree: "工作树",
+    policy: {
+      local: "遵循主机和 Agent 设置",
+      worktree: "工作树外写入不受额外限制",
+      sandboxedWorktree: "工作树、部分 Git 数据、临时目录和服务商状态",
+      readOnly: "仅临时目录和服务商状态可写",
+    },
+    tools: "MCP 工具",
+    sandboxTools: "仅限本机",
+    readOnlyTools: "查询、协作和本工作区 Agent 管理",
+    sharing: "分享状态",
+    manage: "分享此工作区…",
+    private: "未分享",
+    direct: "个人邀请",
+    operate: "可操作",
+    members: "已选成员 {{total}} 人",
+    missing: "无法访问的成员 {{total}} 人",
+    rejected: "分享被拒绝",
+    permissions: "权限详情",
+    owner: "你的身份 · 主机所有者",
+    ownerHint: "管理工作区、全部 Agent、终端和分享",
+    guest: "你的身份 · 访客",
+    scopedGuest: "工作区和项目访客",
+    scopedGuestHint: "可编辑范围内文件，仅可控制通过本次分享创建的 Agent 和终端",
+    projectGuest: "项目访客的额外权限",
+    projectGuestHint: "可新建、重命名和归档工作区",
+    nodeGuest: "整台主机的访客",
+    nodeGuestHint: "可操作全部工作区、Agent 和终端，Bot 和定时任务只读",
+    terminal: "独立终端",
+    terminalHint: "以主机用户身份运行，不受 Agent 隔离限制",
+  },
   computerUse: {
     label: "桌面操作",
     hint: "查看并操作「{{host}}」上的应用。",
@@ -514,6 +554,8 @@ export const workspace = {
         deletedLines: "删除 {{count}} 行",
         unpushedCommit: "{{count}} 个未推送的提交",
         unpushedCommits: "{{count}} 个未推送的提交",
+        superWorkspace:
+          "以下项目的工作树将从磁盘删除，其中未提交的变更也会一并删除：{{projects}}\n\n已提交到各分支的提交会保留在对应仓库中。",
       },
     },
     diff: {
@@ -571,6 +613,12 @@ export const workspace = {
     },
     pr: {
       actions: {
+        ready: "标记为可评审",
+        close: "关闭 {{noun}}",
+        confirmClose: "关闭 {{ref}} 而不合并？",
+        confirmMerge: "合并 {{ref}}？",
+        readySuccess: "{{ref}} 已可评审",
+        closeSuccess: "{{ref}} 已关闭",
         viewPullRequest: "查看",
         openOn: "在 {{brand}} 上打开",
         addAllToChat: "全部添加到聊天",
@@ -603,6 +651,7 @@ export const workspace = {
         threadActions: "讨论主题操作",
       },
       states: {
+        draft: "草稿",
         open: "开启",
         merged: "已合并",
         closed: "已关闭",
@@ -613,6 +662,7 @@ export const workspace = {
         outdated: "已过时",
       },
       errors: {
+        updateFailed: "无法更新请求",
         statusLoadFailed: "无法加载拉取请求状态",
         activityLoadFailed: "无法加载拉取请求活动",
       },

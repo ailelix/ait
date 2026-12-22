@@ -18,6 +18,8 @@ mod voice;
 
 use futures_util::{SinkExt, StreamExt};
 use model::server::CAPABILITIES;
+use provider::service::agent_mcp::tokens::AgentToken;
+use secrecy::ExposeSecret;
 use serde_json::{Value, json};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::task::JoinHandle;
@@ -25,18 +27,27 @@ use tokio_tungstenite::tungstenite::{Message, client::IntoClientRequest};
 use tokio_tungstenite::{MaybeTlsStream, WebSocketStream, connect_async};
 
 const TOKEN: &str = "offline-test-token-at-least-32-characters";
-const AGENT_MCP_TOKEN: &str = "offline-agent-mcp-only-token-at-least-32-characters";
 type Socket = WebSocketStream<MaybeTlsStream<TcpStream>>;
 
 struct Fixture {
     api: Api,
     address: SocketAddr,
     task: JoinHandle<()>,
+    /// Where the offline services keep their files, when the fixture built them.
+    root: Option<tempfile::TempDir>,
 }
 
 impl Fixture {
     async fn start() -> Self {
-        Self::with_services(Services::default()).await
+        Self::offline(Vec::new(), false).await
+    }
+
+    /// Serve the offline services, stored in a directory the fixture owns.
+    async fn offline(origins: Vec<String>, managed: bool) -> Self {
+        let root = tempfile::tempdir().unwrap();
+        let mut fixture = Self::with_policy(testing::services(root.path()), origins, managed).await;
+        fixture.root = Some(root);
+        fixture
     }
 
     async fn with_services(services: Services) -> Self {
@@ -59,7 +70,7 @@ impl Fixture {
         )
         .unwrap();
         let mut api = api
-            .with_agent_mcp_token(AGENT_MCP_TOKEN.into())
+            .with_agent_tokens(AgentTokens::new())
             .unwrap()
             .with_browser_origins(origins)
             .unwrap();
@@ -80,11 +91,27 @@ impl Fixture {
                 .await
                 .unwrap();
         });
-        Self { api, address, task }
+        Self {
+            api,
+            address,
+            task,
+            root: None,
+        }
     }
 
     fn url(&self, path: &str) -> String {
         format!("http://{}{path}", self.address)
+    }
+
+    /// Issue a token naming `agent`, as the provider does for a session it opens; dropping it
+    /// revokes the token.
+    fn agent_token(&self, agent: &str) -> AgentToken {
+        self.api
+            .shared
+            .agent_tokens
+            .as_ref()
+            .expect("the fixture accepts Agent tokens")
+            .issue(agent)
     }
 
     async fn socket(&self) -> Socket {
@@ -137,8 +164,9 @@ async fn request(socket: &mut Socket, method: &str, params: Value) -> Value {
     receive(socket).await
 }
 
-#[test]
-fn rejects_bad_config_and_redacts_debug() {
+#[tokio::test]
+async fn rejects_bad_config_and_redacts_debug() {
+    let offline = tempfile::tempdir().unwrap();
     for address in ["0.0.0.0:0", "127.0.0.1:0"] {
         assert!(
             Api::new(
@@ -146,7 +174,7 @@ fn rejects_bad_config_and_redacts_debug() {
                 "s".to_owned(),
                 "i".to_owned(),
                 TOKEN.into(),
-                Services::default(),
+                testing::services(offline.path()),
             )
             .is_err()
         );
@@ -157,7 +185,7 @@ fn rejects_bad_config_and_redacts_debug() {
             "s".to_owned(),
             "i".to_owned(),
             "short".into(),
-            Services::default(),
+            testing::services(offline.path()),
         )
         .is_err()
     );
@@ -166,7 +194,7 @@ fn rejects_bad_config_and_redacts_debug() {
         "s".to_owned(),
         "i".to_owned(),
         TOKEN.into(),
-        Services::default(),
+        testing::services(offline.path()),
     )
     .unwrap();
     assert!(!format!("{api:?}").contains(TOKEN));
@@ -175,7 +203,7 @@ fn rejects_bad_config_and_redacts_debug() {
         "s".to_owned(),
         "i".to_owned(),
         TOKEN.into(),
-        Services::default(),
+        testing::services(offline.path()),
     )
     .unwrap();
     let mut headers = HeaderMap::new();
@@ -192,19 +220,8 @@ fn rejects_bad_config_and_redacts_debug() {
 }
 
 fn assert_default_capabilities(info: &ServerInfo) {
-    let expected: Vec<_> = CAPABILITIES
-        .iter()
-        .copied()
-        .chain([
-            "editor.available.list.request",
-            "editor.open.request",
-            "session.heartbeat",
-            "session.events.set_subscription.request",
-            "creation.subscribe.request",
-        ])
-        .chain(relay::rpc::METHODS.iter().map(|method| method.name))
-        .chain(publication::METHODS.iter().map(|method| method.name))
-        .chain(shares::rpc::METHODS.iter().map(|method| method.name))
+    let expected: Vec<_> = capabilities::implemented_methods()
+        .map(|method| method.name)
         .collect();
     assert_eq!(info.implemented_capabilities, expected);
     let advertised = info
@@ -213,42 +230,23 @@ fn assert_default_capabilities(info: &ServerInfo) {
         .map(String::as_str)
         .collect::<std::collections::BTreeSet<_>>();
     assert_eq!(info.capabilities.len(), advertised.len());
-    let registered = capabilities::implemented_methods()
-        .map(|method| method.name)
+    let registered = expected
+        .iter()
+        .copied()
         .chain(std::iter::once(model::server::single::CAPABILITY))
         .collect::<std::collections::BTreeSet<_>>();
     assert_eq!(advertised, registered);
     for method in [
         "agent.side_question.ask.request",
-        "agent.side_question.cancel.request",
-        "agent.side_question.history.request",
-        "agent.side_question.transfer.request",
-        "provider.presets.describe.request",
         "provider.presets.list.request",
-        "provider.presets.save.request",
-        "provider.presets.delete.request",
+        "schedule.list.request",
     ] {
         assert!(advertised.contains(method), "{method}");
-        assert!(
-            !info
-                .implemented_capabilities
-                .iter()
-                .any(|name| name == method),
-            "{method}"
-        );
     }
-    assert!(
-        info.capabilities
-            .contains(&"connection.single.v1".to_owned())
-    );
     assert!(
         !info
             .implemented_capabilities
             .contains(&"connection.single.v1".to_owned())
-    );
-    assert!(
-        info.capabilities
-            .contains(&"schedule.list.request".to_owned())
     );
 }
 

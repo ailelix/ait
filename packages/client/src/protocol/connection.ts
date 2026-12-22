@@ -1,3 +1,4 @@
+import { ShareGrantSchema, type SharePermission } from "@ait/protocol/messages";
 import { UploadAcknowledgements } from "./upload-acks.js";
 import { PERMISSION_RESPONSE_TIMEOUT_MS } from "../permission-response.js";
 import { parseDaemonTransportUrl } from "./transport-url.js";
@@ -144,6 +145,7 @@ export function createDaemonConnection(
   let helloSent = false;
   let clientId = "";
   let info: Payload | null = null;
+  let sharePermission: SharePermission | undefined;
   let implemented = new Set<string>();
   let setupTimer = setTimeout(
     () => fail(new Error("Rust daemon handshake timed out")),
@@ -221,6 +223,7 @@ export function createDaemonConnection(
     opened.clear();
     negotiated.clear();
     info = null;
+    sharePermission = undefined;
     clearTimeout(setupTimer);
     setupTimer = setTimeout(() => fail(new Error("Rust daemon handshake timed out")), 10_000);
     openChannels();
@@ -300,6 +303,18 @@ export function createDaemonConnection(
       ) {
         throw new Error("Rust daemon restarted during handshake");
       }
+      if (guestScope) {
+        // Only a completed hello from a legacy Host implies operate. Never use
+        // share_presence or accept conflicting permissions on split channels.
+        const role =
+          message.share_permission === undefined
+            ? "operate"
+            : ShareGrantSchema.parse(message.share_permission);
+        const grant = typeof role === "string" ? role : "custom";
+        if (sharePermission && grant !== sharePermission)
+          throw new Error("Share permission changed during handshake");
+        sharePermission = grant;
+      }
       info = nextInfo;
       // An upgraded daemon behind a remembered endpoint gets single mode on the next connect.
       if (!single && hasRustFeature(nextInfo, RUST_SINGLE_CONNECTION_FEATURE))
@@ -309,7 +324,7 @@ export function createDaemonConnection(
       if (negotiated.size === capabilityGroups.length) {
         ready = true;
         clearTimeout(setupTimer);
-        publish(serverInfo(info, implemented, guestScope));
+        publish(serverInfo(info, implemented, guestScope, sharePermission));
       }
       return;
     }
@@ -334,7 +349,7 @@ export function createDaemonConnection(
     if (message.type === "event") {
       if (message.method === "status.server_info") {
         const params = object(message.params);
-        const update = serverInfo(object(params.info), implemented, guestScope);
+        const update = serverInfo(object(params.info), implemented, guestScope, sharePermission);
         const payload = object(update.payload);
         if (typeof params.subscriptionId === "string")
           payload.subscriptionId = params.subscriptionId;

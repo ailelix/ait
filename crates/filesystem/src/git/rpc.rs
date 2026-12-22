@@ -2,75 +2,88 @@
 //!
 //! Checkout request dispatch and wire projections.
 
-use model::methods::MethodSpec;
+use model::methods::{GuestTarget, MethodSpec};
 use serde::Serialize;
 use serde_json::Value;
 
 use crate::git::ports::checkout as port;
 use crate::git::protocol;
 use crate::git::service::checkout::Checkout;
-use crate::support::budget::fits as fits_diff_output_budget;
+use crate::support::budget::{
+    OUTPUT_BUDGET as DIFF_OUTPUT_BUDGET, encoded_len as encoded_diff_len,
+    fits as fits_diff_output_budget,
+};
 use crate::support::error::ErrorCode;
+use model::methods::Method;
 use model::rpc::{decode, encode};
 
 /// Client methods implemented by this component; consumed by capability discovery.
 pub const METHODS: &[MethodSpec] = &[
-    MethodSpec::request("checkout.status.get.request"),
-    MethodSpec::request("checkout.refresh.request"),
-    MethodSpec::request("checkout.diff.get.request"),
-    MethodSpec::request("checkout.diff.subscribe.request"),
-    MethodSpec::request("checkout.diff.unsubscribe.request"),
-    MethodSpec::request("checkout.commits.list.request"),
-    MethodSpec::request("checkout.commits.file_diff.request"),
-    MethodSpec::request("checkout.branch.validate.request"),
-    MethodSpec::request("checkout.branch.suggestions.request"),
-    MethodSpec::request("checkout.branch.switch.request"),
-    MethodSpec::request("checkout.rename_branch.request"),
-    MethodSpec::request("checkout.commit.request"),
-    MethodSpec::request("checkout.merge.request"),
-    MethodSpec::request("checkout.merge_from_base.request"),
-    MethodSpec::request("checkout.reset_workspace.request"),
-    MethodSpec::request("checkout.set_base.request"),
-    MethodSpec::request("checkout.pull.request"),
-    MethodSpec::request("checkout.rebase.request"),
-    MethodSpec::request("checkout.push.request"),
-    MethodSpec::request("checkout.discard_changes.request"),
-    MethodSpec::request("checkout.stash.save.request"),
-    MethodSpec::request("checkout.stash.pop.request"),
-    MethodSpec::request("checkout.stash.list.request"),
+    MethodSpec::request("checkout.status.get.request").read(GuestTarget::Git),
+    MethodSpec::request("checkout.refresh.request").write(GuestTarget::Git),
+    MethodSpec::request("checkout.diff.get.request").read(GuestTarget::Git),
+    MethodSpec::request("checkout.diff.subscribe.request").read(GuestTarget::Git),
+    MethodSpec::request("checkout.diff.unsubscribe.request").read(GuestTarget::Open),
+    MethodSpec::request("checkout.commits.list.request").read(GuestTarget::Git),
+    MethodSpec::request("checkout.commits.file_diff.request").read(GuestTarget::Git),
+    MethodSpec::request("checkout.branch.validate.request").read(GuestTarget::Git),
+    MethodSpec::request("checkout.branch.suggestions.request").read(GuestTarget::Git),
+    MethodSpec::request("checkout.branch.switch.request").write(GuestTarget::Git),
+    MethodSpec::request("checkout.rename_branch.request").write(GuestTarget::Git),
+    MethodSpec::request("checkout.commit.request").write(GuestTarget::Git),
+    MethodSpec::request("checkout.merge.request").write(GuestTarget::Git),
+    MethodSpec::request("checkout.merge_from_base.request").write(GuestTarget::Git),
+    MethodSpec::request("checkout.reset_workspace.request").write(GuestTarget::Git),
+    MethodSpec::request("checkout.set_base.request").write(GuestTarget::Git),
+    MethodSpec::request("checkout.pull.request").write(GuestTarget::GitRemote),
+    MethodSpec::request("checkout.rebase.request").write(GuestTarget::Git),
+    MethodSpec::request("checkout.push.request").write(GuestTarget::GitPush),
+    MethodSpec::request("checkout.discard_changes.request").write(GuestTarget::Git),
+    MethodSpec::request("checkout.stash.save.request").write(GuestTarget::Git),
+    MethodSpec::request("checkout.stash.pop.request").write(GuestTarget::Git),
+    MethodSpec::request("checkout.stash.list.request").read(GuestTarget::Git),
 ];
 
-/// Decode and execute a checkout request.
+/// Decode and execute a checkout request; `method` is positioned after `checkout`.
 ///
 /// # Errors
 /// Rejects unknown methods, invalid parameters, or result encoding failures.
 pub(crate) fn execute(
     checkout: &Checkout,
-    method: &str,
+    method: &Method,
     params: Value,
 ) -> Result<Value, ErrorCode> {
-    match method {
-        "checkout.status.get.request" => status(checkout, &decode(params)?),
-        "checkout.refresh.request" => refresh(checkout, &decode(params)?),
-        "checkout.diff.get.request" => diff(checkout, decode(params)?),
-        "checkout.commits.list.request" => commits(checkout, &decode(params)?),
-        "checkout.commits.file_diff.request" => commit_file_diff(checkout, decode(params)?),
-        "checkout.branch.validate.request" => validate_branch(checkout, &decode(params)?),
-        "checkout.branch.suggestions.request" => branch_suggestions(checkout, &decode(params)?),
-        "checkout.branch.switch.request" => switch_branch(checkout, decode(params)?),
-        "checkout.rename_branch.request" => rename_branch(checkout, decode(params)?),
-        "checkout.commit.request" => commit(checkout, decode(params)?),
-        "checkout.merge.request" => merge_to_base(checkout, &decode(params)?),
-        "checkout.merge_from_base.request" => merge_from_base(checkout, &decode(params)?),
-        "checkout.reset_workspace.request" => reset_workspace(checkout, &decode(params)?),
-        "checkout.set_base.request" => set_base(checkout, &decode(params)?),
-        "checkout.pull.request" => mutate_path(checkout, &decode(params)?, Checkout::pull),
-        "checkout.rebase.request" => mutate_path(checkout, &decode(params)?, Checkout::rebase),
-        "checkout.push.request" => mutate_path(checkout, &decode(params)?, Checkout::push),
-        "checkout.discard_changes.request" => discard_changes(checkout, &decode(params)?),
-        "checkout.stash.save.request" => stash_save(checkout, &decode(params)?),
-        "checkout.stash.pop.request" => stash_pop(checkout, &decode(params)?),
-        "checkout.stash.list.request" => stash_list(checkout, decode(params)?),
+    match method.split() {
+        ("status", "get") => status(checkout, &decode(params)?),
+        ("diff", "get") => diff(checkout, decode(params)?),
+        ("commits", "list") => commits(checkout, &decode(params)?),
+        ("commits", "file_diff") => commit_file_diff(checkout, decode(params)?),
+        ("branch", action) => match action {
+            "validate" => validate_branch(checkout, &decode(params)?),
+            "suggestions" => branch_suggestions(checkout, &decode(params)?),
+            "switch" => switch_branch(checkout, decode(params)?),
+            _ => Err(ErrorCode::MethodNotFound),
+        },
+        ("stash", action) => match action {
+            "save" => stash_save(checkout, &decode(params)?),
+            "pop" => stash_pop(checkout, &decode(params)?),
+            "list" => stash_list(checkout, decode(params)?),
+            _ => Err(ErrorCode::MethodNotFound),
+        },
+        (action, "") => match action {
+            "refresh" => refresh(checkout, &decode(params)?),
+            "rename_branch" => rename_branch(checkout, decode(params)?),
+            "commit" => commit(checkout, decode(params)?),
+            "merge" => merge_to_base(checkout, &decode(params)?),
+            "merge_from_base" => merge_from_base(checkout, &decode(params)?),
+            "reset_workspace" => reset_workspace(checkout, &decode(params)?),
+            "set_base" => set_base(checkout, &decode(params)?),
+            "pull" => mutate_path(checkout, &decode(params)?, Checkout::pull),
+            "rebase" => mutate_path(checkout, &decode(params)?, Checkout::rebase),
+            "push" => mutate_path(checkout, &decode(params)?, Checkout::push),
+            "discard_changes" => discard_changes(checkout, &decode(params)?),
+            _ => Err(ErrorCode::MethodNotFound),
+        },
         _ => Err(ErrorCode::MethodNotFound),
     }
 }
@@ -470,8 +483,7 @@ fn protocol_diff_result(
                     clear_diff_tokens(file);
                 }
                 if !fits_diff_output_budget(&result) {
-                    result.files.clear();
-                    result.diff_too_large = Some(true);
+                    collapse_largest_files(&mut result);
                 }
             }
             result
@@ -482,6 +494,32 @@ fn protocol_diff_result(
             error: Some(protocol_error(error)),
             diff_too_large: None,
         },
+    }
+}
+
+/// Replace the largest files' hunks with the `too_large` placeholder until the snapshot fits,
+/// keeping every path and count; a file list that alone exceeds the budget is dropped whole.
+fn collapse_largest_files(result: &mut protocol::CheckoutDiffResult) {
+    let mut remaining = encoded_diff_len(&*result);
+    let mut sizes = result
+        .files
+        .iter()
+        .enumerate()
+        .map(|(index, file)| (encoded_diff_len(file), index))
+        .collect::<Vec<_>>();
+    sizes.sort_unstable_by(|left, right| right.cmp(left));
+    for (size, index) in sizes {
+        if remaining <= DIFF_OUTPUT_BUDGET {
+            break;
+        }
+        let file = &mut result.files[index];
+        file.hunks.clear();
+        file.status = Some(protocol::ParsedDiffStatus::TooLarge);
+        remaining = remaining.saturating_sub(size) + encoded_diff_len(&*file);
+    }
+    if !fits_diff_output_budget(&*result) {
+        result.files.clear();
+        result.diff_too_large = Some(true);
     }
 }
 

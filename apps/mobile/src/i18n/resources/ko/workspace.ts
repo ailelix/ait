@@ -1,4 +1,44 @@
 export const workspace = {
+  open: {
+    action: "워크스페이스 열기",
+    unavailable: "워크스페이스를 사용할 수 없음",
+  },
+  settings: {
+    guestTools: "게스트 Agent의 AIT MCP 사용 불가",
+    title: "워크스페이스 설정",
+    isolation: "격리 수준",
+    writes: "에이전트 파일 쓰기",
+    worktree: "워크트리",
+    policy: {
+      local: "호스트 및 Agent 설정 적용",
+      worktree: "워크트리 외부에 추가 제한 없음",
+      sandboxedWorktree: "워크트리, 일부 Git 데이터, 임시 파일 및 제공업체 상태",
+      readOnly: "임시 파일과 제공업체 상태만 허용",
+    },
+    tools: "MCP 도구",
+    sandboxTools: "이 호스트만",
+    readOnlyTools: "조회, 협업 및 이 작업 공간의 Agent 관리",
+    sharing: "공유 상태",
+    manage: "워크스페이스 공유…",
+    private: "공유 안 함",
+    direct: "직접 초대",
+    operate: "조작 가능",
+    members: "선택한 멤버 {{total}}명",
+    missing: "접근할 수 없는 멤버 {{total}}명",
+    rejected: "공유 거부됨",
+    permissions: "권한 세부 정보",
+    owner: "내 역할 · 호스트 소유자",
+    ownerHint: "작업 공간, 모든 Agent, 터미널 및 공유 관리",
+    guest: "내 역할 · 게스트",
+    scopedGuest: "워크스페이스 및 프로젝트 게스트",
+    scopedGuestHint: "범위 내 파일 편집 및 이 공유로 만든 Agent와 터미널만 제어",
+    projectGuest: "프로젝트 게스트의 추가 권한",
+    projectGuestHint: "작업 공간 생성, 이름 변경 및 보관",
+    nodeGuest: "호스트 전체를 공유받은 게스트",
+    nodeGuestHint: "모든 작업 공간, Agent 및 터미널 제어. Bot과 일정은 읽기 전용",
+    terminal: "독립 터미널",
+    terminalHint: "호스트 사용자로 실행. Agent 격리 제외",
+  },
   computerUse: {
     label: "데스크톱 제어",
     hint: "{{host}}의 앱을 보고 조작합니다.",
@@ -520,6 +560,8 @@ export const workspace = {
         deletedLines: "삭제된 줄 {{count}}개",
         unpushedCommit: "푸시되지 않은 커밋 {{count}}개",
         unpushedCommits: "푸시되지 않은 커밋 {{count}}개",
+        superWorkspace:
+          "다음 프로젝트의 워크트리가 커밋되지 않은 변경 사항과 함께 디스크에서 삭제됩니다: {{projects}}\n\n각 브랜치에 이미 커밋된 내용은 해당 저장소에 그대로 남습니다.",
       },
     },
     diff: {
@@ -577,6 +619,12 @@ export const workspace = {
     },
     pr: {
       actions: {
+        ready: "검토 준비 완료",
+        close: "{{noun}} 닫기",
+        confirmClose: "병합하지 않고 {{ref}}을(를) 닫을까요?",
+        confirmMerge: "{{ref}}을(를) 병합할까요?",
+        readySuccess: "{{ref}} 검토 준비 완료",
+        closeSuccess: "{{ref}} 닫힘",
         viewPullRequest: "보기",
         openOn: "{{brand}}에서 열기",
         addAllToChat: "모두 채팅에 추가",
@@ -609,6 +657,7 @@ export const workspace = {
         threadActions: "스레드 작업",
       },
       states: {
+        draft: "초안",
         open: "열림",
         merged: "병합됨",
         closed: "닫힘",
@@ -619,6 +668,7 @@ export const workspace = {
         outdated: "오래됨",
       },
       errors: {
+        updateFailed: "요청을 업데이트할 수 없습니다",
         statusLoadFailed: "풀 리퀘스트 상태를 불러올 수 없습니다",
         activityLoadFailed: "풀 리퀘스트 활동을 불러올 수 없습니다",
       },

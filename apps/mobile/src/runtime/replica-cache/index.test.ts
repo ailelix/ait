@@ -313,6 +313,42 @@ describe("ReplicaCache", () => {
     expect(storage.rows.size).toBe(0);
   });
 
+  it("preserves senders and unattributed rows when restoring a complete timeline", async () => {
+    const storage = new MemoryStorage();
+    const writer = createCache(storage);
+    const authors = [
+      { kind: "owner" },
+      {
+        kind: "guest",
+        userId: crypto.randomUUID(),
+        shareId: crypto.randomUUID(),
+        displayName: "Alex",
+        deviceName: "Phone",
+      },
+      { kind: "agent", shortId: "af13d075" },
+      undefined,
+    ] as const;
+    const items = authors.map(
+      (author, index): StreamItem => ({
+        kind: "user_message",
+        id: String(index),
+        messageId: String(index),
+        text: "hello",
+        timestamp: new Date(index),
+        timelineCursor: { epoch: "epoch-1", seq: index + 1 },
+        ...(author ? { author } : {}),
+      }),
+    );
+    const value = {
+      ...timeline(),
+      items,
+      range: { epoch: "epoch-1", startSeq: 1, endSeq: items.length },
+    };
+    writer.commitTimeline(SERVER_ID, "agent-1", value);
+    await writer.flush();
+    expect(await createCache(storage).readTimeline(SERVER_ID, "agent-1")).toEqual(value);
+  });
+
   it("retains speech roles and text across a cache restart", async () => {
     const storage = new MemoryStorage();
     const writer = createCache(storage);
@@ -469,12 +505,57 @@ describe("ReplicaCache", () => {
   );
 
   it.each([
+    { ...workspacePayload(), readOnly: true },
+    { ...managedWorkspacePayload(), sandbox: "worktree_writes" as const },
+  ])("keeps the isolation of a cached $workspaceKind workspace", async (payload) => {
+    const storage = new MemoryStorage();
+    const writer = createCache(storage);
+    const workspace = normalizeWorkspaceDescriptor(payload);
+    writer.commitDirectoryMutations(SERVER_ID, [
+      { kind: "workspace", type: "upsert", id: workspace.id, value: workspace },
+    ]);
+    await writer.flush();
+
+    const reader = createCache(storage);
+    const flags = { sandbox: payload.sandbox, readOnly: payload.readOnly };
+    expect((await reader.readDirectory(SERVER_ID)).workspaces.get(workspace.id)).toMatchObject(
+      flags,
+    );
+    expect((await reader.readWorkspace(SERVER_ID, workspace.id))?.workspace).toMatchObject(flags);
+  });
+
+  it("keeps the members of a cached super workspace", async () => {
+    const storage = new MemoryStorage();
+    const writer = createCache(storage);
+    const superWorkspace = {
+      members: [
+        {
+          projectId: "project-2",
+          name: "ait",
+          worktreeRoot: "/worktrees/holy-gorilla/ait",
+          branch: "holy-gorilla",
+        },
+      ],
+    };
+    const workspace = normalizeWorkspaceDescriptor({ ...workspacePayload(), superWorkspace });
+    writer.commitDirectoryMutations(SERVER_ID, [
+      { kind: "workspace", type: "upsert", id: workspace.id, value: workspace },
+    ]);
+    await writer.flush();
+
+    const restored = await createCache(storage).readWorkspace(SERVER_ID, workspace.id);
+    expect(restored?.workspace.superWorkspace).toEqual(superWorkspace);
+  });
+
+  it.each([
     { readMode: "directory", projectionVersion: undefined },
     { readMode: "workspace", projectionVersion: undefined },
     { readMode: "directory", projectionVersion: 1 },
     { readMode: "workspace", projectionVersion: 1 },
-    { readMode: "directory", projectionVersion: 3 },
-    { readMode: "workspace", projectionVersion: 3 },
+    { readMode: "directory", projectionVersion: 2 },
+    { readMode: "workspace", projectionVersion: 2 },
+    { readMode: "directory", projectionVersion: 4 },
+    { readMode: "workspace", projectionVersion: 4 },
   ] as const)(
     "refetches workspace projection $projectionVersion and its cursor through $readMode reads",
     async ({ readMode, projectionVersion }) => {
@@ -543,7 +624,7 @@ describe("ReplicaCache", () => {
     expect((await reader.readDirectory(SERVER_ID)).workspaces.get(workspace.id)).toEqual(workspace);
   });
 
-  it.each([undefined, 1])(
+  it.each([undefined, 1, 2])(
     "refetches old timeline projection %s without clearing the directory",
     async (version) => {
       const storage = new MemoryStorage();

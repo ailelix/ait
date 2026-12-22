@@ -16,10 +16,15 @@ import {
   BOT_TICKET_METHODS,
   BOT_WEIXIN_SETUP_METHODS,
 } from "@ait/protocol/bot/rpc-schemas";
-import { ProviderSnapshotEntrySchema, type ServerInfoStatusPayload } from "@ait/protocol/messages";
+import {
+  ProviderSnapshotEntrySchema,
+  type ServerInfoStatusPayload,
+  type SharePermission,
+} from "@ait/protocol/messages";
 import { compactProviderSnapshot } from "@ait/protocol/provider-snapshot-codec";
 import { sessionEventMethod } from "@ait/protocol/session-event-kinds";
 import { WORKSPACE_NOTEPAD_METHODS } from "@ait/protocol/workspace-notepad";
+import { WORKSPACE_STORAGE_METHODS } from "@ait/protocol/workspace-storage";
 import { object, type Payload } from "./types.js";
 import type { HubShareResourceKind } from "../hub/index.js";
 
@@ -42,10 +47,15 @@ export function serverInfo(
   info: Payload,
   implemented: Set<string>,
   guestScope?: HubShareResourceKind,
+  sharePermission?: SharePermission,
 ): Payload {
   // Scoped guests can read their directories, but whole-host subscriptions and
   // synchronization cursors are rejected by the daemon's guest policy.
-  const scopedGuest = guestScope === "workspace" || guestScope === "project";
+  const scopedGuest =
+    guestScope === "workspace" ||
+    guestScope === "project" ||
+    guestScope === "agent" ||
+    (guestScope === "node" && sharePermission !== undefined && sharePermission !== "operate");
   const has = (method: string) => implemented.has(method);
   const supports = (methods: readonly string[]) => methods.every(has);
   const supportsDirectories = [
@@ -95,6 +105,8 @@ export function serverInfo(
       BOT_TICKET_METHODS.every(has) &&
       BOT_TICKET_ANSWER_METHODS.every(has),
     workspaceNotepad: supports(WORKSPACE_NOTEPAD_METHODS),
+    // Sizes and paths of every Workspace on the host: whole-host operators only.
+    workspaceStorage: !scopedGuest && supports(WORKSPACE_STORAGE_METHODS),
     workspaceBotFeishuSetup:
       serverFeatures.has("workspace-bots-v2") &&
       BOT_METHODS.every(has) &&
@@ -140,6 +152,24 @@ export function serverInfo(
       serverFeatures.has("workspace-bot-permission-groups-v1") &&
       BOT_METHODS.every(has) &&
       BOT_PERMISSION_METHODS.every(has),
+    workspaceBotAgentConfigs:
+      serverFeatures.has("workspace-bots-v2") &&
+      serverFeatures.has("workspace-bot-agent-configs-v1") &&
+      BOT_METHODS.every(has) &&
+      BOT_PERMISSION_METHODS.every(has),
+    workspaceBotManageScope:
+      serverFeatures.has("workspace-bots-v2") &&
+      serverFeatures.has("workspace-bot-manage-scope-v1") &&
+      BOT_METHODS.every(has) &&
+      BOT_PERMISSION_METHODS.every(has),
+    workspaceBotChannelAccess:
+      serverFeatures.has("workspace-bots-v2") &&
+      serverFeatures.has("workspace-bot-channel-access-v1") &&
+      BOT_METHODS.every(has),
+    workspaceBotImages:
+      serverFeatures.has("workspace-bots-v2") &&
+      serverFeatures.has("workspace-bot-images-v1") &&
+      BOT_METHODS.every(has),
     providersSnapshot: has("provider.snapshot.get.request"),
     providersSnapshotCwd: has("provider.snapshot.get.request"),
     directorySync: !scopedGuest && supportsDirectories && serverFeatures.has("directory-sync-v1"),
@@ -150,6 +180,7 @@ export function serverInfo(
       serverFeatures.has("directory-subscriptions-v1"),
     daemonPairing: false,
     providerConfiguration: false,
+    providerConnections: !scopedGuest && has("provider.connection.request"),
     workspaceLabels: !scopedGuest && has("workspace.label.list.request"),
     workspaceSetupRun: has("workspace.setup.run.request"),
     workspaceSetupObservation:
@@ -157,6 +188,7 @@ export function serverInfo(
     workspaceTerminals: has("terminal.list.request"),
     checkoutForgeSetAutoMerge: has("checkout.forge.set_auto_merge.request"),
     checkoutRebase: has("checkout.rebase.request"),
+    checkoutPrUpdate: has("checkout.pr.update.request"),
     checkoutSetBase: has("checkout.set_base.request"),
     // Keep the legacy GitHub flags populated for clients that still select the
     // GitHub-specific RPCs while the forge-neutral aliases roll out.
@@ -166,11 +198,7 @@ export function serverInfo(
     forgeSearch: has("forge.search.request"),
     daemonStatusRpc: has("daemon.get_status.request"),
     hostStats: !scopedGuest && has("daemon.host_stats.request"),
-    onlineServiceSync: supports([
-      "relay.status.request",
-      "relay.start.request",
-      "relay.stop.request",
-    ]),
+    onlineServiceSync: has("relay.status.request"),
     daemonConfigReload: has("daemon.config.reload.request"),
     relayConfig: supports(["daemon.config.get.request", "daemon.config.set.request"]),
     pushTokenRevocation: has("push.unregister.request"),
@@ -193,6 +221,7 @@ export function serverInfo(
     workspaceRecovery: has("workspace.recovery.inspect.request"),
     workspaceFileEditing: has("fs.file.write.request"),
     providerUsageList: has("provider.usage.list.request"),
+    agentStatistics: has("agent.statistics.get.request"),
     providerUsageLedger: has("provider.usage.ledger.request"),
     agentDetach: has("agent.detach.request"),
     agentTimelineExport:
@@ -212,7 +241,8 @@ export function serverInfo(
     projectGithubClone: has("project.github.clone.request"),
     workspaceGithubRepositorySearch: has("workspace.github.search_repositories.request"),
     projectCreateDirectory: has("project.create_directory.request"),
-    projectList: guestScope !== "workspace" && has("project.list.request"),
+    projectList:
+      guestScope !== "agent" && guestScope !== "workspace" && has("project.list.request"),
     commitsList: has("checkout.commits.list.request"),
     commitBaseClassification: has("checkout.commits.list.request"),
     providerRemoval: has("daemon.config.set.request"),
@@ -223,6 +253,7 @@ export function serverInfo(
     workspaceSandbox: serverFeatures.has("workspace-sandbox-v1") && has("workspace.create.request"),
     workspaceReadOnly:
       serverFeatures.has("workspace-readonly-v1") && has("workspace.create.request"),
+    workspaceSuper: serverFeatures.has("workspace-super-v1") && has("workspace.create.request"),
     selectiveAgentTimeline: has("agent.timeline.set_subscription.request"),
     agentTimelineCachedReads:
       has("agent.timeline.get.request") && serverFeatures.has("agent-timeline-cached-reads-v1"),
@@ -269,9 +300,21 @@ export function serverInfo(
     sideQuestions: ["ask", "cancel", "history", "transfer"].every((operation) =>
       has(`agent.side_question.${operation}.request`),
     ),
+    agentInputQueue: has("agent.queue.update.request"),
   };
   return session("status", {
     status: "server_info",
+    ...(sharePermission
+      ? {
+          sharePermission,
+          shareCapabilities: {
+            listAgents: has("agent.list.request"),
+            sendMessage: has("agent.message.send.request"),
+            submitTask: has("share.task.submit.request"),
+            terminalInput: has("terminal.input"),
+          },
+        }
+      : {}),
     serverId: info.server_id,
     hostname: null,
     version: typeof info.version === "string" ? info.version : null,

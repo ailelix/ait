@@ -24,7 +24,7 @@ function center(url: string, node: object = {}): Response {
 
 const mocks = vi.hoisted(() => ({
   get: vi.fn(),
-  set: vi.fn(async () => {}),
+  set: vi.fn(async (_key: string, _value: string) => {}),
   remove: vi.fn(async () => {}),
   getInstallation: vi.fn(async () => "11111111-1111-4111-8111-111111111111"),
   setInstallation: vi.fn(async () => {}),
@@ -35,7 +35,8 @@ const mocks = vi.hoisted(() => ({
   currentState: "active",
 }));
 vi.mock("expo-secure-store", () => ({
-  getItemAsync: mocks.get,
+  getItemAsync: (key: string) =>
+    key.startsWith("ait.device.") ? Promise.resolve("ab".repeat(32)) : mocks.get(key),
   setItemAsync: mocks.set,
   deleteItemAsync: mocks.remove,
 }));
@@ -85,6 +86,107 @@ afterEach(() => {
 });
 
 describe("native mobile account storage and lifecycle", () => {
+  it.each(["android", "ios"])(
+    "renews a restored %s login on foreground and saves the new session in SecureStore",
+    async (platform) => {
+      mocks.platform = platform;
+      mocks.currentState = "background";
+      const origin = "https://center.test/api";
+      const now = Math.floor(Date.now() / 1000);
+      const token = (exp: number) => {
+        const payload = btoa(
+          JSON.stringify({ sub: "subject", oidc_session: "session", exp }),
+        ).replace(/=+$/, "");
+        return `header.${payload}.signature`;
+      };
+      const initial = token(now + 300);
+      const renewed = token(now + 864_000);
+      mocks.get.mockResolvedValue(
+        JSON.stringify({
+          center: origin,
+          name: "Me",
+          token: initial,
+          expiresAt: (now + 300) * 1000,
+        }),
+      );
+      const http = vi.fn(async (url: string, _options?: RequestInit) => {
+        if (url === `${origin}/v1/auth/providers`)
+          return Response.json({
+            authing_enabled: true,
+            native_login_enabled: true,
+            session_refresh_enabled: true,
+          });
+        if (url === `${origin}/v1/auth/refresh`)
+          return Response.json({
+            access_token: renewed,
+            expires_in: 864_000,
+            user: { id: "user", display_name: "Me", email: "me@example.test" },
+          });
+        return center(url);
+      });
+      vi.stubGlobal("fetch", http);
+      const { getNativeAccount } = await import("./native-account.native");
+      const manager = await getNativeAccount();
+      expect(http).not.toHaveBeenCalled();
+      const onState = mocks.appState.mock.calls[0]![1];
+      onState("active");
+      await vi.advanceTimersByTimeAsync(10); // virtual time
+      expect(http).toHaveBeenCalledWith(
+        `${origin}/v1/auth/refresh`,
+        expect.objectContaining({
+          method: "POST",
+          headers: expect.objectContaining({ Authorization: `Bearer ${initial}` }),
+        }),
+      );
+      const [key, value] = mocks.set.mock.lastCall!;
+      const saved = JSON.parse(value);
+      expect(key).toBe("ait.account.session.v1");
+      expect(saved).toMatchObject({
+        token: renewed,
+        center: origin,
+        nodeSessionId: "session",
+      });
+      expect(saved.expiresAt).toBeGreaterThan((now + 300) * 1000);
+      expect(JSON.stringify(mocks.setInstallation.mock.calls)).not.toContain(renewed);
+      expect(manager.snapshot()).toMatchObject({ status: "online", accountId: "subject" });
+      await manager.shutdown();
+      expect(mocks.remove).not.toHaveBeenCalled();
+    },
+  );
+
+  it("moves to a new persisted mobile installation when its key no longer matches", async () => {
+    mocks.get.mockResolvedValue(
+      JSON.stringify({
+        center: "https://center.test/api",
+        token: "saved-jwt",
+        expiresAt: Date.now() + 3600000,
+        name: "Me",
+      }),
+    );
+    const ids: string[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string, options?: RequestInit) => {
+        if (url.endsWith("/register")) {
+          ids.push(JSON.parse(String(options?.body)).installation_id);
+          if (ids.length === 1)
+            return Response.json({ error: { code: "device_key_mismatch" } }, { status: 403 });
+        }
+        return center(url);
+      }),
+    );
+    const { getNativeAccount } = await import("./native-account.native");
+    const manager = await getNativeAccount();
+    await vi.advanceTimersByTimeAsync(3); // virtual time
+    expect(ids).toEqual([
+      "11111111-1111-4111-8111-111111111111",
+      "22222222-2222-4222-8222-222222222222",
+    ]);
+    expect(mocks.setInstallation).toHaveBeenCalledWith("@ait:account-installation-v1", ids[1]);
+    expect(manager.snapshot().deviceReplaced).toBe(true);
+    await manager.shutdown();
+  });
+
   it.each(["android", "ios"])(
     "replaces a silent %s hub connection immediately after foreground verification",
     async (platform) => {

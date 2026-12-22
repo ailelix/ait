@@ -39,6 +39,60 @@ impl Fixture {
 }
 
 #[test]
+fn updates_only_the_displayed_open_pull_request() {
+    let fixture = Fixture::new(r#"if [ "$2" = view ]; then cat "$root/pr"; fi"#);
+    let url = "https://github.com/upstream/app/pull/7";
+    let mut pull = json!({
+        "number":7, "title":"Feature", "url":url, "state":"OPEN", "isDraft":true
+    });
+    fixture.payload("pr", &pull);
+    let update = |expected, action| {
+        fixture
+            .forge
+            .update_current_pull_request(fixture.cwd(), Some(expected), action)
+    };
+    let merge = PullRequestAction::Merge(PullRequestMergeMethod::Squash);
+    assert!(update(url, merge).is_err());
+    assert!(
+        fixture
+            .forge
+            .update_current_pull_request(fixture.cwd(), None, PullRequestAction::Ready)
+            .is_err()
+    );
+    assert!(
+        update(
+            "https://github.com/other/app/pull/7",
+            PullRequestAction::Close
+        )
+        .is_err()
+    );
+    assert!(
+        update(
+            "https://github.com/upstream/app/pull/8",
+            PullRequestAction::Ready
+        )
+        .is_err()
+    );
+    update(url, PullRequestAction::Ready).unwrap();
+    update(url, PullRequestAction::Close).unwrap();
+    pull["isDraft"] = json!(false);
+    fixture.payload("pr", &pull);
+    assert!(update(url, PullRequestAction::Ready).is_err());
+    update(url, merge).unwrap();
+    pull["state"] = json!("CLOSED");
+    fixture.payload("pr", &pull);
+    assert!(update(url, PullRequestAction::Close).is_err());
+    assert!(update(url, merge).is_err());
+
+    let calls = fixture.calls();
+    for command in ["ready", "close", "merge"] {
+        assert_eq!(calls.matches(&format!("pr\n{command}\n")).count(), 1);
+        assert!(calls.contains(&format!("pr\n{command}\n{url}\n")));
+    }
+    assert!(!calls.contains("--delete-branch"));
+}
+
+#[test]
 fn enterprise_gh_calls_route_to_remote_host_with_interactive_prompts_disabled() {
     let fixture = Fixture::new("printf '[]'");
     run(
@@ -131,16 +185,16 @@ fn search_merges_kinds_by_recency_before_applying_the_shared_result_limit() {
 }
 
 #[test]
-fn search_reads_change_request_author_and_diff_size() {
+fn search_reads_change_request_author_diff_size_and_draft() {
     let fixture = Fixture::new("cat \"$root/$1.json\"");
     fixture.payload(
         "pr.json",
         &json!([
             {"number":7,"title":"sized","url":"https://example/7","state":"OPEN",
              "author":{"login":"octocat","is_bot":false},
-             "additions":963,"deletions":354,"changedFiles":15},
+             "additions":963,"deletions":354,"changedFiles":15,"isDraft":true},
             {"number":8,"title":"automated","url":"https://example/8","state":"OPEN",
-             "author":{"login":"app/dependabot","is_bot":true},"additions":1}
+             "author":{"login":"app/dependabot","is_bot":true},"additions":1,"isDraft":false}
         ]),
     );
     let result = fixture
@@ -156,7 +210,7 @@ fn search_reads_change_request_author_and_diff_size() {
     assert!(
         fixture
             .calls()
-            .contains("author,additions,deletions,changedFiles\n")
+            .contains("author,additions,deletions,changedFiles,isDraft\n")
     );
     let sized = &result.items[0];
     assert_eq!(sized.author.as_deref(), Some("octocat"));
@@ -172,7 +226,9 @@ fn search_reads_change_request_author_and_diff_size() {
             changed_files: 15,
         })
     );
+    assert_eq!(sized.is_draft, Some(true));
     let automated = &result.items[1];
+    assert_eq!(automated.is_draft, Some(false));
     assert_eq!(automated.author.as_deref(), Some("app/dependabot"));
     assert_eq!(automated.author_avatar_url, None);
     assert_eq!(automated.diff_stat, None);
@@ -290,6 +346,81 @@ fn timeline_distinguishes_missing_pull_requests_forbidden_access_and_unrelated_f
             assert_eq!(result.unwrap_err().kind, ForgeFailureKind::Unknown);
         }
     }
+}
+
+#[test]
+fn status_reports_github_merge_readiness_and_the_target_repository_methods() {
+    let fixture = Fixture::new(
+        r#"
+case "$1 $2" in
+  "pr view") cat "$root/pr.json" ;;
+  "api graphql") cat "$root/policy.json" ;;
+  *) exit 1 ;;
+esac"#,
+    );
+    fixture.payload(
+        "pr.json",
+        &json!({
+            "number": 7, "url": "https://github.com/parent/upstream/pull/7",
+            "title": "Work", "state": "OPEN", "mergeable": "MERGEABLE",
+            "mergeStateStatus": "CLEAN", "autoMergeRequest": null
+        }),
+    );
+    let policy = json!({
+        "mergeCommitAllowed": false, "squashMergeAllowed": true, "rebaseMergeAllowed": false
+    });
+    fixture.payload("policy.json", &json!({"data": {"repository": policy}}));
+
+    let status = fixture
+        .forge
+        .current_pull_request_status(fixture.cwd())
+        .unwrap()
+        .status
+        .unwrap();
+
+    let facts = status.forge_specific.unwrap();
+    assert_eq!(facts["forge"], "github");
+    assert_eq!(facts["mergeStateStatus"], "CLEAN");
+    assert_eq!(facts["repository"], policy);
+    assert_eq!(status.github.unwrap()["repository"], policy);
+    let calls = fixture.calls();
+    assert!(calls.contains("mergeStateStatus"));
+    assert!(calls.contains("-f\nowner=parent\n-f\nname=upstream\n"));
+}
+
+#[test]
+fn status_keeps_github_restrictions_when_the_method_lookup_fails() {
+    let fixture = Fixture::new(r#"test "$1" = pr || exit 1; cat "$root/pr.json""#);
+    fixture.payload(
+        "pr.json",
+        &json!({
+            "number": 7, "url": "https://github.com/acme/app/pull/7",
+            "title": "Work", "state": "OPEN", "mergeable": "MERGEABLE",
+            "mergeStateStatus": "BLOCKED",
+            "autoMergeRequest": {
+                "mergeMethod": "SQUASH", "enabledBy": {"login": "octocat"},
+                "enabledAt": "2026-12-15T01:00:00Z", "commitBody": "private body"
+            }
+        }),
+    );
+
+    let status = fixture
+        .forge
+        .current_pull_request_status(fixture.cwd())
+        .unwrap()
+        .status
+        .unwrap();
+
+    let facts = status.forge_specific.unwrap();
+    assert_eq!(facts["mergeStateStatus"], "BLOCKED");
+    assert!(facts.get("repository").is_none());
+    assert_eq!(
+        facts["autoMergeRequest"],
+        json!({
+            "mergeMethod": "SQUASH", "enabledBy": "octocat", "enabledAt": "2026-12-15T01:00:00Z"
+        })
+    );
+    assert!(fixture.calls().contains("autoMergeRequest"));
 }
 
 #[test]

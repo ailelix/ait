@@ -3,8 +3,14 @@ import { Pressable, View } from "react-native";
 import { useTranslation } from "react-i18next";
 import { StyleSheet, useUnistyles } from "react-native-unistyles";
 import { DropdownMenu } from "@/components/ui/dropdown-menu";
-import { bytes, memoryPercent, percent, resolveHostMonitorState } from "@/host-monitor/model";
-import { useHostMonitor } from "@/host-monitor/use-host-monitor";
+import {
+  bytes,
+  memoryPercent,
+  percent,
+  reportsMemoryPressure,
+  resolveHostMonitorState,
+} from "@/host-monitor/model";
+import { useHostMonitor, type MonitorSelection } from "@/host-monitor/use-host-monitor";
 import { HostMonitorDetailsMenu } from "@/host-monitor/view";
 import { getHostRuntimeStore, useHostRuntimeConnectionStatus } from "@/runtime/host-runtime";
 import { diskUsedPercent, isCpuAlert, systemDisk } from "./model";
@@ -22,18 +28,13 @@ interface HostGroupProps {
  * and opening upward. Mounted only with the bar, so the summary polls only while the bar shows;
  * `useHostStats` also pauses it while the page is hidden or the host is offline.
  */
-export function HostGroup({ showCpu, showMemory, showDisk, showNetwork }: HostGroupProps) {
-  const monitor = useHostMonitor(true);
+export function HostGroup({
+  selection,
+  ...items
+}: HostGroupProps & { selection: MonitorSelection }) {
+  const monitor = useHostMonitor(true, selection);
   if (!monitor) return null;
-  return (
-    <HostGroupItems
-      monitor={monitor}
-      showCpu={showCpu}
-      showMemory={showMemory}
-      showDisk={showDisk}
-      showNetwork={showNetwork}
-    />
-  );
+  return <HostGroupItems monitor={monitor} {...items} />;
 }
 
 function HostGroupItems({
@@ -51,6 +52,7 @@ function HostGroupItems({
   const current = stale ? undefined : snapshot?.current;
   const cpu = current?.cpuPercent ?? null;
   const memory = current ? memoryPercent(current) : null;
+  const memoryPressure = reportsMemoryPressure(current);
   const disk = stale ? null : systemDisk(snapshot);
   const diskUsed = diskUsedPercent(disk);
   // A host still connecting is not offline yet: it stays neutral until the connection fails.
@@ -158,10 +160,13 @@ function HostGroupItems({
           zone="left"
           onPress={openDetails}
           cardDisabled={cardDisabled}
-          accessibilityLabel={`${t("hostMonitor.memory")} ${percent(memory)}`}
+          accessibilityLabel={`${t(memoryPressure ? "hostMonitor.memoryPressure" : "hostMonitor.memory")} ${percent(memory)}`}
           content={
             <StatusBarCard
-              headline={t("statusBar.memory.headline", { value: percent(memory) })}
+              headline={t(
+                memoryPressure ? "statusBar.memory.pressureHeadline" : "statusBar.memory.headline",
+                { value: percent(memory) },
+              )}
               lines={[
                 current
                   ? {

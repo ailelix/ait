@@ -4,19 +4,20 @@
 
 /// Client methods implemented by this component; consumed by capability discovery.
 pub const METHODS: &[MethodSpec] = &[
-    MethodSpec::request("forge.search.request"),
-    MethodSpec::request("github.search.request"),
-    MethodSpec::request("checkout.pr.create.request"),
-    MethodSpec::request("checkout.pr.merge.request"),
-    MethodSpec::request("checkout.pr.status.request"),
-    MethodSpec::request("checkout.pr.timeline.request"),
-    MethodSpec::request("checkout.forge.set_auto_merge.request"),
-    MethodSpec::request("checkout.forge.get_check_details.request"),
-    MethodSpec::request("checkout.github.set_auto_merge.request"),
-    MethodSpec::request("checkout.github.get_check_details.request"),
+    MethodSpec::request("forge.search.request").read(GuestTarget::Git),
+    MethodSpec::request("github.search.request").read(GuestTarget::Git),
+    MethodSpec::request("checkout.pr.create.request").write(GuestTarget::GitRemote),
+    MethodSpec::request("checkout.pr.merge.request").write(GuestTarget::GitRemote),
+    MethodSpec::request("checkout.pr.update.request").write(GuestTarget::GitRemote),
+    MethodSpec::request("checkout.pr.status.request").read(GuestTarget::Git),
+    MethodSpec::request("checkout.pr.timeline.request").read(GuestTarget::Git),
+    MethodSpec::request("checkout.forge.set_auto_merge.request").write(GuestTarget::GitRemote),
+    MethodSpec::request("checkout.forge.get_check_details.request").read(GuestTarget::Git),
+    MethodSpec::request("checkout.github.set_auto_merge.request").write(GuestTarget::GitRemote),
+    MethodSpec::request("checkout.github.get_check_details.request").read(GuestTarget::Git),
 ];
 
-use model::methods::MethodSpec;
+use model::methods::{GuestTarget, MethodSpec};
 use serde_json::Value;
 
 use crate::forge::ports as port;
@@ -24,25 +25,30 @@ use crate::forge::protocol;
 use crate::forge::service::Forge;
 use crate::git::protocol::{CheckoutError, CheckoutErrorCode};
 use crate::support::error::ErrorCode;
+use model::methods::{Method, split};
 use model::rpc::{decode, encode};
 
 /// Execute a filesystem request.
 ///
 /// # Errors
 /// Rejects invalid parameters, unknown methods, or failed result encoding.
-pub(crate) fn execute(forge: &Forge, method: &str, params: Value) -> Result<Value, ErrorCode> {
-    match method {
-        "forge.search.request" => search(forge, &decode(params)?, false),
-        "github.search.request" => search(forge, &decode(params)?, true),
-        "checkout.pr.create.request" => create(forge, decode(params)?),
-        "checkout.pr.merge.request" => merge(forge, &decode(params)?),
-        "checkout.pr.status.request" => status(forge, &decode(params)?),
-        "checkout.pr.timeline.request" => timeline(forge, decode(params)?),
-        "checkout.forge.set_auto_merge.request" | "checkout.github.set_auto_merge.request" => {
-            auto_merge(forge, decode(params)?)
-        }
-        "checkout.forge.get_check_details.request"
-        | "checkout.github.get_check_details.request" => check_details(forge, decode(params)?),
+pub(crate) fn execute(forge: &Forge, method: &Method, params: Value) -> Result<Value, ErrorCode> {
+    match method.split() {
+        ("forge", "search") => search(forge, &decode(params)?, false),
+        ("github", "search") => search(forge, &decode(params)?, true),
+        ("checkout", path) => match split(path) {
+            ("pr", action) => match action {
+                "create" => create(forge, decode(params)?),
+                "merge" => merge(forge, &decode(params)?),
+                "update" => update(forge, &decode(params)?),
+                "status" => status(forge, &decode(params)?),
+                "timeline" => timeline(forge, decode(params)?),
+                _ => Err(ErrorCode::MethodNotFound),
+            },
+            ("forge" | "github", "set_auto_merge") => auto_merge(forge, decode(params)?),
+            ("forge" | "github", "get_check_details") => check_details(forge, decode(params)?),
+            _ => Err(ErrorCode::MethodNotFound),
+        },
         _ => Err(ErrorCode::MethodNotFound),
     }
 }
@@ -145,7 +151,22 @@ fn create(forge: &Forge, request: protocol::PullRequestCreateRequest) -> Result<
 fn merge(forge: &Forge, request: &protocol::PullRequestMergeRequest) -> Result<Value, ErrorCode> {
     mutation(
         &request.cwd,
-        forge.merge_current_pull_request(&request.cwd, port_merge_method(request.merge_method)),
+        forge.update_current_pull_request(
+            &request.cwd,
+            request.expected_url.as_deref(),
+            port::PullRequestAction::Merge(port_merge_method(request.merge_method)),
+        ),
+    )
+}
+
+fn update(forge: &Forge, request: &protocol::PullRequestUpdateRequest) -> Result<Value, ErrorCode> {
+    let action = match request.action {
+        protocol::PullRequestUpdate::Ready => port::PullRequestAction::Ready,
+        protocol::PullRequestUpdate::Close => port::PullRequestAction::Close,
+    };
+    mutation(
+        &request.cwd,
+        forge.update_current_pull_request(&request.cwd, Some(&request.expected_url), action),
     )
 }
 
@@ -180,8 +201,8 @@ fn auto_merge(
     }
 }
 
-fn status(forge: &Forge, request: &protocol::ForgePathRequest) -> Result<Value, ErrorCode> {
-    let result = forge.current_pull_request_status(&request.cwd);
+fn status(forge: &Forge, request: &protocol::PullRequestStatusRequest) -> Result<Value, ErrorCode> {
+    let result = forge.current_pull_request_status(&request.cwd, request.prefer_cached);
     match result {
         Ok(read) => encode(
             pull_request_status_result(&request.cwd, read),
@@ -432,6 +453,7 @@ fn protocol_search_item(item: port::ForgeSearchItem, legacy: bool) -> protocol::
         additions: item.diff_stat.map(|stat| stat.additions),
         deletions: item.diff_stat.map(|stat| stat.deletions),
         changed_files: item.diff_stat.map(|stat| stat.changed_files),
+        is_draft: item.is_draft,
     }
 }
 

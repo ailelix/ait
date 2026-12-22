@@ -122,6 +122,27 @@ export const agentControls = {
     archive: "Archive conversation",
     newConversation: "New conversation",
   },
+  ait: {
+    review: "Review edits and commands",
+    reviewDescription: "Approve each file change and Bash command on the host.",
+    readOnly: "Read only",
+    readOnlyDescription: "List, find, read and search project files without running commands.",
+    planDescription:
+      "Answer questions or propose a plan without editing files or running commands.",
+    autoEdit: "Auto-edit files",
+    acceptEditsDescription:
+      "Create and edit project files automatically. Approve each Bash command on the host.",
+    yolo: "YOLO",
+    yoloDescription:
+      "Skip approval for edits and Bash in this session. Commands run as the host user with access outside the project and to the network.",
+    createFile: "Create file",
+    editFile: "Edit file",
+    replaceFile: "Replace file",
+    runBash: "Run Bash command on host",
+    bashWarning:
+      "This command can access files outside the project and the network. Its output goes to the model.",
+    approveOnce: "Approve once",
+  },
   mode: {
     allowFileWrites: "Allow file writes",
     askAndRemember: "Ask and remember",

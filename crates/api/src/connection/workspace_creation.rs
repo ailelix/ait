@@ -6,34 +6,28 @@ use domain::creation::protocol::{Kind, Phase, Snapshot};
 use metadata::directory::rpc::directory::WorkspaceCreated;
 use model::creation::Creations;
 use model::events::Subscription;
-use model::outbound::Outbound;
+use model::outbound::{Outbound, QueueError};
 use model::runtime::Runtime;
-use model::{Context, DispatchError, ErrorCode};
+use model::{Context, ErrorCode};
 use serde_json::{Value, json};
 use tracing::Instrument;
 
 use crate::Shared;
 
-pub(super) async fn request(
-    context: &mut Option<Context<'_>>,
-    state: &Shared,
-) -> Result<(), DispatchError> {
-    if context.is_none() {
-        return Ok(());
-    }
-    let Some(mut context) = context.take_if(|context| {
-        context.request.method == "workspace.create.request"
-            && context
-                .request
-                .params
-                .get("agent")
-                .is_some_and(|agent| !agent.is_null())
-    }) else {
-        return Err(DispatchError::NotImplemented);
-    };
+/// Whether a `workspace.create` request also launches an initial Agent, which this module
+/// composes; a plain creation stays with metadata.
+pub(super) fn launches_agent(params: &Value) -> bool {
+    params.get("agent").is_some_and(|agent| !agent.is_null())
+}
+
+/// Provision a Workspace and its initial Agent under one creation receipt.
+///
+/// # Errors
+/// Returns an encoding or queue failure when the response cannot be delivered.
+pub(super) async fn request(mut context: Context, state: &Shared) -> Result<(), QueueError> {
     let input = match prepare(&mut context, state).await {
         Ok(input) => input,
-        Err(error) => return context.respond(Err(error)).map_err(Into::into),
+        Err(error) => return context.respond(Err(error)),
     };
     if let Some(subscription) = &input.subscription {
         subscription.activate()?;
@@ -88,14 +82,16 @@ struct Input {
     subscription: Option<Subscription>,
 }
 
-async fn prepare(context: &mut Context<'_>, state: &Shared) -> Result<Input, ErrorCode> {
-    if state.provider.agent_execution.is_none() {
-        return Err(ErrorCode::UnsupportedCapability);
-    }
+async fn prepare(context: &mut Context, state: &Shared) -> Result<Input, ErrorCode> {
     let request: domain::workspace::protocol::directory::WorkspaceCreateRequest =
         serde_json::from_value(context.request.params.clone())
             .map_err(|_| ErrorCode::InvalidMessage)?;
-    let agent = request.agent.ok_or(ErrorCode::InvalidMessage)?;
+    let mut agent = request.agent.ok_or(ErrorCode::InvalidMessage)?;
+    let fields = agent.as_object_mut().ok_or(ErrorCode::InvalidMessage)?;
+    fields.remove("author");
+    if let Some(author) = context.actor.message_author() {
+        fields.insert("author".into(), json!(author));
+    }
     let intent = provider::rpc::agent_execution::workspace_creation::validate(&agent)?;
     let observe = request.subscribe.unwrap_or(false);
     if observe && context.available_subscriptions == 0 {
@@ -112,7 +108,7 @@ async fn prepare(context: &mut Context<'_>, state: &Shared) -> Result<Input, Err
         Some(
             context
                 .runtime
-                .run_shared(Some(creations), ErrorCode::RegistryIo, move |creations| {
+                .run_shared(creations, ErrorCode::RegistryIo, move |creations| {
                     creations.observe(Kind::Workspace, &key, outbound)
                 })
                 .await?,
@@ -140,7 +136,7 @@ async fn validate_agent_identity(
     let key = key.to_owned();
     let existing = state
         .runtime
-        .run_shared(Some(creations), ErrorCode::RegistryIo, move |creations| {
+        .run_shared(creations, ErrorCode::RegistryIo, move |creations| {
             creations.snapshot(Kind::Workspace, &key)
         })
         .await?;
@@ -156,22 +152,24 @@ async fn create(
     params: Value,
 ) -> Result<Value, ErrorCode> {
     let intent = input.intent.clone();
+    // Provisioning runs Git once per member of a super workspace. The clone shares every
+    // internally synchronized adapter, so the directory lock is held only while copying the
+    // handle and directory reads do not wait for the checkouts.
     let mut created = composition
         .runtime
-        .run(
+        .run_shared(
             composition.metadata.directory.clone(),
             ErrorCode::RegistryIo,
             move |directory| {
+                let directory = directory.lock().map_err(|_| ErrorCode::RegistryIo)?.clone();
                 metadata::directory::rpc::directory::workspace_creation_with_agent(
-                    directory, params, intent,
+                    &directory, params, intent,
                 )
                 .map_err(Into::into)
             },
         )
         .await?;
-    if let Some(workspace) = created.created_worktree_id.clone()
-        && composition.metadata.workspace_automation.is_some()
-    {
+    if let Some(workspace) = created.created_worktree_id.clone() {
         // Setup is a separate workspace resource; its failure does not erase a provisioned checkout.
         let _ = composition
             .runtime
@@ -228,14 +226,10 @@ async fn await_finished(composition: &Composition, key: String) -> Result<Snapsh
     // Observe before reading so no later transition goes unnoticed.
     let (progress_guard, mut snapshot) = composition
         .runtime
-        .run_shared_queued(
-            Some(creations.clone()),
-            ErrorCode::RegistryIo,
-            move |creations| {
-                let guard = creations.observe(Kind::Workspace, &first_key, outbound)?;
-                Ok((guard, current(creations, &first_key)?))
-            },
-        )
+        .run_shared_queued(creations.clone(), ErrorCode::RegistryIo, move |creations| {
+            let guard = creations.observe(Kind::Workspace, &first_key, outbound)?;
+            Ok((guard, current(creations, &first_key)?))
+        })
         .await?;
     progress_guard
         .activate()
@@ -250,11 +244,9 @@ async fn await_finished(composition: &Composition, key: String) -> Result<Snapsh
         let key = key.clone();
         snapshot = composition
             .runtime
-            .run_shared_queued(
-                Some(creations.clone()),
-                ErrorCode::RegistryIo,
-                move |creations| current(creations, &key),
-            )
+            .run_shared_queued(creations.clone(), ErrorCode::RegistryIo, move |creations| {
+                current(creations, &key)
+            })
             .await?;
     }
     Ok(snapshot)
@@ -276,12 +268,9 @@ async fn finish(
     created: &mut WorkspaceCreated,
     receipt: Snapshot,
 ) -> Result<(), ErrorCode> {
-    let execution = composition
+    let result = composition
         .provider
         .agent_execution
-        .as_ref()
-        .ok_or(ErrorCode::UnsupportedCapability)?;
-    let result = execution
         .execute(
             "internal.workspace.agent.create",
             json!({
@@ -292,7 +281,7 @@ async fn finish(
     let creations = Arc::new(composition.metadata.creations.clone());
     let snapshot = composition
         .runtime
-        .run_shared_queued(Some(creations), ErrorCode::RegistryIo, move |creations| {
+        .run_shared_queued(creations, ErrorCode::RegistryIo, move |creations| {
             let mut snapshot = creations
                 .snapshot(Kind::Workspace, &receipt.idempotency_key)?
                 .ok_or(ErrorCode::RegistryIo)?;

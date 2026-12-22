@@ -238,6 +238,31 @@ async fn an_agent_caller_gets_waiting_from_agent_wait_without_blocking() {
 }
 
 #[tokio::test]
+async fn a_ten_minute_agent_wait_returns_its_own_timeout_over_http() {
+    let scoped = Scoped::start().await;
+    let target = running(&scoped, json!({})).await;
+    let arguments = json!({"agentId":target,"timeoutMs":600_000});
+
+    tokio::time::pause();
+    let started = tokio::time::Instant::now();
+    let waited = scoped.call(TOKEN, None, "agent_wait", arguments).await; // virtual time
+    let elapsed = started.elapsed();
+    tokio::time::resume();
+
+    assert_eq!(structured(&waited)["status"], "timeout", "{waited}");
+    assert!(elapsed >= Duration::from_secs(600));
+    let current = scoped
+        .call(TOKEN, None, "agent_get", json!({"agentId":target}))
+        .await;
+    assert_eq!(
+        structured(&current)["snapshot"]["status"],
+        "running",
+        "{current}"
+    );
+    scoped.stop().await;
+}
+
+#[tokio::test]
 async fn an_external_caller_still_blocks_in_agent_wait() {
     let scoped = Scoped::start().await;
     let target = running(&scoped, json!({})).await;
@@ -322,17 +347,19 @@ async fn a_peer_call_never_registers() {
     let target = running(&scoped, json!({})).await;
     let idle = scoped.agent(json!({})).await;
 
+    tokio::time::pause();
     let waited = scoped
         .peer(
             &from,
             peer::request(
                 "agent_wait",
-                json!({"agentId":target,"timeoutMs":1}),
+                json!({"agentId":target,"timeoutMs":600_000}),
                 Some(&caller),
             ),
         )
-        .await
+        .await // virtual time
         .expect("a tool result");
+    tokio::time::resume();
     let created = scoped
         .peer(
             &from,
@@ -471,5 +498,112 @@ async fn reading_a_settled_agent_reports_the_observation_once() {
         .await;
     assert!(succeeded(&bot), "{bot}");
     assert!(scoped.reads.taken().is_empty());
+    scoped.stop().await;
+}
+
+#[tokio::test]
+async fn agent_inputs_use_resolved_caller_for_initial_and_followup_messages() {
+    let scoped = Scoped::start().await;
+    scoped.setup(codex_modes(&["auto"])).await;
+    let caller = scoped.subtree_agent().await;
+    let token = scoped.subtree_credential(&caller);
+    let created = scoped
+        .call(
+            &token,
+            None,
+            "agent_create",
+            json!({"provider":"codex/offline-model","title":"Child","initialPrompt":"hello"}),
+        )
+        .await;
+    let child = structured(&created)["agentId"].as_str().unwrap();
+    let target = json!({"agentId":child,"timeoutMs":10_000});
+    scoped
+        .rpc("agent.finish.wait.request", target.clone())
+        .await;
+    let reply = scoped
+        .call(
+            &token,
+            None,
+            "agent_prompt",
+            json!({"agentId":child,"prompt":"hello"}),
+        )
+        .await;
+    assert_eq!(structured(&reply)["accepted"], true, "{reply}");
+    scoped.rpc("agent.finish.wait.request", target).await;
+    let page = scoped
+        .rpc("agent.timeline.get.request", json!({"agentId":child}))
+        .await;
+    let inputs: Vec<_> = page["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|entry| &entry["item"])
+        .filter(|item| item["type"] == "user_message")
+        .collect();
+    assert_eq!(inputs.len(), 2, "{page}");
+    assert_ne!(inputs[0]["clientMessageId"], inputs[1]["clientMessageId"]);
+    for input in inputs {
+        assert_eq!(
+            input["author"],
+            json!({"kind":"agent","shortId":&caller[..8]}),
+            "{input}"
+        );
+    }
+    scoped.stop().await;
+}
+
+#[tokio::test]
+async fn only_bound_credentials_sign_inputs_even_with_the_same_caller_header() {
+    let scoped = Scoped::start().await;
+    scoped.setup(codex_modes(&["auto"])).await;
+    let caller = scoped.agent(json!({})).await;
+    let token = scoped
+        .fixture
+        .api
+        .shared
+        .agent_tokens
+        .as_ref()
+        .unwrap()
+        .issue(&caller);
+    for (credential, verified) in [(TOKEN, false), (token.secret().expose_secret(), true)] {
+        let reply = scoped
+            .call(
+                credential,
+                Some(&caller),
+                "agent_create",
+                json!({"provider":"codex/offline-model","title":"Child","initialPrompt":"hello"}),
+            )
+            .await;
+        let id = structured(&reply)["agentId"].as_str().unwrap();
+        let wait = json!({"agentId":id,"timeoutMs":10_000});
+        scoped.rpc("agent.finish.wait.request", wait.clone()).await;
+        let result = scoped
+            .call(
+                credential,
+                Some(&caller),
+                "agent_prompt",
+                json!({"agentId":id,"prompt":"hello"}),
+            )
+            .await;
+        assert_eq!(structured(&result)["accepted"], true);
+        scoped.rpc("agent.finish.wait.request", wait).await;
+        let page = scoped
+            .rpc("agent.timeline.get.request", json!({"agentId":id}))
+            .await;
+        let authors: Vec<_> = page["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|e| &e["item"])
+            .filter(|i| i["type"] == "user_message")
+            .map(|i| i["author"].clone())
+            .collect();
+        let expected = if verified {
+            json!({"kind":"agent","shortId":&caller[..8]})
+        } else {
+            Value::Null
+        };
+        assert_eq!(authors, vec![expected; 2]);
+    }
     scoped.stop().await;
 }

@@ -230,6 +230,7 @@ async fn images_reach_text_only_models_too_and_provider_options_reach_the_launch
         .await
         .unwrap();
     let events = complete(session.as_mut()).await;
+    assert!(session.accepts_images());
     // OMP describes the image to a text-only model in a hidden message, which Ait omits.
     let rows: Vec<_> = events
         .iter()
@@ -292,7 +293,7 @@ async fn images_reach_text_only_models_too_and_provider_options_reach_the_launch
     }
     let launches = launches(&calls);
     assert_eq!(launches.len(), 2);
-    assert_eq!(launches[0][4..6], ["--smol", "test/plain"]);
+    assert_eq!(launches[0][5..7], ["--smol", "test/plain"]);
     assert!(!launches[1].contains(&"--smol".to_owned()));
 }
 

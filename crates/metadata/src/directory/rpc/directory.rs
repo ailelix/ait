@@ -2,30 +2,30 @@
 
 /// Client methods implemented by this component branch.
 pub const METHODS: &[MethodSpec] = &[
-    MethodSpec::request("project.add.request"),
-    MethodSpec::request("project.create_directory.request"),
-    MethodSpec::request("project.list.request"),
-    MethodSpec::request("project.rename.request"),
-    MethodSpec::request("project.remove.request"),
-    MethodSpec::request("workspace.open.request"),
-    MethodSpec::request("workspace.create.request"),
-    MethodSpec::request("workspace.list.request"),
-    MethodSpec::request("workspace.get.request"),
-    MethodSpec::request("workspace.archive.request"),
-    MethodSpec::request("workspace.title.set.request"),
-    MethodSpec::request("workspace.pin.set.request"),
+    MethodSpec::request("project.add.request").write(GuestTarget::Legacy),
+    MethodSpec::request("project.create_directory.request").write(GuestTarget::Legacy),
+    MethodSpec::request("project.list.request").read(GuestTarget::ProjectList),
+    MethodSpec::request("project.rename.request").write(GuestTarget::Legacy),
+    MethodSpec::request("project.remove.request").write(GuestTarget::Legacy),
+    MethodSpec::request("workspace.open.request").write(GuestTarget::WorkspaceOpen),
+    MethodSpec::request("workspace.create.request").write(GuestTarget::WorkspaceCreate),
+    MethodSpec::request("workspace.list.request").read(GuestTarget::WorkspaceList),
+    MethodSpec::request("workspace.get.request").read(GuestTarget::WorkspaceInfo),
+    MethodSpec::request("workspace.archive.request").write(GuestTarget::WorkspaceManage),
+    MethodSpec::request("workspace.title.set.request").write(GuestTarget::WorkspaceManage),
+    MethodSpec::request("workspace.pin.set.request").write(GuestTarget::Legacy),
 ];
 
 /// Client methods implemented by this component branch.
 pub const PROJECT_CONFIG_METHODS: &[MethodSpec] = &[
-    MethodSpec::request("project.config.read.request"),
-    MethodSpec::request("project.config.write.request"),
+    MethodSpec::request("project.config.read.request").read(GuestTarget::RepoRoot),
+    MethodSpec::request("project.config.write.request").write(GuestTarget::Legacy),
 ];
 
 /// Client methods implemented by this component branch.
 pub const PROJECT_ICON_METHODS: &[MethodSpec] = &[
-    MethodSpec::request("project.icon.set.request"),
-    MethodSpec::request("project.icon.get.request"),
+    MethodSpec::request("project.icon.set.request").write(GuestTarget::Legacy),
+    MethodSpec::request("project.icon.get.request").read(GuestTarget::Project),
 ];
 
 use base64::Engine;
@@ -43,7 +43,7 @@ use domain::workspace::protocol::workspace::{
     WorkspaceDescriptorPayload, WorkspaceProjectDescriptorPayload,
 };
 use domain::workspace::records::{PersistedProjectRecord, PersistedWorkspaceRecord};
-use model::methods::MethodSpec;
+use model::methods::{GuestTarget, MethodSpec};
 use serde_json::Value;
 
 use crate::directory::protocol::project_config::{
@@ -57,6 +57,7 @@ use crate::directory::protocol::project_icon::{
 use crate::directory::service::directory::{Directory, DirectoryError, normalize_optional_text};
 use crate::support::error::ErrorCode;
 use crate::support::time::now_timestamp;
+use model::methods::{Method, split};
 use model::rpc::{decode, encode};
 
 pub(crate) mod listing;
@@ -66,28 +67,51 @@ mod target;
 
 /// Decode and execute one metadata directory request.
 ///
+/// # Arguments
+/// * `directory` - Project and Workspace registry.
+/// * `method` - Full method, nothing consumed; matched under `project` or `workspace`.
+/// * `params` - Request parameters, decoded by the selected operation.
+///
 /// # Errors
 /// Returns safe validation, capability or registry errors; expected business failures stay inline.
-pub fn execute(directory: &mut Directory, method: &str, params: Value) -> Result<Value, ErrorCode> {
-    match method {
-        "project.add.request" => project_add(directory, &decode(params)?),
-        "project.create_directory.request" => project_create_directory(directory, &decode(params)?),
-        "project.config.read.request" => project_config_read(directory, decode(params)?),
-        "project.config.write.request" => project_config_write(directory, decode(params)?),
-        "project.icon.set.request" => project_icon_set(directory, decode(params)?),
-        "project.icon.get.request" => project_icon_get(directory, decode(params)?),
-        "project.list.request" => project_list(directory, &decode(params)?),
-        "project.rename.request" => project_rename(directory, decode(params)?),
-        "project.remove.request" => project_remove(directory, decode(params)?),
-        "workspace.open.request" => workspace_open(directory, &decode(params)?),
-        "workspace.create.request" => {
-            workspace_creation(directory, params).map(|reply| reply.value)
-        }
-        "workspace.list.request" => workspace_list(directory, &decode(params)?),
-        "workspace.get.request" => target::get(directory, decode(params)?),
-        "workspace.archive.request" => workspace_archive(directory, decode(params)?),
-        "workspace.title.set.request" => workspace_title_set(directory, decode(params)?),
-        "workspace.pin.set.request" => workspace_pin_set(directory, decode(params)?),
+pub fn execute(
+    directory: &mut Directory,
+    method: &Method,
+    params: Value,
+) -> Result<Value, ErrorCode> {
+    match method.split() {
+        ("project", path) => project(directory, path, params),
+        ("workspace", path) => workspace(directory, path, params),
+        _ => Err(ErrorCode::MethodNotFound),
+    }
+}
+
+/// Match the segments after `project`.
+fn project(directory: &mut Directory, path: &str, params: Value) -> Result<Value, ErrorCode> {
+    match split(path) {
+        ("add", "") => project_add(directory, &decode(params)?),
+        ("create_directory", "") => project_create_directory(directory, &decode(params)?),
+        ("config", "read") => project_config_read(directory, decode(params)?),
+        ("config", "write") => project_config_write(directory, decode(params)?),
+        ("icon", "set") => project_icon_set(directory, decode(params)?),
+        ("icon", "get") => project_icon_get(directory, decode(params)?),
+        ("list", "") => project_list(directory, &decode(params)?),
+        ("rename", "") => project_rename(directory, decode(params)?),
+        ("remove", "") => project_remove(directory, decode(params)?),
+        _ => Err(ErrorCode::MethodNotFound),
+    }
+}
+
+/// Match the segments after `workspace`.
+fn workspace(directory: &mut Directory, path: &str, params: Value) -> Result<Value, ErrorCode> {
+    match split(path) {
+        ("open", "") => workspace_open(directory, &decode(params)?),
+        ("create", "") => workspace_creation(directory, params).map(|reply| reply.value),
+        ("list", "") => workspace_list(directory, &decode(params)?),
+        ("get", "") => target::get(directory, decode(params)?),
+        ("archive", "") => workspace_archive(directory, decode(params)?),
+        ("title", "set") => workspace_title_set(directory, decode(params)?),
+        ("pin", "set") => workspace_pin_set(directory, decode(params)?),
         _ => Err(ErrorCode::MethodNotFound),
     }
 }
@@ -232,7 +256,8 @@ fn project_config_read(
             | DirectoryError::ProjectConfigWriteFailed
             | DirectoryError::InvalidProjectIcon
             | DirectoryError::ProjectIconStorage
-            | DirectoryError::Sandbox(_),
+            | DirectoryError::Sandbox(_)
+            | DirectoryError::SuperProject(_),
         ) => encode(
             ProjectConfigReadResult::Failure {
                 repo_root: request.repo_root,
@@ -437,9 +462,10 @@ fn create_workspace_intent(
 ) -> Result<WorkspaceCreated, ErrorCode> {
     use domain::creation::protocol::{Kind, Phase};
     let mut request: WorkspaceCreateRequest = decode(params.clone())?;
-    let is_worktree = matches!(request.source, WorkspaceCreateSource::Worktree(_));
+    // Worktree and super workspace sources create checkouts, whose setup starts afterwards.
+    let provisions = !matches!(request.source, WorkspaceCreateSource::Directory { .. });
     if (request.agent.is_some() && agent_intent.is_none())
-        || (is_worktree && directory.worktrees().is_none())
+        || (provisions && directory.worktrees().is_none())
     {
         return Err(ErrorCode::UnsupportedCapability);
     }
@@ -512,7 +538,7 @@ fn create_workspace_intent(
                 (has_agent && progress.phase == Phase::WorkspaceReady).then(|| progress.clone());
             value["creation"] =
                 serde_json::to_value(progress).map_err(|_| ErrorCode::RegistryIo)?;
-            let created_worktree_id = is_worktree
+            let created_worktree_id = provisions
                 .then(|| value["workspace"]["id"].as_str().map(str::to_owned))
                 .flatten();
             Ok(WorkspaceCreated {
@@ -548,6 +574,9 @@ fn workspace_create(
         } => (path, project_id, sandbox),
         WorkspaceCreateSource::Worktree(source) => {
             return workspace_create_worktree(directory, request, source);
+        }
+        WorkspaceCreateSource::SuperWorkspace(source) => {
+            return workspace_create_super(directory, request, source);
         }
     };
     let timestamp = now_timestamp();
@@ -639,10 +668,47 @@ fn workspace_create_worktree(
         },
         &now_timestamp(),
     );
+    provisioned_workspace(directory, request.first_agent_context, result)
+}
+
+fn workspace_create_super(
+    directory: &Directory,
+    request: WorkspaceCreateRequest,
+    source: domain::workspace::protocol::directory::SuperWorkspaceSource,
+) -> Result<Value, ErrorCode> {
+    let provisioning = directory
+        .worktrees()
+        .ok_or(ErrorCode::UnsupportedCapability)?;
+    let result = provisioning.create_super(
+        &domain::workspace::worktrees::SuperWorkspaceCreation {
+            project_ids: source.project_ids,
+            workspace_id: request.workspace_id,
+            title: request.title,
+            worktree_slug: source.worktree_slug,
+            first_agent_prompt: request
+                .first_agent_context
+                .as_ref()
+                .and_then(|context| context.prompt.clone()),
+            expects_initial_agent: request.first_agent_context.is_some(),
+        },
+        &now_timestamp(),
+    );
+    provisioned_workspace(directory, request.first_agent_context, result)
+}
+
+/// Encode a provisioning outcome, queueing first-prompt naming for a created Workspace.
+fn provisioned_workspace(
+    directory: &Directory,
+    first_agent_context: Option<domain::workspace::protocol::directory::FirstAgentContext>,
+    result: Result<
+        domain::workspace::worktrees::CreatedWorktreeWorkspace,
+        domain::workspace::worktrees::WorktreeCreationError,
+    >,
+) -> Result<Value, ErrorCode> {
     encode(
         match result {
             Ok(created) => {
-                if let Some(context) = request.first_agent_context
+                if let Some(context) = first_agent_context
                     && let Some(source) = domain::workspace::naming::first_agent_source(
                         context.prompt.as_deref(),
                         &context.attachments,
@@ -731,18 +797,22 @@ fn project_remove(
     request: ProjectRemoveRequest,
 ) -> Result<Value, ErrorCode> {
     let timestamp = now_timestamp();
-    let active_workspace_ids = directory
-        .remove_project(&request.project_id, &timestamp)
-        .map_err(directory_error)?;
-    encode(
-        ProjectRemoveResult {
+    let result = match directory.remove_project(&request.project_id, &timestamp) {
+        Ok(removed_workspace_ids) => ProjectRemoveResult {
             project_id: request.project_id,
             accepted: true,
-            removed_workspace_ids: active_workspace_ids,
+            removed_workspace_ids,
             error: None,
         },
-        ErrorCode::RegistryIo,
-    )
+        Err(DirectoryError::SuperProject(reason)) => ProjectRemoveResult {
+            project_id: request.project_id,
+            accepted: false,
+            removed_workspace_ids: Vec::new(),
+            error: Some(reason.to_owned()),
+        },
+        Err(error) => return Err(directory_error(error)),
+    };
+    encode(result, ErrorCode::RegistryIo)
 }
 
 fn workspace_list(
@@ -932,7 +1002,8 @@ const fn directory_create_error_code(error: &DirectoryError) -> &'static str {
         | DirectoryError::ProjectConfigWriteFailed
         | DirectoryError::InvalidProjectIcon
         | DirectoryError::ProjectIconStorage
-        | DirectoryError::Sandbox(_) => "filesystem_error",
+        | DirectoryError::Sandbox(_)
+        | DirectoryError::SuperProject(_) => "filesystem_error",
     }
 }
 
@@ -943,6 +1014,7 @@ const fn workspace_create_error_code(error: &DirectoryError) -> Option<&'static 
         DirectoryError::ArchivedProject => Some("archived_project"),
         DirectoryError::ProjectMismatch => Some("project_mismatch"),
         DirectoryError::WorkspaceIdConflict => Some("workspace_id_conflict"),
+        DirectoryError::SuperProject(_) => Some("invalid_request"),
         DirectoryError::InvalidDirectoryName
         | DirectoryError::ParentDirectoryNotFound
         | DirectoryError::DirectoryExists

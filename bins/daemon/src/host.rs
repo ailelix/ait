@@ -26,7 +26,7 @@ use filesystem::git::local::{
 };
 use filesystem::git::service::checkout::Checkout;
 use filesystem::git::service::git_fetch::changes::CheckoutChanges;
-use filesystem::workspace_runtime::LocalWorkspaceRuntime;
+use filesystem::workspace_runtime::WorkspaceRuntime;
 use metadata::automation::local::LocalWorkspaceAutomation;
 use metadata::automation::service::WorkspaceAutomation;
 use metadata::daemon::service::{Daemon, DaemonRuntime};
@@ -36,6 +36,8 @@ use metadata::directory::service::workspace_names::WorkspaceNames;
 use metadata::directory::service::workspace_state::WorkspaceState;
 use metadata::labels::service::WorkspaceLabels;
 use metadata::notepad::service::WorkspaceNotepads;
+use metadata::worktrees::local::LocalDirectoryMeter;
+use metadata::worktrees::service::storage::WorkspaceStorage;
 use metadata::worktrees::service::workspace_recovery::WorkspaceRecovery;
 use metadata::worktrees::service::worktrees::Worktrees;
 use metadata::worktrees::service::worktrees::provisioning::WorkspaceWorktrees;
@@ -53,6 +55,7 @@ use provider::Providers;
 use provider::service::agent_execution::{AgentExecution, ExecutionDependencies};
 use provider::service::agent_manager::AgentManager;
 use provider::service::agent_mcp::AgentMcp;
+use provider::service::agent_mcp::tokens::AgentTokens;
 use provider::service::agent_runtime::AgentRuntimeDirectory;
 use provider::service::workspace_attention::AgentWorkspaceAttention;
 use provider::storage::usage_ledger::SqliteUsageLedger;
@@ -165,8 +168,8 @@ impl Server {
                 && (config.listen.port() == 0 || address.port() == config.listen.port()),
             "reserved server listener does not match startup configuration"
         );
-        let mcp_token = secrecy::SecretString::from(uuid::Uuid::new_v4().to_string());
-        let launch_mcp_token = mcp_token.clone();
+        let agent_tokens = AgentTokens::new();
+        let launch_agent_tokens = agent_tokens.clone();
         #[cfg(unix)]
         let mcp_socket = match mcp_socket_path {
             Some(path) => Some(mcp_socket::McpSocket::bind(&path).await?),
@@ -182,15 +185,13 @@ impl Server {
                     &config,
                     address,
                     &launch_instance,
-                    launch_mcp_token,
+                    launch_agent_tokens,
                     usage_ledger.as_ref(),
                 )?;
                 if let Some(diagnostics) = diagnostics {
-                    services.metadata = services.metadata.map(|service| {
-                        let mut dependencies = service.into_dependencies();
-                        dependencies.daemon = dependencies.daemon.with_diagnostics(diagnostics);
-                        metadata::Service::new(dependencies)
-                    });
+                    let mut dependencies = services.metadata.into_dependencies();
+                    dependencies.daemon = dependencies.daemon.with_diagnostics(diagnostics);
+                    services.metadata = metadata::Service::new(dependencies);
                 }
                 Ok::<_, anyhow::Error>((services, sources, device, usage_ledger, agent_status))
             })
@@ -203,7 +204,7 @@ impl Server {
             token,
             services,
         )?
-        .with_agent_mcp_token(mcp_token)?
+        .with_agent_tokens(agent_tokens)?
         .with_browser_origins(web_origins)?
         .with_share_store(Arc::new(persistence::storage::hub::FileOutbox::new(
             data_dir.join("hub/shares.json"),
@@ -383,7 +384,7 @@ fn compose_services(
     config: &Config,
     address: SocketAddr,
     instance: &Arc<InstanceLease>,
-    mcp_token: secrecy::SecretString,
+    agent_tokens: Arc<AgentTokens>,
     usage_ledger: Option<&Arc<SqliteUsageLedger>>,
 ) -> anyhow::Result<ComposedServices> {
     let storage = open_directory_registries(config)?;
@@ -396,39 +397,36 @@ fn compose_services(
         names: workspace_names,
         presets: provider_presets,
     } = compose_metadata(&config.data_dir, &storage.workspaces, &providers);
-    let worktrees = Arc::new(Mutex::new(
-        compose_worktrees(config, &storage.projects, &storage.workspaces, &server_id)
-            .with_workspace_names(Arc::new(workspace_names.clone())),
-    ));
     let WorkspaceServices {
         automation: workspace_automation,
         state: workspace_state,
         recovery: workspace_recovery,
-    } = compose_workspace_services(
-        config,
-        &storage.workspaces,
-        &storage.projects,
-        &storage.agents,
-    );
-    let (agent_mcp, scopes) = compose_agent_mcp(address, mcp_token, &config_store);
+        storage: workspace_storage,
+        worktrees,
+    } = compose_workspace_services(config, &storage, &config_store, &server_id);
+    let worktrees = Arc::new(Mutex::new(
+        worktrees.with_workspace_names(Arc::new(workspace_names.clone())),
+    ));
+    let (agent_mcp, scopes) = compose_agent_mcp(address, agent_tokens, &config_store);
     let daemon = compose_daemon(config_store.clone(), address, &server_id)?;
     let workspace_automation = Arc::new(Mutex::new(workspace_automation));
     let timeline = open_timeline(&config.data_dir)?;
     let terminals = compose_terminals(&config.data_dir, &storage);
-    let directory = compose_directory(
+    let (directory, forge) = compose_directory(
         config,
         &storage.projects,
         &storage.workspaces,
         server_id,
         (storage.changes.clone(), storage.checkout_changes.clone()),
-    )?
-    .with_worktrees(Arc::new(WorkspaceWorktrees::new(worktrees.clone())))
-    .with_workspace_names(workspace_names.clone())
-    .with_activity_source(Arc::new(
-        AgentWorkspaceAttention::new(Box::new(storage.agents.clone()))
-            .with_timeline(timeline.clone()),
-    ))
-    .with_activity_source(Arc::new(terminals.activity_source()));
+    )?;
+    let directory = directory
+        .with_worktrees(Arc::new(WorkspaceWorktrees::new(worktrees.clone())))
+        .with_workspace_names(workspace_names.clone())
+        .with_activity_source(Arc::new(
+            AgentWorkspaceAttention::new(Box::new(storage.agents.clone()))
+                .with_timeline(timeline.clone()),
+        ))
+        .with_activity_source(Arc::new(terminals.activity_source()));
     let agent_execution = compose_provider(
         (storage.agents.clone(), timeline, agent_mcp, usage_ledger),
         (&storage.workspaces, &storage.projects, &config.data_dir),
@@ -448,7 +446,7 @@ fn compose_services(
         (&storage.workspaces, &storage.projects, &storage.agents),
         (&directory, &worktrees, scopes, &config_store),
     )?;
-    let filesystem = compose_filesystem(config, &storage);
+    let filesystem = compose_filesystem(config, &storage, forge, config_store);
     let metadata = metadata::Service::new(metadata::Dependencies {
         workspace_names,
         push_tokens: compose_push(&config.data_dir, Arc::new(storage.agents.clone()))?,
@@ -464,21 +462,22 @@ fn compose_services(
         workspace_state,
         worktrees,
         workspace_recovery,
+        workspace_storage,
     });
     Ok((
         Services {
-            bot: Some(bots),
-            metadata: Some(metadata),
-            filesystem: Some(filesystem),
-            provider: Some(provider::Service::new(provider::Dependencies {
+            bot: bots,
+            metadata,
+            filesystem,
+            provider: provider::Service::new(provider::Dependencies {
                 execution: agent_execution.clone(),
                 summary_generator,
                 skills,
-            })),
-            schedule: Some(schedules),
-            browser: Some(Broker::default()),
-            voice: Some(voice::compose(agent_execution, &config.data_dir)?),
-            terminal: Some(terminals),
+            }),
+            schedule: schedules,
+            browser: Broker::default(),
+            voice: voice::compose(agent_execution, &config.data_dir)?,
+            terminal: terminals,
             wait_observer,
         },
         storage.publication_sources(),
@@ -521,15 +520,18 @@ fn recover_agent_status(
 
 /// Compose the injected Agent MCP and the scoped-credential registry it issues from.
 ///
-/// The returned registry must be the one Bots and the scheduler use, so Bots' hidden Agents and
-/// Bot-scoped Agents receive credentials that the MCP route resolves.
+/// `tokens` must be the registry the API resolves Agent tokens from, and the returned registry
+/// the one Bots and the scheduler use, so every session receives a credential that the MCP
+/// route resolves.
 fn compose_agent_mcp(
     address: SocketAddr,
-    token: secrecy::SecretString,
+    tokens: Arc<AgentTokens>,
     config: &FileDaemonConfigStore,
 ) -> (AgentMcp, Arc<::bot::mcp::Scopes>) {
     let scopes = ::bot::mcp::Scopes::new();
-    let mcp = AgentMcp::new(address, token, Arc::new(config.clone())).with_scopes(scopes.clone());
+    let mcp = AgentMcp::new(address, tokens, Arc::new(config.clone()))
+        .require_share_store()
+        .with_scopes(scopes.clone());
     (mcp, scopes)
 }
 
@@ -635,15 +637,20 @@ fn compose_agent_notices(
     ))
 }
 
-fn compose_filesystem(config: &Config, storage: &Registries) -> filesystem::Service {
-    let (checkout, git_fetch) = compose_git(&config.data_dir, &storage.workspaces);
+fn compose_filesystem(
+    config: &Config,
+    storage: &Registries,
+    forge: Forge,
+    config_store: FileDaemonConfigStore,
+) -> filesystem::Service {
+    let (checkout, git_fetch) = compose_git(&config.data_dir, &storage.workspaces, config_store);
     let git_fetch = git_fetch
         .with_agent_turns(Arc::new(storage.agents.clone()))
         .with_checkout_changes(storage.checkout_changes.clone());
     filesystem::Service::new(filesystem::Dependencies {
         checkout,
         git_fetch,
-        forge: Forge::new(Box::new(LocalForge::new())),
+        forge,
         files: compose_files(config),
     })
 }
@@ -730,9 +737,11 @@ const TERMINAL_HOST_SOCKET: &str = "terminal-host.sock";
 fn compose_git(
     data_dir: &std::path::Path,
     workspace_registry: &FileBackedWorkspaceRegistry,
+    config_store: FileDaemonConfigStore,
 ) -> (Checkout, filesystem::git::service::git_fetch::GitFetch) {
     let root = data_dir.join("worktrees");
-    let checkout = Checkout::new(Box::new(LocalCheckout::new(root.clone())))
+    let local = LocalCheckout::new(root.clone()).with_daemon_config(Arc::new(config_store));
+    let checkout = Checkout::new(Box::new(local))
         .with_workspace_registry(Arc::new(workspace_registry.clone()));
     let fetch = filesystem::git::service::git_fetch::GitFetch::new(Arc::new(
         filesystem::git::local::git_fetch::LocalGitFetch::new(root),
@@ -744,38 +753,55 @@ struct WorkspaceServices {
     automation: WorkspaceAutomation,
     state: WorkspaceState,
     recovery: WorkspaceRecovery,
+    storage: WorkspaceStorage,
+    worktrees: Worktrees,
 }
 
 fn compose_workspace_services(
     config: &Config,
-    workspace_registry: &FileBackedWorkspaceRegistry,
-    project_registry: &FileBackedProjectRegistry,
-    agent_runtime_registry: &FileBackedAgentRuntimeRegistry,
+    storage: &Registries,
+    config_store: &FileDaemonConfigStore,
+    server_id: &str,
 ) -> WorkspaceServices {
+    let managed = LocalManagedWorktrees::new(
+        config.data_dir.join("worktrees"),
+        Arc::new(LocalForge::new()),
+    )
+    .with_daemon_config(Arc::new(config_store.clone()));
+    let worktrees = compose_worktrees(
+        managed.clone(),
+        &storage.projects,
+        &storage.workspaces,
+        server_id,
+    );
     let workspace_automation = WorkspaceAutomation::new(
-        Box::new(workspace_registry.clone()),
+        Box::new(storage.workspaces.clone()),
         Box::new(LocalWorkspaceAutomation::new(Arc::new(
             LocalProjectConfigStore,
         ))),
     );
     let workspace_state = WorkspaceState::new(
         Box::new(AgentWorkspaceAttention::new(Box::new(
-            agent_runtime_registry.clone(),
+            storage.agents.clone(),
         ))),
-        Box::new(workspace_registry.clone()),
+        Box::new(storage.workspaces.clone()),
+    );
+    let workspace_storage = WorkspaceStorage::new(
+        Box::new(storage.workspaces.clone()),
+        Box::new(managed.clone()),
+        Arc::new(LocalDirectoryMeter::default()),
     );
     let workspace_recovery = WorkspaceRecovery::new(
-        Box::new(workspace_registry.clone()),
-        Box::new(project_registry.clone()),
-        Box::new(LocalManagedWorktrees::new(
-            config.data_dir.join("worktrees"),
-            Arc::new(LocalForge::new()),
-        )),
+        Box::new(storage.workspaces.clone()),
+        Box::new(storage.projects.clone()),
+        Box::new(managed),
     );
     WorkspaceServices {
         automation: workspace_automation,
         state: workspace_state,
         recovery: workspace_recovery,
+        storage: workspace_storage,
+        worktrees,
     }
 }
 
@@ -815,7 +841,7 @@ fn compose_directory(
     workspace_registry: &FileBackedWorkspaceRegistry,
     server_id: String,
     (changes, checkout_changes): (model::changes::Changes, CheckoutChanges),
-) -> anyhow::Result<Directory> {
+) -> anyhow::Result<(Directory, Forge)> {
     let creations =
         persistence::storage::creation::open(&config.data_dir.join("creations/receipts.json"))
             .map_err(|_| anyhow::anyhow!("initialize creation receipts"))?;
@@ -826,41 +852,50 @@ fn compose_directory(
         config_store: Box::new(LocalProjectConfigStore),
         icon_store: Box::new(LocalProjectIconStore::new(
             config.data_dir.join("projects/icons"),
+            &config.data_dir,
         )),
         server_id,
     })
     .with_changes(changes)
     .with_creations(creations);
     // Checkout facts wake only Workspace directory observers, not Agent or Hub projections.
-    let runtime = LocalWorkspaceRuntime::new(
-        LocalCheckout::new(config.data_dir.join("worktrees")),
-        LocalForge::new(),
+    let runtime = WorkspaceRuntime::new(
+        Box::new(LocalCheckout::new(config.data_dir.join("worktrees"))),
+        Box::new(LocalForge::new()),
     )
     .with_checkout_changes(checkout_changes);
     let runtime = match directory.workspace_changes() {
         Some(workspace_changes) => runtime.with_changes(workspace_changes),
         None => runtime,
     };
-    Ok(directory.with_runtime_source(Arc::new(runtime)))
+    let forge = runtime.forge_service(Box::new(LocalForge::new()));
+    Ok((directory.with_runtime_source(Arc::new(runtime)), forge))
 }
 
 fn compose_worktrees(
-    config: &Config,
+    managed: LocalManagedWorktrees,
     projects: &FileBackedProjectRegistry,
     workspaces: &FileBackedWorkspaceRegistry,
     server_id: &str,
 ) -> Worktrees {
-    let managed = LocalManagedWorktrees::new(
-        config.data_dir.join("worktrees"),
-        Arc::new(LocalForge::new()),
-    );
     adopt_saved_bases(&managed, workspaces);
+    purge_removed_worktrees(managed.clone());
     Worktrees::new(
         Box::new(projects.clone()),
         Box::new(workspaces.clone()),
         Box::new(managed),
         server_id.to_owned(),
     )
+}
+
+/// Delete, on a background thread, archived checkouts an earlier run did not finish deleting.
+fn purge_removed_worktrees(managed: LocalManagedWorktrees) {
+    let spawned = std::thread::Builder::new()
+        .name("worktree-trash-purge".to_owned())
+        .spawn(move || managed.purge_removed());
+    if let Err(error) = spawned {
+        tracing::warn!(%error, "could not start trashed worktree purge");
+    }
 }
 
 /// Give worktrees that have no base branch of their own the base their workspace saved: the
@@ -982,8 +1017,12 @@ fn compose_provider(
         .with_timeline(timeline)
         .with_creations(directory.creations())
         .with_summary_generation(generator)
+        .with_turn_changes(Arc::new(
+            filesystem::git::local::turn_changes::GitTurnChanges::default(),
+        ))
         .with_workspace_names(Arc::new(names))
         .with_workspaces(Arc::new(workspace_registry.clone()))
+        .with_data_directory(data_dir.to_path_buf())
         .with_daemon_config(presets.daemon_config())
         .with_presets(presets);
     if let Some(ledger) = usage_ledger {

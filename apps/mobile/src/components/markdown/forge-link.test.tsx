@@ -72,15 +72,22 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
-function renderLink(url: string): HTMLElement {
+const CHECKOUT_STATUS = { isGit: true, remoteUrl: "git@github.com:acme/app.git" };
+
+function renderLink(
+  url: string,
+  {
+    label = "the link",
+    items = [PULL_REQUEST],
+    statusCached = true,
+  }: { label?: string; items?: ForgeSearchItem[]; statusCached?: boolean } = {},
+): HTMLElement {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  client.setQueryData(checkoutStatusQueryKey(SERVER_ID, CWD), {
-    isGit: true,
-    remoteUrl: "git@github.com:acme/app.git",
-  });
+  lastClient = client;
+  if (statusCached) client.setQueryData(checkoutStatusQueryKey(SERVER_ID, CWD), CHECKOUT_STATUS);
   client.setQueryData(
     forgeSearchQueryKey(SERVER_ID, CWD, "795", ["change_request"], "github", "all"),
-    { items: [PULL_REQUEST], authState: "authenticated", error: null, requestId: "search" },
+    { items, authState: "authenticated", error: null, requestId: "search" },
   );
   const Link = WEB_RENDERERS.link!;
   render(
@@ -88,13 +95,19 @@ function renderLink(url: string): HTMLElement {
       <AssistantFileLinkResolverProvider serverId={SERVER_ID} workspaceRoot={CWD}>
         <p>
           <Link link={{ url }} anchorProps={{ href: url }}>
-            the link
+            {label}
           </Link>
         </p>
       </AssistantFileLinkResolverProvider>
     </QueryClientProvider>,
   );
-  return screen.getByText("the link");
+  return screen.getByText(label);
+}
+
+let lastClient: QueryClient | null = null;
+
+function stateIcon(): HTMLElement | null {
+  return screen.queryByTestId("forge-link-state-icon");
 }
 
 function movePointer(link: HTMLElement, type: "pointerover" | "pointerout") {
@@ -161,6 +174,58 @@ describe("a link to an issue or change request", () => {
   );
 });
 
+describe("the state in front of an issue or change-request link", () => {
+  it.each([
+    [{ state: "open", isDraft: true }, "draft"],
+    [{ state: "open", isDraft: false }, "open"],
+    [{ state: "open" }, "open"],
+    [{ state: "merged" }, "merged"],
+    [{ state: "closed" }, "closed"],
+  ] as const)("shows %o as %s, whatever the link's text says", (reported, state) => {
+    renderLink("https://github.com/acme/app/pull/795", {
+      label: "PR #795",
+      items: [{ ...PULL_REQUEST, ...reported }],
+    });
+
+    expect(stateIcon()!.dataset.state).toBe(state);
+    // The glyph is part of the link, so clicking it follows the link too.
+    expect(stateIcon()!.closest("a")!.getAttribute("href")).toBe(
+      "https://github.com/acme/app/pull/795",
+    );
+  });
+
+  it("holds a muted glyph while the state is unknown", () => {
+    renderLink("https://github.com/acme/app/pull/795", { label: "PR #795", items: [] });
+
+    expect(stateIcon()!.dataset.state).toBe("unknown");
+  });
+
+  it("resolves once the workspace's status arrives, and opens the card for a labeled link", () => {
+    vi.useFakeTimers();
+    renderLink("https://github.com/acme/app/pull/795", { label: "PR #795", statusCached: false });
+    expect(stateIcon()).toBeNull();
+
+    act(() => {
+      lastClient!.setQueryData(checkoutStatusQueryKey(SERVER_ID, CWD), CHECKOUT_STATUS);
+    });
+    // The query client hands updates to React on its next tick.
+    rest(0);
+    expect(stateIcon()!.dataset.state).toBe("merged");
+
+    movePointer(screen.getByText("PR #795"), "pointerover");
+    rest(OPEN_DELAY_MS);
+    expect(card()!.textContent).toContain(PULL_REQUEST.title);
+  });
+
+  it.each(["https://github.com/other/repo/pull/795", "https://example.com/docs"])(
+    "leaves %s without one",
+    (url) => {
+      renderLink(url);
+      expect(stateIcon()).toBeNull();
+    },
+  );
+});
+
 describe("web code blocks", () => {
   it("draws a mermaid fence as a diagram and anything else as highlighted code", () => {
     const CodeBlock = WEB_RENDERERS.codeBlock!;
@@ -186,5 +251,24 @@ describe("a plain link", () => {
     expect(link.style.textDecoration).toBe("underline");
     fireEvent.mouseLeave(link);
     expect(link.style.textDecoration).toBe("");
+  });
+});
+
+describe("a file link", () => {
+  const TOOLTIP_DELAY_MS = 400;
+
+  it("puts its path away once clicked, as the file opens elsewhere and no pointer leaves it", () => {
+    vi.useFakeTimers();
+    const link = renderLink("/repo/docs/policy/documentation.md");
+    const anchor = link.closest("a")!;
+    // The click opens the file in another tab, so the anchor's own handler may end the event.
+    anchor.addEventListener("click", (event) => event.stopPropagation());
+
+    fireEvent.mouseEnter(anchor);
+    rest(TOOLTIP_DELAY_MS);
+    expect(screen.queryByText("docs/policy/documentation.md")).not.toBeNull();
+
+    fireEvent.click(anchor);
+    expect(screen.queryByText("docs/policy/documentation.md")).toBeNull();
   });
 });

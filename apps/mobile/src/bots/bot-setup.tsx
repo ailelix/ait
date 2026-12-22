@@ -13,8 +13,9 @@ import { BotCheckbox } from "./allow-groups-checkbox";
 import { BotWakeScopeField } from "./bot-notifications";
 import { BotPermissionFields } from "./bot-permissions";
 import { BotSelect } from "./bot-select";
-import { botSessionNotes, defaultBotPermissions, type BotSessionNote } from "./permissions";
-import { botKeys, isBotConflict } from "./queries";
+import { defaultBotPermissions } from "./permissions";
+import { BotSettingsSection } from "./bot-settings-section";
+import { botKeys, isBotConflict, setWorkspaceBot } from "./queries";
 import { botStyles as styles } from "./styles";
 
 /** Editable execution choice; an empty string stands for the provider default. */
@@ -43,13 +44,6 @@ export function useBotProviders(serverId: string, cwd: string, enabled: boolean)
   return { providers, error: snapshot.error };
 }
 
-const NOTE_KEYS: Record<BotSessionNote, string> = {
-  instructionsInInput: "bots.noteInstructionsInInput",
-  noReadOnlyMode: "bots.noteNoReadOnlyMode",
-  toolsNeedApproval: "bots.noteToolsNeedApproval",
-  noAitTools: "bots.noteNoAitTools",
-};
-
 /** Provider, model, optional permission mode and reasoning selectors shared by setup and settings. */
 export function BotExecutionFields({
   providers,
@@ -74,7 +68,6 @@ export function BotExecutionFields({
   const selectedProvider = value.provider || providers[0]?.provider || "";
   const entry = providers.find((candidate) => candidate.provider === selectedProvider);
   const defaultOption = { id: "", label: t("bots.defaultOption") };
-  const notes = botSessionNotes(entry?.botSession);
   const models = (entry?.models ?? []).filter((item) => item.isSelectable !== false);
   const chosenModel = findModelByReference(models, value.model);
   const selectedModel = chosenModel ?? models.find((item) => item.isDefault);
@@ -108,14 +101,12 @@ export function BotExecutionFields({
           disabled={disabled}
           testID="bot-mode"
         />
-      ) : (
-        <Text style={styles.hint}>{t("bots.readOnlyHint")}</Text>
-      )}
-      {notes.map((note) => (
-        <Text key={note} style={styles.hint} testID={`bot-note-${note}`}>
-          {t(NOTE_KEYS[note])}
+      ) : null}
+      {entry?.botSession?.aitTools === false ? (
+        <Text style={styles.hint} testID="bot-note-noAitTools">
+          {t("bots.noteNoAitTools")}
         </Text>
-      ))}
+      ) : null}
       <BotSelect
         label={t("bots.thinking")}
         value={value.thinking}
@@ -158,6 +149,8 @@ export function BotSetup({
   const { t } = useTranslation();
   const client = useHostRuntimeClient(serverId);
   const queryClient = useQueryClient();
+  const [editingAgent, setEditingAgent] = useState(false);
+  const [configuring, setConfiguring] = useState(false);
   const [draft, setDraft] = useState(() => executionDraft());
   const [clearMemory, setClearMemory] = useState(false);
   const [permissionsDraft, setPermissionsDraft] = useState<BotPermissions | null>(null);
@@ -165,10 +158,17 @@ export function BotSetup({
   const supportsPermissions = useHostFeature(serverId, "workspaceBotPermissions");
   const supportsNotifications = useHostFeature(serverId, "workspaceBotNotifications");
   const legacyGroups = !useHostFeature(serverId, "workspaceBotPermissionGroups");
-  const { providers, error } = useBotProviders(serverId, cwd, interactive);
+  const manageScope = useHostFeature(serverId, "workspaceBotManageScope");
+  const agentConfigs = useHostFeature(serverId, "workspaceBotAgentConfigs");
+  const { providers, error } = useBotProviders(serverId, cwd, interactive && configuring);
   const execution = resolveExecution(draft, providers);
-  // Providers load after mount, so the default profile is derived until the user edits it.
-  const permissions = permissionsDraft ?? defaultBotPermissions(providers, legacyGroups);
+  const permissions =
+    permissionsDraft ??
+    defaultBotPermissions({
+      legacyGroups,
+      manageScope,
+      agentConfigs,
+    });
   const mutation = useMutation({
     mutationFn: async (clearingMemory: boolean) => {
       if (!client) throw new Error(t("bots.disconnected"));
@@ -185,8 +185,8 @@ export function BotSetup({
       // Conversation and channel caches are keyed by builtin channel; memory outlives a Bot.
       if (clearedMemory)
         queryClient.removeQueries({ queryKey: botKeys.memory(serverId, workspaceId) });
-      queryClient.setQueryData(botKeys.bot(serverId, workspaceId), bot);
-      onConfigured(bot);
+      setWorkspaceBot(queryClient, serverId, workspaceId, bot);
+      if (bot.state.kind === "active") onConfigured(bot);
     },
     onError: (cause) => {
       // Another device configured a Bot first; show it instead of the wizard.
@@ -196,48 +196,61 @@ export function BotSetup({
   });
   const disabled = mutation.isPending || !interactive;
   return (
-    <View style={styles.card} testID="bot-setup">
-      <Text style={styles.title}>{t("bots.setupTitle")}</Text>
-      <Text style={styles.hint}>{t("bots.setupHint")}</Text>
-      <BotExecutionFields
-        providers={providers}
-        error={error}
-        value={draft}
-        onChange={setDraft}
-        disabled={disabled}
-        showMode={!supportsPermissions}
-      />
-      {supportsPermissions ? (
-        <BotPermissionFields
-          providers={providers}
-          value={permissions}
-          onChange={setPermissionsDraft}
-          disabled={disabled}
-          legacyGroups={legacyGroups}
-        />
+    <BotSettingsSection
+      enabled={configuring}
+      disabled={disabled}
+      onChange={(enabled) => {
+        setConfiguring(enabled);
+        setEditingAgent(false);
+      }}
+    >
+      {configuring ? (
+        <View style={styles.card} testID="bot-setup">
+          <BotExecutionFields
+            providers={providers}
+            error={error}
+            value={draft}
+            onChange={setDraft}
+            disabled={disabled}
+            showMode={!supportsPermissions}
+          />
+          {supportsPermissions ? (
+            <BotPermissionFields
+              providers={providers}
+              value={permissions}
+              onChange={setPermissionsDraft}
+              disabled={disabled}
+              legacyGroups={legacyGroups}
+              manageScope={manageScope}
+              agentHost={agentConfigs ? { serverId, cwd } : undefined}
+              onEditingAgent={setEditingAgent}
+              collapsed
+            />
+          ) : null}
+          {supportsNotifications ? (
+            <BotWakeScopeField value={wakeScope} onChange={setWakeScope} disabled={disabled} />
+          ) : null}
+          <BotCheckbox
+            checked={clearMemory}
+            disabled={disabled}
+            label={t("bots.clearMemory")}
+            onPress={() => setClearMemory((checked) => !checked)}
+            testID="bot-clear-memory"
+          />
+          {mutation.error ? (
+            <Text style={styles.error} accessibilityRole="alert">
+              {mutation.error.message}
+            </Text>
+          ) : null}
+          <Button
+            onPress={() => mutation.mutate(clearMemory)}
+            disabled={disabled || editingAgent || !execution.provider}
+            testID="bot-setup-submit"
+          >
+            {t("bots.setup")}
+          </Button>
+        </View>
       ) : null}
-      {supportsNotifications ? (
-        <BotWakeScopeField value={wakeScope} onChange={setWakeScope} disabled={disabled} />
-      ) : null}
-      <BotCheckbox
-        checked={clearMemory}
-        disabled={disabled}
-        label={t("bots.clearMemory")}
-        onPress={() => setClearMemory((checked) => !checked)}
-        testID="bot-clear-memory"
-      />
-      {mutation.error ? (
-        <Text style={styles.error} accessibilityRole="alert">
-          {mutation.error.message}
-        </Text>
-      ) : null}
-      <Button
-        onPress={() => mutation.mutate(clearMemory)}
-        disabled={disabled || !execution.provider}
-        testID="bot-setup-submit"
-      >
-        {t("bots.setup")}
-      </Button>
-    </View>
+    </BotSettingsSection>
   );
 }

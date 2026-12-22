@@ -120,10 +120,12 @@ fn telegram(state: &mut State) -> ChannelId {
 fn telegram_conversation(state: &mut State, channel: ChannelId) -> ConversationId {
     let accepted = state
         .accept(Incoming {
+            images: Vec::new(),
             channel_id: channel,
             peer: "chat".into(),
             sender: "alice".into(),
             thread: None,
+            root: None,
             message_id: "m1".into(),
             text: "fix login".into(),
             reply_to: Some("41".into()),
@@ -476,10 +478,12 @@ fn a_silent_wake_reply_is_marked_delivered_without_sending() {
     assert!(state.pending_delivery(channel).unwrap().is_none());
     let accepted = state
         .accept(Incoming {
+            images: Vec::new(),
             channel_id: channel,
             peer: "chat".into(),
             sender: "alice".into(),
             thread: None,
+            root: None,
             message_id: "m2".into(),
             text: "anything?".into(),
             reply_to: None,
@@ -980,10 +984,12 @@ fn an_observation_by_a_turn_a_restart_cut_short_never_suppresses_the_report() {
     let conversation = telegram_conversation(&mut state, channel);
     state
         .accept(Incoming {
+            images: Vec::new(),
             channel_id: channel,
             peer: "chat".into(),
             sender: "alice".into(),
             thread: None,
+            root: None,
             message_id: "m2".into(),
             text: "is it done?".into(),
             reply_to: Some("42".into()),

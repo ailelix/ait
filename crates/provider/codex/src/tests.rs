@@ -5,11 +5,13 @@ mod configuration;
 mod diagnostics;
 mod input_envelope;
 mod installed;
+mod interruption;
 mod persistence;
 mod predictions;
 mod progress;
 mod reasoning;
 mod replay;
+mod unsaved;
 
 #[tokio::test]
 async fn async_questions_preserve_the_completed_assistant_answer() {
@@ -295,6 +297,7 @@ async fn native_create_text_turn_cancel_resume_and_history_are_distinct() {
         .await
         .unwrap();
     assert_eq!(resumed.persistence(), Some(handle.clone()));
+    assert!(resumed.accepts_images());
     resumed
         .start_turn("again", &fixture.spec().config)
         .await
@@ -308,6 +311,7 @@ async fn native_create_text_turn_cancel_resume_and_history_are_distinct() {
         .resume_session(&handle, &spec, AgentResumePurpose::History)
         .await
         .unwrap();
+    assert!(!history.accepts_images());
     assert!(
         history
             .start_turn("forbidden", &fixture.spec().config)

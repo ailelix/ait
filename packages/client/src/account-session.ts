@@ -48,7 +48,14 @@ export interface AccountHost {
   hub_online?: boolean;
 }
 
+interface LoginResponse {
+  access_token: string;
+  expires_in: number;
+  user: LoginUser;
+}
+
 interface LoginUser {
+  id?: string;
   display_name?: string | null;
   email?: string | null;
   phone_number?: string | null;
@@ -78,6 +85,7 @@ interface RegistrationHub {
 }
 
 export interface SavedAccount {
+  centerUserId?: string;
   center: string;
   token: string;
   expiresAt: number;
@@ -87,6 +95,8 @@ export interface SavedAccount {
 }
 
 export interface AccountSnapshot {
+  /** One notification per successful device replacement, shared across app surfaces. */
+  deviceReplaced?: boolean;
   status: "logged_out" | "connecting" | "online" | "error";
   center: string;
   name: string;
@@ -104,9 +114,32 @@ export interface AccountSnapshot {
   entry?: AccountEntry;
   /** Stable subject of the signed-in account; scopes hosts persisted from this account. */
   accountId?: string;
+  /** The center's user ID on share receipts can differ from the login subject. */
+  centerUserId?: string;
+}
+
+export interface AccountDevice {
+  id: string;
+  display_name: string;
+  platform: string;
+  fingerprint?: string;
+  host_id: string | null;
+  current: boolean;
+}
+
+export interface DeviceSigner {
+  kind: "web" | "desktop" | "mobile";
+  sign(message: Uint8Array): Promise<{ publicKey: Uint8Array; signature: Uint8Array }>;
+}
+
+function hex(bytes: Uint8Array): string {
+  return Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("");
 }
 
 export interface AccountDependencies {
+  deviceSigner?: DeviceSigner;
+  /** Persist a fresh installation and return its independent signing key. */
+  replaceDevice?(id: string): Promise<DeviceSigner>;
   installationId: string;
   deviceName: string;
   platform: string;
@@ -135,6 +168,7 @@ export class AccountError extends Error {
     message: string,
     readonly status: number,
     readonly code: string,
+    readonly serverTime?: number,
   ) {
     super(message);
   }
@@ -263,17 +297,52 @@ function hubTicket(grant: { hub_ticket?: unknown; hub_path?: unknown; protocol?:
   return grant.hub_ticket;
 }
 
-/** Read the unverified `sub` claim; the service validates the token on every request. */
-export function accountSubject(token: string): string | undefined {
+/** Unverified hints for scheduling and identity continuity. The center checks every bearer. */
+function loginClaims(
+  token: string,
+): { sub?: unknown; oidc_session?: unknown; exp?: unknown } | undefined {
   try {
     const payload = token.split(".")[1];
     if (!payload) return undefined;
     const padded = payload.replace(/-/g, "+").replace(/_/g, "/");
-    const sub = JSON.parse(atob(padded.padEnd(Math.ceil(padded.length / 4) * 4, "="))).sub;
-    return typeof sub === "string" && sub ? sub : undefined;
+    return JSON.parse(atob(padded.padEnd(Math.ceil(padded.length / 4) * 4, "=")));
   } catch {
     return undefined;
   }
+}
+
+export function accountSubject(token: string): string | undefined {
+  const sub = loginClaims(token)?.sub;
+  return typeof sub === "string" && sub ? sub : undefined;
+}
+
+export function oidcLogin(token: string) {
+  const { sub, oidc_session, exp } = loginClaims(token) ?? {};
+  if (
+    typeof sub !== "string" ||
+    !sub ||
+    typeof oidc_session !== "string" ||
+    !oidc_session ||
+    typeof exp !== "number" ||
+    !Number.isSafeInteger(exp * 1000) ||
+    exp <= 0
+  )
+    return;
+  return { subject: sub, session: oidc_session, expiresAt: exp * 1000 };
+}
+
+// Match the console's renewal window. The center coalesces exchanges for one minute.
+const LOGIN_RENEW_WINDOW = 7 * 24 * 60 * 60_000;
+const LOGIN_RENEW_COOLDOWN = 60_000;
+
+function nextLoginCheck(remaining: number, fresh: boolean): number {
+  // A delayed approval or a restore during cooldown can leave < 60s on the bearer.
+  // A reissue with no extension needs another chance before that deadline.
+  const delay =
+    fresh && remaining > LOGIN_RENEW_COOLDOWN + 5_000
+      ? LOGIN_RENEW_COOLDOWN
+      : Math.max(5_000, remaining / 2);
+  return Date.now() + delay;
 }
 
 function retryDelay(failures: number): number {
@@ -287,6 +356,9 @@ export class AccountSessionManager {
   private suspended = false;
   private node: NodeSession | null = null;
   private registrationId: string;
+  private device: Pick<AccountDependencies, "installationId" | "deviceSigner">;
+  private replacement: "none" | "pending" | "replaced" = "none";
+  private proofClockOffset = 0;
   private generation = 0;
   private timer: ReturnType<typeof setTimeout> | null = null;
   private running: Promise<void> | null = null;
@@ -294,6 +366,10 @@ export class AccountSessionManager {
   private requests = new Set<AbortController>();
   private nodeWaiters = new Set<() => void>();
   private nextRenew = 0;
+  private nextLoginRenew = 0;
+  private loginFailures = 0;
+  private retrySaveAt = Number.POSITIVE_INFINITY;
+  private renewNodeAuth = false;
   private nextRegistration = 0;
   private registrationFailures = 0;
   private leaseRecoveryAttempted = false;
@@ -328,6 +404,7 @@ export class AccountSessionManager {
 
   constructor(private readonly deps: AccountDependencies) {
     this.entry = deps.savedEntry ?? { choice: { mode: "auto" } };
+    this.device = deps;
     this.registrationId = deps.randomUUID();
   }
 
@@ -379,6 +456,7 @@ export class AccountSessionManager {
       selected,
       synchronizedHosts: [],
       ...(this.account ? { accountId: accountSubject(this.account.token) } : {}),
+      ...(this.account?.centerUserId ? { centerUserId: this.account.centerUserId } : {}),
     };
   }
 
@@ -564,11 +642,7 @@ export class AccountSessionManager {
       if (!callback) throw new Error("The sign-in callback is invalid. Start sign-in again.");
       const error = callback.searchParams.get("error");
       if (error) throw new AccountError(accountLoginError(error), 401, error);
-      const result = await this.http<{
-        access_token: string;
-        expires_in: number;
-        user: LoginUser;
-      }>(
+      const result = await this.http<LoginResponse>(
         center,
         null,
         "/v1/auth/client/exchange",
@@ -598,14 +672,7 @@ export class AccountSessionManager {
     }
   }
 
-  private async acceptLogin(
-    center: string,
-    result: {
-      access_token: string;
-      expires_in: number;
-      user: LoginUser;
-    },
-  ): Promise<AccountSnapshot> {
+  private async acceptLogin(center: string, result: LoginResponse): Promise<AccountSnapshot> {
     const contact = [result.user?.email, result.user?.phone_number].find(
       (value): value is string => typeof value === "string" && value.trim().length > 0,
     );
@@ -619,6 +686,7 @@ export class AccountSessionManager {
     this.account = {
       center,
       token: result.access_token,
+      ...(typeof result.user.id === "string" ? { centerUserId: result.user.id } : {}),
       expiresAt: Date.now() + result.expires_in * 1000,
       name:
         typeof result.user.display_name === "string" && result.user.display_name.trim()
@@ -626,6 +694,7 @@ export class AccountSessionManager {
           : contact,
       accountExpiresAt: result.user.expires_at ?? null,
     };
+    this.nextLoginRenew = nextLoginCheck(result.expires_in * 1000, true);
     await this.deps.save(this.account);
     const region = officialAccountRegion(center);
     if (region) {
@@ -711,10 +780,15 @@ export class AccountSessionManager {
     const account = this.account;
     const node = this.node;
     this.account = null;
+    this.proofClockOffset = 0;
+    this.replacement = "none";
     this.node = null;
     this.registeredTicket = null;
     this.registrationId = this.deps.randomUUID();
     this.nextRenew = this.nextRegistration = 0;
+    this.nextLoginRenew = this.loginFailures = 0;
+    this.retrySaveAt = Number.POSITIVE_INFINITY;
+    this.renewNodeAuth = false;
     this.registrationFailures = 0;
     this.leaseRecoveryAttempted = false;
     await this.running?.catch(() => undefined);
@@ -729,6 +803,7 @@ export class AccountSessionManager {
     if (forgetAccount) await this.deps.save(null);
     this.update({
       status: "logged_out",
+      deviceReplaced: false,
       name: "",
       accountExpiresAt: null,
       hostOnline: false,
@@ -769,6 +844,21 @@ export class AccountSessionManager {
     this.schedule(0);
   }
 
+  async listDevices(): Promise<AccountDevice[]> {
+    const generation = this.generation;
+    const devices = await this.api<Omit<AccountDevice, "current">[]>("/v1/nodes");
+    if (generation !== this.generation) throw new Error("Account changed.");
+    return devices
+      .filter((device) => !device.host_id)
+      .map((device) => ({ ...device, current: device.id === this.node?.node_id }));
+  }
+
+  async revokeDevice(id: string): Promise<void> {
+    if (!this.node || id === this.node.node_id || !/^[0-9a-f-]{36}$/i.test(id))
+      throw new Error("Invalid device.");
+    await this.api(`/v1/nodes/${id}`, "DELETE");
+  }
+
   async getAccountInfo(): Promise<AccountInfo> {
     const account = this.account;
     const generation = this.generation;
@@ -784,14 +874,18 @@ export class AccountSessionManager {
       (user.expires_at !== null && !Number.isFinite(Date.parse(user.expires_at ?? "")))
     )
       throw new Error("The service returned invalid account information.");
-    return {
-      loginName: loginName.trim(),
-      expiresAt: user.expires_at ?? null,
-    };
+    const expiresAt = user.expires_at ?? null;
+    // Sign-in only saw the expiry of that moment. Keep the saved account and the snapshot on the
+    // service's answer, so every view of the account's Pro agrees and a restart starts from it.
+    if (account.accountExpiresAt !== expiresAt) {
+      account.accountExpiresAt = expiresAt;
+      void this.saveActiveAccount(account);
+      this.update({ accountExpiresAt: expiresAt });
+    }
+    return { loginName: loginName.trim(), expiresAt };
   }
 
-  /** Issue a one-time link using the signed-in owner's account. */
-  async createShareInvitation(center: string, shareId: string, recipient: string): Promise<string> {
+  private shareAccount(center: string, shareId: string) {
     const account = this.account;
     const generation = this.generation;
     if (!account || this.suspended || this.closing) throw new Error("Sign in first.");
@@ -800,6 +894,28 @@ export class AccountSessionManager {
     if (shareId.length !== 36 || !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(shareId))
       throw new Error("Invalid share ID.");
 
+    return { account, generation };
+  }
+
+  /** Direct shares keep accepted recipients at the center, not on the publishing Host. */
+  async soleShareRecipient(center: string, shareId: string): Promise<string | null> {
+    const { account, generation } = this.shareAccount(center, shareId);
+    const result = await this.api<{ recipients?: { user_id?: unknown }[] }>(
+      `/v1/shares/${shareId}/recipients`,
+    );
+    if (this.account !== account || this.generation !== generation)
+      throw new Error("The account changed. Refresh and try again.");
+    const recipients = result?.recipients;
+    if (!Array.isArray(recipients) || recipients.length !== 1) return null;
+    const id = recipients[0]?.user_id;
+    return typeof id === "string" && /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(id)
+      ? id
+      : null;
+  }
+
+  /** Issue a one-time link using the signed-in owner's account. */
+  async createShareInvitation(center: string, shareId: string, recipient: string): Promise<string> {
+    const { account, generation } = this.shareAccount(center, shareId);
     const contact = recipient.trim();
     if (!contact || contact === "@" || contact.length > 320)
       throw new Error("Enter an email address or username.");
@@ -977,9 +1093,32 @@ export class AccountSessionManager {
     return { centerUrl: center, ticket: hubTicket(grant), features };
   }
 
+  // Serialize replacement with registration. Main and bulk can fail together,
+  // and neither a generic 403 nor a second mismatch may create more devices.
+  private requestReplacement(error: unknown): boolean {
+    if (
+      !(error instanceof AccountError) ||
+      error.code !== "device_key_mismatch" ||
+      error.status !== 403 ||
+      this.replacement !== "none" ||
+      !this.device.deviceSigner ||
+      !this.deps.replaceDevice
+    )
+      return false;
+    this.replacement = "pending";
+    this.node = null;
+    this.registeredTicket = null;
+    this.nextRegistration = 0;
+    this.registrationFailures = 0;
+    this.deps.closeTransports();
+    this.update({ status: "connecting", stale: true });
+    this.schedule(0);
+    return true;
+  }
+
   /** Recover from a rejected node session outside the tick: register again or sign out. */
   private nodeRejected(error: unknown): void {
-    if (!(error instanceof AccountError)) return;
+    if (!(error instanceof AccountError) || this.requestReplacement(error)) return;
     if (["node_session_expired", "registration_expired"].includes(error.code)) {
       this.node = null;
       this.registeredTicket = null;
@@ -989,14 +1128,25 @@ export class AccountSessionManager {
       this.update({ stale: true });
       this.schedule(0);
     } else if (error.status === 401) {
-      const generation = this.generation;
-      queueMicrotask(() => {
-        if (generation !== this.generation) return;
-        void this.logout().then(() => {
-          if (!this.account) this.update({ error: error.message });
-        });
-      });
+      this.loginRejected(error);
     }
+  }
+
+  private loginRejected(error: AccountError): void {
+    const generation = this.generation;
+    const token = this.account?.token;
+    // Never await disconnect from the tick it must drain.
+    queueMicrotask(() => {
+      if (generation !== this.generation || this.account?.token !== token) return;
+      void this.expireLogin().then(() => {
+        if (!this.account) this.update({ error: error.message });
+      });
+    });
+  }
+
+  /** Only an explicit sign-out should revoke a login shared by other tabs. */
+  protected expireLogin(): Promise<void> {
+    return this.disconnectAccount(true);
   }
 
   /** Stop network activity while a native client is backgrounded; keep its saved login. */
@@ -1038,20 +1188,134 @@ export class AccountSessionManager {
     this.timer.unref?.();
   }
 
+  /** Adopt a rotation already persisted by another tab of the same login. */
+  adoptRenewedToken(token: string): boolean {
+    if (!this.replaceLogin(token)) return false;
+    this.retrySaveAt = Number.POSITIVE_INFINITY;
+    this.schedule(0);
+    return true;
+  }
+
+  private replaceLogin(token: string): boolean {
+    const account = this.account;
+    const current = account && oidcLogin(account.token);
+    const next = oidcLogin(token);
+    const now = Date.now();
+    if (
+      !account ||
+      !current ||
+      !next ||
+      next.subject !== current.subject ||
+      next.session !== current.session ||
+      next.expiresAt < current.expiresAt ||
+      next.expiresAt <= now
+    )
+      return false;
+    if (next.expiresAt > current.expiresAt) {
+      // A Hub lease alone cannot advance the node's bearer expiry.
+      this.renewNodeAuth = true;
+      this.nextRenew = 0;
+    }
+    account.token = token;
+    account.expiresAt = next.expiresAt;
+    this.loginFailures = 0;
+    this.nextLoginRenew = nextLoginCheck(next.expiresAt - now, false);
+    return true;
+  }
+
+  /** Runs inside the serialized registration tick, also on restore and foreground. */
+  private async renewLogin(account: SavedAccount, generation: number): Promise<void> {
+    const { token, center } = account;
+    const active = () => generation === this.generation && account.token === token;
+    let sentBearer = false;
+    try {
+      const providers = await this.http<{ session_refresh_enabled?: boolean }>(
+        center,
+        null,
+        "/v1/auth/providers",
+        "GET",
+      );
+      if (!active()) return;
+      if (providers.session_refresh_enabled !== true) {
+        this.nextLoginRenew = Number.POSITIVE_INFINITY;
+        return;
+      }
+      sentBearer = true;
+      const result = await this.http<LoginResponse>(center, token, "/v1/auth/refresh", "POST");
+      if (!active()) return;
+      if (
+        !Number.isFinite(result.expires_in) ||
+        result.expires_in <= 0 ||
+        (account.centerUserId && result.user?.id !== account.centerUserId) ||
+        !this.replaceLogin(result.access_token)
+      )
+        throw new Error("Invalid session renewal.");
+      if (token !== result.access_token) this.retrySaveAt = 0;
+    } catch (error) {
+      if (!active()) return;
+      if (error instanceof AccountError) {
+        if (error.status === 404 || error.code === "session_refresh_unavailable") {
+          this.nextLoginRenew = Number.POSITIVE_INFINITY;
+          return;
+        }
+        if (sentBearer && error.status === 401 && error.code !== "authing_invalid_response")
+          throw error;
+      }
+      // Transient failures must not interrupt registration or a still-valid node.
+      this.nextLoginRenew =
+        Date.now() +
+        Math.min(retryDelay(this.loginFailures++), (account.expiresAt - Date.now()) / 2);
+    }
+  }
+
+  private async saveActiveAccount(account: SavedAccount): Promise<void> {
+    const { token } = account;
+    this.retrySaveAt = Number.POSITIVE_INFINITY;
+    try {
+      await this.deps.save({ ...account });
+    } catch {
+      // Retry storage separately so a locked keychain doesn't block the node or rotate twice.
+      if (account === this.account && account.token === token)
+        this.retrySaveAt = Date.now() + 5_000;
+    }
+  }
+
   private async tick(): Promise<void> {
     if (!this.account || this.suspended || this.closing) return;
     const generation = this.generation;
     try {
       if (this.account.expiresAt <= Date.now())
         throw new AccountError("Your session has expired. Sign in again.", 401, "unauthorized");
+      if (
+        Date.now() >= this.nextLoginRenew &&
+        this.account.expiresAt - Date.now() <= LOGIN_RENEW_WINDOW
+      ) {
+        if (oidcLogin(this.account.token)) {
+          await this.renewLogin(this.account, generation);
+          if (generation !== this.generation) return;
+        } else this.nextLoginRenew = Number.POSITIVE_INFINITY;
+      }
+      if (Date.now() >= this.retrySaveAt) {
+        await this.saveActiveAccount(this.account);
+        if (generation !== this.generation) return;
+      }
       if (!this.node) {
         if (Date.now() < this.nextRegistration) return;
+        if (this.replacement === "pending" && this.deps.replaceDevice) {
+          const installationId = this.deps.randomUUID();
+          const deviceSigner = await this.deps.replaceDevice(installationId);
+          this.device = { installationId, deviceSigner };
+          this.registrationId = this.deps.randomUUID();
+          if (this.account) this.replacement = "replaced";
+          if (generation !== this.generation || !this.account) return;
+        }
+        const registeringToken = this.account.token;
         const registered = await this.api<NodeSession & RegistrationHub>(
           "/v1/nodes/register",
           "POST",
           {
             registration_id: this.registrationId,
-            installation_id: this.deps.installationId,
+            installation_id: this.device.installationId,
             display_name: this.deps.deviceName,
             platform: this.deps.platform,
             app_version: this.deps.appVersion,
@@ -1083,20 +1347,29 @@ export class AccountSessionManager {
         this.registrationFailures = 0;
         this.nextRegistration = 0;
         this.account.nodeSessionId = node.node_session_id;
-        await this.deps.save(this.account);
-        this.nextRenew = Date.now() + 20_000;
-        this.update({ status: "online", error: null });
+        this.renewNodeAuth = this.account.token !== registeringToken;
+        this.nextRenew = this.renewNodeAuth ? 0 : Date.now() + 20_000;
+        await this.saveActiveAccount(this.account);
+        if (generation !== this.generation) return;
+        this.update({
+          status: "online",
+          error: null,
+          deviceReplaced: this.replacement === "replaced",
+        });
       }
       if (generation !== this.generation || !this.node) return;
       // The center renews this session while the link is attached or in grace (`lease`).
-      if (Date.now() >= this.nextRenew && !this.leaseByHub()) {
+      if (Date.now() >= this.nextRenew && (this.renewNodeAuth || !this.leaseByHub())) {
+        const token = this.account.token;
         await this.api(`/v1/node-sessions/${this.node.node_session_id}/renew`, "POST");
-        if (generation !== this.generation) return;
+        if (generation !== this.generation || this.account.token !== token) return;
+        this.renewNodeAuth = false;
         this.leaseRecoveryAttempted = false;
         this.nextRenew = Date.now() + 20_000;
       }
     } catch (error) {
       if (generation !== this.generation) return;
+      if (!this.node && this.requestReplacement(error)) return;
       let registerImmediately = false;
       if (
         error instanceof AccountError &&
@@ -1111,13 +1384,7 @@ export class AccountSessionManager {
         this.node = null;
         this.registrationId = this.deps.randomUUID();
       } else if (error instanceof AccountError && error.status === 401) {
-        // Do not await logout from the tick it must drain.
-        queueMicrotask(() => {
-          if (generation !== this.generation) return;
-          void this.logout().then(() => {
-            if (!this.account) this.update({ error: error.message });
-          });
-        });
+        this.loginRejected(error);
       }
       if (registerImmediately) {
         this.nextRegistration = 0;
@@ -1138,9 +1405,61 @@ export class AccountSessionManager {
     }
   }
 
-  private api<T = unknown>(path: string, method = "GET", body?: unknown): Promise<T> {
-    if (!this.account) return Promise.reject(new Error("Sign in first."));
-    return this.http(this.account.center, this.account.token, path, method, body);
+  private async api<T = unknown>(path: string, method = "GET", body?: unknown): Promise<T> {
+    const account = this.account;
+    if (!account) throw new Error("Sign in first.");
+    const generation = this.generation;
+    const token = account.token;
+    const send = () => this.http<T>(account.center, account.token, path, method, body);
+    try {
+      return await send();
+    } catch (error) {
+      // A ticket request can outlive the bearer it used.
+      if (
+        error instanceof AccountError &&
+        error.status === 401 &&
+        generation === this.generation &&
+        account.token !== token
+      )
+        return send();
+      if (
+        !(error instanceof AccountError) ||
+        error.status !== 403 ||
+        error.code !== "device_proof_clock_skew" ||
+        !error.serverTime ||
+        !Number.isSafeInteger(error.serverTime) ||
+        error.serverTime < 0 ||
+        generation !== this.generation ||
+        !this.device.deviceSigner ||
+        !(path === "/v1/nodes/register" || path.endsWith("/hub-tickets"))
+      )
+        throw error;
+      this.proofClockOffset = error.serverTime - Math.floor(Date.now() / 1000);
+      // Re-sign the same operation once with a fresh nonce. Neither the system
+      // clock nor account expiry calculations use the signing offset.
+      return send();
+    }
+  }
+
+  private async deviceProof(path: string, body: unknown): Promise<Record<string, string>> {
+    const signer = this.device.deviceSigner;
+    if (!signer) return {};
+    const ticket = path.match(/^\/v1\/node-sessions\/([^/]+)\/hub-tickets$/);
+    const payload = body as { registration_id?: string; lane?: string };
+    const purpose =
+      path === "/v1/nodes/register"
+        ? ["register", this.device.installationId, payload.registration_id, this.deps.deviceName]
+        : ticket
+          ? ["ticket", ticket[1], payload.lane ?? "main"]
+          : null;
+    if (!purpose) return {};
+    const at = Math.floor(Date.now() / 1000) + this.proofClockOffset;
+    const nonce = this.deps.randomUUID();
+    const message = ["ait-device-v1", ...purpose, signer.kind, at, nonce].join("\n");
+    const { publicKey, signature } = await signer.sign(new TextEncoder().encode(message));
+    return {
+      "X-Ait-Device-Proof": [signer.kind, hex(publicKey), at, nonce, hex(signature)].join("."),
+    };
   }
 
   private async http<T>(
@@ -1162,6 +1481,7 @@ export class AccountSessionManager {
         signal: abort.signal,
         headers: {
           "Content-Type": "application/json",
+          ...(this.device.deviceSigner ? await this.deviceProof(path, body) : {}),
           ...(token ? { Authorization: `Bearer ${token}` } : {}),
         },
         ...(body === undefined ? {} : { body: JSON.stringify(body) }),
@@ -1169,13 +1489,14 @@ export class AccountSessionManager {
       if (response.status === 204) return undefined as T;
       // Gateways can answer with HTML or an empty body; keep the status for callers.
       const value = (await response.json().catch(() => ({}))) as {
-        error?: { message?: string; code?: string };
+        error?: { message?: string; code?: string; details?: { server_time?: number } };
       };
       if (!response.ok)
         throw new AccountError(
           value.error?.message ?? "Account service request failed.",
           response.status,
           value.error?.code ?? "request_failed",
+          value.error?.details?.server_time,
         );
       return value as T;
     } finally {

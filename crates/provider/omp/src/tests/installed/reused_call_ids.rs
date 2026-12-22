@@ -99,7 +99,7 @@ async fn installed_omp_keeps_each_call_of_a_reused_native_id_on_its_own_rows() {
             _ => None,
         })
         .collect();
-    assert_eq!(history, recorded);
+    assert_eq!(history, untagged(recorded));
 }
 
 /// One `read:0` call per run, then text once its result is in.

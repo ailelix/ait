@@ -2,6 +2,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Condvar, Mutex};
 use std::time::Duration;
 
+use model::methods::Method;
 use persistence::storage::registry::{FileBackedProjectRegistry, FileBackedWorkspaceRegistry};
 use terminal::ports::{Launch, Observation, Process, Runtime};
 use terminal::protocol::{Input, Restore};
@@ -96,7 +97,7 @@ async fn terminal_guest(gate: Arc<Gate>) -> Guest {
     let state = Arc::get_mut(&mut fixture.api.shared).unwrap();
     state.terminal = Arc::new(terminal::dispatch::State {
         runtime: state.runtime.clone(),
-        terminals: Some(crate::shared_service(terminals)),
+        terminals: crate::shared_service(terminals),
     });
     state.shares = Arc::new(crate::shares::Shares::new(&state.terminal, &state.provider));
     let visitor = fixture.accept_share().await;
@@ -106,6 +107,17 @@ async fn terminal_guest(gate: Arc<Gate>) -> Guest {
         session,
         visitor,
     }
+}
+
+/// Wait until `done` holds, failing after five seconds.
+async fn eventually(done: impl Fn() -> bool) {
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while !done() {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
 }
 
 #[tokio::test]
@@ -119,7 +131,7 @@ async fn terminal_creation_keeps_tracking_after_the_request_is_dropped() {
             let creation = private::execute(
                 &guest.session,
                 state,
-                "terminal.create.request",
+                Method::from("terminal.create.request"),
                 json!({"cwd": guest.root(), "workspaceId": guest.fixture.shared,
                     "size": {"rows": 24, "cols": 80}}),
                 Private::TerminalCreate,
@@ -143,10 +155,15 @@ async fn terminal_creation_keeps_tracking_after_the_request_is_dropped() {
                 .unwrap();
         }
         drop(release);
-        state.tasks.close();
-        tokio::time::timeout(Duration::from_secs(5), state.tasks.wait())
-            .await
-            .unwrap();
+        // The services' own background tasks share the tracker, so wait for the outcome.
+        eventually(|| {
+            if revoke_during_spawn {
+                gate.killed.load(Ordering::SeqCst)
+            } else {
+                state.shares.terminal_ids().len() == 1
+            }
+        })
+        .await;
         if !revoke_during_spawn {
             let ids = state.shares.terminal_ids();
             assert_eq!(ids.len(), 1);
@@ -185,7 +202,7 @@ async fn already_revoked_creation_never_starts_a_process() {
         private::execute(
             &guest.session,
             state,
-            "terminal.create.request",
+            Method::from("terminal.create.request"),
             json!({}),
             Private::TerminalCreate
         )
@@ -219,7 +236,7 @@ async fn guest_terminal_reports_the_authenticated_creator_and_rejects_a_second_w
     assert_eq!(created["terminal"]["createdBy"], creator);
     let listed = crate::connection::rpc::execute(
         state,
-        "terminal.list.request",
+        Method::from("terminal.list.request"),
         json!({"workspaceId": alice.fixture.shared}),
     )
     .await

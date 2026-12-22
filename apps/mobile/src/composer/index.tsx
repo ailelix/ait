@@ -22,7 +22,10 @@ import type {
   WorkspaceComposerAttachment,
   WorkspaceFileComposerAttachment,
 } from "@/attachments/types";
-import { useWorkspaceAttachmentsForScopes } from "@/attachments/workspace-attachments-store";
+import {
+  useWorkspaceAttachmentsForScopes,
+  useWorkspaceAttachmentsStore,
+} from "@/attachments/workspace-attachments-store";
 import {
   appendWorkspaceFileAttachment,
   getWorkspaceFileAttachmentKey,
@@ -38,6 +41,8 @@ import {
   type ClientSlashCommand,
 } from "@/client-slash-commands";
 import { checkCommandPreflight } from "@/client-slash-commands/preflight";
+import { buildQuoteAttachment } from "@/chat-quote/attachment";
+import { useChatQuoteHandler, type QuotedPassage } from "@/chat-quote/target";
 import { CommandArgumentHint } from "@/composer/command-argument-hint-view";
 import { agentCommandRevisionKey } from "@/data/agent-commands-query";
 import { useQueryClient } from "@tanstack/react-query";
@@ -137,7 +142,9 @@ import { encodeImages } from "@/attachments/encode-images";
 import { openExternalUrl } from "@/utils/open-external-url";
 import { RenderProfile } from "@/utils/render-profiler";
 import { focusWithRetries } from "@/utils/web-focus";
-import type { ForgeSearchItem } from "@ait/protocol/messages";
+import type { AgentQueuedInput } from "@ait/protocol/agent-types";
+import type { ActiveTurnBehavior, ForgeSearchItem } from "@ait/protocol/messages";
+import { HostQueueDock } from "@/composer/host-queue-dock";
 import * as Clipboard from "expo-clipboard";
 import type { TFunction } from "i18next";
 import {
@@ -262,12 +269,20 @@ function buildAgentStateSelector(serverId: string, agentId: string) {
     const agent = state.sessions[serverId]?.agents?.get(agentId) ?? null;
     return {
       status: agent?.status ?? null,
+      hasStatistics:
+        !!agent &&
+        (state.sessions[serverId]?.serverInfo?.features?.agentStatistics === true ||
+          agent.lastUsage?.inputTokens != null ||
+          agent.lastUsage?.cachedInputTokens != null ||
+          agent.lastUsage?.outputTokens != null ||
+          agent.lastUsage?.totalCostUsd != null),
       contextWindowMaxTokens: agent?.lastUsage?.contextWindowMaxTokens ?? null,
       contextWindowUsedTokens: agent?.lastUsage?.contextWindowUsedTokens ?? null,
       totalCostUsd: agent?.lastUsage?.totalCostUsd ?? null,
       model: agent?.model ?? null,
       provider: agent?.provider ?? null,
       supportsRealtimeVoice: agent?.capabilities?.supportsRealtimeVoice === true,
+      supportsSteer: agent?.capabilities?.supportsSteer,
     };
   };
 }
@@ -278,11 +293,11 @@ function renderContextWindowMeter(
   totalCostUsd: number | null,
   serverId: string,
   agentId: string | null,
-  pending: boolean,
+  showUsage: boolean,
   glyphSize: number,
 ): ReactElement | null {
   const hasData = contextWindowMaxTokens !== null && contextWindowUsedTokens !== null;
-  if (!hasData && !pending) {
+  if (!hasData && !showUsage) {
     return null;
   }
   return (
@@ -913,6 +928,11 @@ interface ComposerProps {
   textReplacement: TextReplacement;
   attachments: UserComposerAttachment[];
   attachmentScopeKeys?: readonly string[];
+  /**
+   * Where passages quoted from this conversation wait to be sent: a scope of its own, read
+   * here in addition to `attachmentScopeKeys`. Without one the composer takes no quotes.
+   */
+  quoteScopeKey?: string;
   onOpenWorkspaceAttachment?: (attachment: WorkspaceComposerAttachment) => void;
   onChangeAttachments: (updater: AttachmentListUpdater) => void;
   onForgeChangeRequestDetected?: () => void;
@@ -960,6 +980,7 @@ interface ComposerProps {
 }
 
 const EMPTY_ARRAY: readonly QueuedMessage[] = [];
+const EMPTY_HOST_QUEUE: readonly AgentQueuedInput[] = [];
 const StableMessageInput = memo(MessageInput);
 
 function resolveContextWindowValues(
@@ -1234,6 +1255,7 @@ function ComposerContentImpl({
   textReplacement,
   attachments,
   attachmentScopeKeys = EMPTY_ATTACHMENT_SCOPE_KEYS,
+  quoteScopeKey,
   onOpenWorkspaceAttachment,
   onChangeAttachments,
   onForgeChangeRequestDetected,
@@ -1285,6 +1307,13 @@ function ComposerContentImpl({
     state.sessions[serverId]?.queuedMessages?.get(agentId),
   );
   const queuedMessages = queuedMessagesRaw ?? EMPTY_ARRAY;
+  const supportsAgentInputQueue = useSessionStore(
+    (state) => state.sessions[serverId]?.serverInfo?.features?.agentInputQueue === true,
+  );
+  const hostQueueRaw = useSessionStore((state) =>
+    state.sessions[serverId]?.agentInputQueues?.get(agentId),
+  );
+  const hostNextTurn = hostQueueRaw?.nextTurn ?? EMPTY_HOST_QUEUE;
 
   const setQueuedMessages = useSessionStore((state) => state.setQueuedMessages);
 
@@ -1306,7 +1335,11 @@ function ComposerContentImpl({
     () => textSource.getSnapshot().trim().length > 0,
     () => textSource.getSnapshot().trim().length > 0,
   );
-  const workspaceAttachments = useWorkspaceAttachmentsForScopes(attachmentScopeKeys);
+  const readAttachmentScopeKeys = useMemo(
+    () => (quoteScopeKey ? [...attachmentScopeKeys, quoteScopeKey] : attachmentScopeKeys),
+    [attachmentScopeKeys, quoteScopeKey],
+  );
+  const workspaceAttachments = useWorkspaceAttachmentsForScopes(readAttachmentScopeKeys);
   const {
     selectedAttachments,
     buildOutgoingAttachments,
@@ -1457,10 +1490,14 @@ function ComposerContentImpl({
         agentId: string,
         text: string,
         attachments: ComposerAttachment[],
-        activeTurnBehavior: "interrupt" | "steer",
+        activeTurnBehavior: ActiveTurnBehavior,
       ) => Promise<void>)
     | null
   >(null);
+  const effectiveSupportsSteerRef = useRef(true);
+  const activeSendBehaviorRef = useRef<ActiveTurnBehavior>(
+    appSettings.sendBehavior === "steer" ? "steer" : appSettings.sendBehavior,
+  );
   const onSubmitMessageRef = useRef(onSubmitMessage);
 
   const addImages = useCallback(
@@ -1499,6 +1536,21 @@ function ComposerContentImpl({
     [focusInput, replaceUserInput, textSource],
   );
 
+  const quotePassage = useCallback(
+    (passage: QuotedPassage) => {
+      const attachment = quoteScopeKey ? buildQuoteAttachment(passage, quoteScopeKey) : null;
+      if (!attachment) {
+        return;
+      }
+      useWorkspaceAttachmentsStore
+        .getState()
+        .addWorkspaceAttachment({ scopeKey: attachment.scopeKey, attachment });
+      focusInput();
+    },
+    [focusInput, quoteScopeKey],
+  );
+  useChatQuoteHandler(quoteScopeKey ? quotePassage : null);
+
   const handleWorkspaceFileDropped = useCallback(
     (payload: WorkspaceFileDragPayload) => {
       if (!workspaceId) {
@@ -1519,7 +1571,11 @@ function ComposerContentImpl({
   }, [focusInput, onFocusInput]);
 
   const submitMessage = useCallback(
-    async (text: string, submitAttachments: ComposerAttachment[]) => {
+    async (
+      text: string,
+      submitAttachments: ComposerAttachment[],
+      behaviorOverride?: ActiveTurnBehavior,
+    ) => {
       onMessageSent?.();
       if (onSubmitMessageRef.current) {
         await onSubmitMessageRef.current({ text, attachments: submitAttachments, cwd });
@@ -1528,14 +1584,24 @@ function ComposerContentImpl({
       if (!sendAgentMessageRef.current) {
         throw new Error(t("workspace.terminal.hostDisconnected"));
       }
-      await sendAgentMessageRef.current(
-        agentIdRef.current,
-        text,
-        submitAttachments,
-        appSettings.sendBehavior === "steer" ? "steer" : "interrupt",
-      );
+      const canSteer = effectiveSupportsSteerRef.current;
+      let behavior: ActiveTurnBehavior;
+      if (behaviorOverride) {
+        behavior =
+          behaviorOverride === "steer" && !canSteer
+            ? supportsAgentInputQueue
+              ? "queue"
+              : "interrupt"
+            : behaviorOverride;
+      } else if (supportsAgentInputQueue) {
+        const active = activeSendBehaviorRef.current;
+        behavior = active === "steer" ? (canSteer ? "steer" : "queue") : active;
+      } else {
+        behavior = appSettings.sendBehavior === "steer" ? "steer" : "interrupt";
+      }
+      await sendAgentMessageRef.current(agentIdRef.current, text, submitAttachments, behavior);
     },
-    [appSettings.sendBehavior, cwd, onMessageSent, t],
+    [appSettings.sendBehavior, cwd, onMessageSent, supportsAgentInputQueue, t],
   );
 
   useEffect(() => {
@@ -1547,7 +1613,7 @@ function ComposerContentImpl({
       targetAgentId: string,
       text: string,
       sendAttachments: ComposerAttachment[],
-      activeTurnBehavior: "interrupt" | "steer",
+      activeTurnBehavior: ActiveTurnBehavior,
     ) => {
       if (!client) {
         throw new Error(t("workspace.terminal.hostDisconnected"));
@@ -1595,10 +1661,16 @@ function ComposerContentImpl({
     }
     return false;
   });
+  const effectiveSupportsSteer = supportsAgentInputQueue
+    ? agentState.supportsSteer === true
+    : agentState.supportsSteer !== false;
   const activeSendBehavior = resolveActiveSendBehavior(
     appSettings.sendBehavior,
     hasPendingPermission,
+    { supportsSteer: effectiveSupportsSteer },
   );
+  effectiveSupportsSteerRef.current = effectiveSupportsSteer;
+  activeSendBehaviorRef.current = activeSendBehavior;
   const hasAgent = agentState.status !== null;
 
   const queueWriter = useMemo<QueueWriter>(
@@ -1611,6 +1683,22 @@ function ComposerContentImpl({
 
   const queueMessage = useCallback(
     (queuedMessage: string, queuedAttachments: ComposerAttachment[]) => {
+      if (supportsAgentInputQueue && !onSubmitMessageRef.current && sendAgentMessageRef.current) {
+        const trimmed = queuedMessage.trim();
+        if (!trimmed && queuedAttachments.length === 0) return;
+        const targetAgentId = agentIdRef.current;
+        replaceUserInput("");
+        setSelectedAttachments([]);
+        resetSuppression();
+        clearSentAttachments(queuedAttachments);
+        void sendAgentMessageRef
+          .current(targetAgentId, trimmed, queuedAttachments, "queue")
+          .catch((error: unknown) => {
+            const message = resolveErrorMessage(error);
+            setSendError(message || t("composer.errors.failedToSend"));
+          });
+        return;
+      }
       const result = queueComposerMessage({
         agentId,
         text: queuedMessage,
@@ -1630,7 +1718,9 @@ function ComposerContentImpl({
       queueWriter,
       resetSuppression,
       setSelectedAttachments,
+      supportsAgentInputQueue,
       replaceUserInput,
+      t,
     ],
   );
 
@@ -1639,6 +1729,7 @@ function ComposerContentImpl({
       outgoingMessage: string,
       outgoingAttachments: ComposerAttachment[],
       forceSend?: boolean,
+      behaviorOverride?: ActiveTurnBehavior,
     ) => {
       const result = await submitAgentInput({
         message: outgoingMessage,
@@ -1658,7 +1749,7 @@ function ComposerContentImpl({
           if (submitBehavior !== "preserve-and-lock") {
             beginSubmit(submitAttachments);
           }
-          await submitMessage(submitText, submitAttachments);
+          await submitMessage(submitText, submitAttachments, behaviorOverride);
         },
         clearDraft,
         readCurrentDraft: () => ({
@@ -1801,7 +1892,12 @@ function ComposerContentImpl({
           onSide: () => openBtw(btw),
           onNative: () => {
             if (blurOnSubmit) messageInputRef.current?.blur();
-            void sendMessageWithContent(payload.text, outgoingAttachments, payload.forceSend);
+            void sendMessageWithContent(
+              payload.text,
+              outgoingAttachments,
+              payload.forceSend,
+              payload.activeTurnBehavior,
+            );
           },
           onUncertain: () => setSendError(t("agentAutocomplete.ownershipAmbiguous")),
         });
@@ -1825,14 +1921,24 @@ function ComposerContentImpl({
           });
           if (command && executeClientSlashCommand(command)) return;
           if (blurOnSubmit) messageInputRef.current?.blur();
-          void sendMessageWithContent(payload.text, outgoingAttachments, payload.forceSend);
+          void sendMessageWithContent(
+            payload.text,
+            outgoingAttachments,
+            payload.forceSend,
+            payload.activeTurnBehavior,
+          );
         });
         return;
       }
       if (blurOnSubmit) {
         messageInputRef.current?.blur();
       }
-      void sendMessageWithContent(payload.text, outgoingAttachments, payload.forceSend);
+      void sendMessageWithContent(
+        payload.text,
+        outgoingAttachments,
+        payload.forceSend,
+        payload.activeTurnBehavior,
+      );
     },
     [
       attachments,
@@ -2034,6 +2140,7 @@ function ComposerContentImpl({
       isAgentRunning,
       isCancellingAgent,
       isConnected,
+      keepQueue: supportsAgentInputQueue,
       refreshAgentSnapshot: () =>
         getHostRuntimeStore().refreshAgentSnapshot(serverId, targetAgentId),
     });
@@ -2050,7 +2157,7 @@ function ComposerContentImpl({
         getHostRuntimeStore().settleAgentCancellation(serverId, targetAgentId, requestId);
       });
     messageInputRef.current?.focus();
-  }, [client, isAgentRunning, isCancellingAgent, isConnected, serverId]);
+  }, [client, isAgentRunning, isCancellingAgent, isConnected, serverId, supportsAgentInputQueue]);
 
   const focusMessageInputForKeyboardAction = useCallback(() => {
     focusMessageInputWithPlatformStrategy(messageInputRef);
@@ -2095,10 +2202,7 @@ function ComposerContentImpl({
       // Pull the queued message in ahead of the current draft instead of replacing it.
       replaceUserInput(joinRestoredText(result.text, textSource.getSnapshot()));
       setSelectedAttachments([...result.attachments, ...latestUserAttachmentsRef.current]);
-      const restoreScopeKey = attachmentScopeKeys[0];
-      if (restoreScopeKey) {
-        restoreSentContextAttachments(result.workspaceAttachments, restoreScopeKey);
-      }
+      restoreSentContextAttachments(result.workspaceAttachments, attachmentScopeKeys[0]);
     },
     [
       agentId,
@@ -2276,7 +2380,8 @@ function ComposerContentImpl({
     agentState.contextWindowUsedTokens,
   );
 
-  const contextWindowPending = agentState.status === "initializing" || isAgentRunning;
+  const showUsage =
+    agentState.hasStatistics || agentState.status === "initializing" || isAgentRunning;
   const contextWindowMeterGlyphSize = isCompactLayout ? ICON_SIZE.md : buttonIconSize;
 
   const contextWindowMeter = useMemo(
@@ -2287,7 +2392,7 @@ function ComposerContentImpl({
         agentState.totalCostUsd,
         serverId,
         agentId,
-        contextWindowPending,
+        showUsage,
         contextWindowMeterGlyphSize,
       ),
     [
@@ -2296,7 +2401,7 @@ function ComposerContentImpl({
       agentState.totalCostUsd,
       serverId,
       agentId,
-      contextWindowPending,
+      showUsage,
       contextWindowMeterGlyphSize,
     ],
   );
@@ -2585,17 +2690,137 @@ function ComposerContentImpl({
     ],
   );
 
-  const queueList = useMemo(
-    () =>
-      renderQueueTrack({
-        queuedMessages,
-        handleEditQueuedMessage,
-        handleSendQueuedNow,
-        editLabel: t("composer.attachments.editQueuedMessage"),
-        sendNowLabel: t("composer.attachments.sendQueuedMessageNow"),
-      }),
-    [handleEditQueuedMessage, handleSendQueuedNow, queuedMessages, t],
+  const handleEditHostQueued = useCallback(
+    async (messageId: string, text: string): Promise<boolean> => {
+      if (!client) return false;
+      try {
+        const response = await client.updateAgentQueue(agentIdRef.current, {
+          messageId,
+          action: "edit",
+          text,
+        });
+        useSessionStore.getState().setAgentInputQueue(serverId, agentIdRef.current, response.queue);
+        if (!response.accepted) {
+          setSendError(response.error ?? t("composer.errors.failedToSend"));
+          return false;
+        }
+        return true;
+      } catch (error) {
+        setSendError(resolveErrorMessage(error) || t("composer.errors.failedToSend"));
+        return false;
+      }
+    },
+    [client, serverId, t],
   );
+
+  const handleRemoveHostQueued = useCallback(
+    async (messageId: string): Promise<void> => {
+      if (!client) return;
+      try {
+        const response = await client.updateAgentQueue(agentIdRef.current, {
+          messageId,
+          action: "remove",
+        });
+        useSessionStore.getState().setAgentInputQueue(serverId, agentIdRef.current, response.queue);
+        if (!response.accepted) {
+          setSendError(response.error ?? t("composer.errors.failedToSend"));
+        }
+      } catch (error) {
+        setSendError(resolveErrorMessage(error) || t("composer.errors.failedToSend"));
+      }
+    },
+    [client, serverId, t],
+  );
+
+  const handleSteerHostQueued = useCallback(
+    async (messageId: string): Promise<void> => {
+      if (!client) return;
+      try {
+        const response = await client.updateAgentQueue(agentIdRef.current, {
+          messageId,
+          action: "steer",
+        });
+        useSessionStore.getState().setAgentInputQueue(serverId, agentIdRef.current, response.queue);
+        if (!response.accepted) {
+          setSendError(response.error ?? t("composer.errors.failedToSend"));
+        }
+      } catch (error) {
+        setSendError(resolveErrorMessage(error) || t("composer.errors.failedToSend"));
+      }
+    },
+    [client, serverId, t],
+  );
+
+  const handleSteerAllQueued = useCallback(() => {
+    if (!client || !supportsAgentInputQueue || !effectiveSupportsSteer) return;
+    const ids = hostNextTurn.map((item) => item.messageId);
+    if (ids.length === 0) return;
+    void (async () => {
+      for (const messageId of ids) {
+        try {
+          const response = await client.updateAgentQueue(agentIdRef.current, {
+            messageId,
+            action: "steer",
+          });
+          useSessionStore
+            .getState()
+            .setAgentInputQueue(serverId, agentIdRef.current, response.queue);
+          if (!response.accepted) {
+            setSendError(response.error ?? t("composer.errors.failedToSend"));
+            break;
+          }
+        } catch (error) {
+          setSendError(resolveErrorMessage(error) || t("composer.errors.failedToSend"));
+          break;
+        }
+      }
+    })();
+  }, [client, effectiveSupportsSteer, hostNextTurn, serverId, supportsAgentInputQueue, t]);
+
+  const queueList = useMemo(() => {
+    if (supportsAgentInputQueue && hostNextTurn.length > 0) {
+      return (
+        <HostQueueDock
+          items={hostNextTurn}
+          canSteer={isAgentRunning && effectiveSupportsSteer && isConnected}
+          onEdit={handleEditHostQueued}
+          onSteer={handleSteerHostQueued}
+          onRemove={handleRemoveHostQueued}
+          labels={{
+            queuedCount: (count) => t("composer.attachments.queuedCount", { count }),
+            showAll: t("composer.attachments.showQueuedMessages"),
+            hideExtra: t("composer.attachments.hideQueuedMessages"),
+            edit: t("composer.attachments.editQueuedMessage"),
+            saveEdit: t("composer.attachments.saveQueuedMessage"),
+            cancelEdit: t("composer.attachments.cancelQueuedMessageEdit"),
+            steer: t("composer.attachments.sendQueuedMessageNow"),
+            remove: t("composer.attachments.removeQueuedMessage"),
+            attachmentCount: (count) => t("composer.attachments.queuedAttachmentCount", { count }),
+          }}
+        />
+      );
+    }
+    return renderQueueTrack({
+      queuedMessages,
+      handleEditQueuedMessage,
+      handleSendQueuedNow,
+      editLabel: t("composer.attachments.editQueuedMessage"),
+      sendNowLabel: t("composer.attachments.sendQueuedMessageNow"),
+    });
+  }, [
+    effectiveSupportsSteer,
+    handleEditHostQueued,
+    handleEditQueuedMessage,
+    handleRemoveHostQueued,
+    handleSendQueuedNow,
+    handleSteerHostQueued,
+    hostNextTurn,
+    isAgentRunning,
+    isConnected,
+    queuedMessages,
+    supportsAgentInputQueue,
+    t,
+  ]);
 
   const commandHintContent = useMemo(
     () =>
@@ -2813,6 +3038,11 @@ function ComposerContentImpl({
                   textReplacement={textReplacement}
                   getPromptHistory={getPromptHistory}
                   submitLabel={submitLabel}
+                  onAlternateEmptySubmit={
+                    supportsAgentInputQueue && effectiveSupportsSteer && hostNextTurn.length > 0
+                      ? handleSteerAllQueued
+                      : undefined
+                  }
                 />
               </RenderProfile>
               <Combobox

@@ -24,7 +24,8 @@ use serde_json::{Value, json};
 use uuid::Uuid;
 
 use crate::protocol::agent_execution::{
-    ActiveTurnBehavior, CreateRequest, ResumeRequest, SESSION_CONFIG_FIELDS, SendRequest,
+    ActiveTurnBehavior, CancelRequest, CreateRequest, QueueUpdateRequest, ResumeRequest,
+    SESSION_CONFIG_FIELDS, SendRequest,
 };
 use crate::protocol::agent_lifecycle::AgentIdRequest;
 use crate::rpc::ErrorCode;
@@ -33,6 +34,8 @@ use crate::service::agent_execution::waiters::Delivery;
 use crate::service::agent_manager::ownership::RUNTIME_OVERLAY_FIELDS;
 use crate::service::agent_manager::{AgentManager, AgentManagerError, AgentRegistration};
 use crate::service::agent_runtime::{AgentRuntimeDirectory, PARENT_AGENT_ID_LABEL};
+use crate::service::presets::Request as Preset;
+use crate::service::provider_catalog::Query;
 use crate::support::rpc::decode;
 use provider_core::ports::agent_session::AgentSessionSpec;
 
@@ -126,24 +129,26 @@ impl ExecutionState {
 }
 
 impl ExecutionState {
-    fn guard_observed_request(&self, method: &str, params: &Value) -> Result<(), ErrorCode> {
-        if matches!(
-            method,
-            "agent.commands.list.request" | "agent.commands.list.v2.request"
-        ) && params.get("draftConfig").is_some()
+    /// Refuse to drive an observed Agent: only reads, metadata updates and archive reach one.
+    fn guard_observed_request(&self, method: Operation, params: &Value) -> Result<(), ErrorCode> {
+        if matches!(method, Operation::Commands | Operation::CommandsV2)
+            && params.get("draftConfig").is_some()
         {
             return Ok(());
         }
         if let Some(id) = params["agentId"].as_str()
             && !matches!(
                 method,
-                "agent.create.request"
-                    | "agent.get.request"
-                    | "agent.update.request"
-                    | "agent.archive.request"
-                    | "agent.attention.clear.request"
+                Operation::Create
+                    | Operation::Get
+                    | Operation::Statistics
+                    | Operation::Update
+                    | Operation::Archive
+                    | Operation::ClearAttention
+                    | Operation::Timeline
+                    | Operation::SearchTimeline
+                    | Operation::Prompts
             )
-            && !method.starts_with("agent.timeline.")
         {
             let id = self.resolve(id)?;
             if self
@@ -163,11 +168,11 @@ impl ExecutionState {
         method: Operation,
         params: Value,
     ) -> Result<Value, ErrorCode> {
-        self.guard_observed_request(method.as_str(), &params)?;
+        self.guard_observed_request(method, &params)?;
         match method {
             Operation::ChildGuide | Operation::ChildStop => Err(ErrorCode::AgentIo),
             Operation::UnifiedSubagents => self.unified_subagents(params).await,
-            Operation::Bot => self.bot(params).await,
+            Operation::Bot => Box::pin(self.bot(params)).await,
             Operation::WorkspaceCreate => Box::pin(self.create_workspace_agent(params)).await,
             Operation::RetireWorkspaces => self.retire_workspaces(params).await,
             Operation::PrepareDirectory => self.prepare_agent_directory(params),
@@ -183,14 +188,16 @@ impl ExecutionState {
             Operation::Commands | Operation::CommandsV2 => self.commands(method, params).await,
             Operation::Permission => self.permission(params).await,
             Operation::Subagents | Operation::ChildTimeline => self.subagents(method, params).await,
+            Operation::Connection => self.model_connections(params).await,
             Operation::Diagnostic => self.diagnostic(params).await,
             Operation::McpServers => self.mcp_servers(params).await,
-            Operation::PresetDescribe
-            | Operation::PresetList
-            | Operation::PresetSave
-            | Operation::PresetDelete => self.presets(method.as_str(), &params).await,
+            Operation::PresetDescribe => self.presets(Preset::Describe, &params).await,
+            Operation::PresetList => self.presets(Preset::List, &params).await,
+            Operation::PresetSave => self.presets(Preset::Save, &params).await,
+            Operation::PresetDelete => self.presets(Preset::Delete, &params).await,
             Operation::Usage => self.usage(params).await,
             Operation::UsageGet => self.usage_get(params).await,
+            Operation::Statistics => self.statistics(&params),
             Operation::UsageLedger => self.usage_ledger(params).await,
             Operation::RecentSessions => self.recent_sessions(params).await,
             Operation::SessionPreview => self.session_preview(params).await,
@@ -202,23 +209,20 @@ impl ExecutionState {
             | Operation::SideHistory
             | Operation::SideTransfer => self.side_operation(method, params).await,
             Operation::Create => Box::pin(self.create(params)).await,
-            Operation::Available
-            | Operation::KnownAvailable
-            | Operation::Models
-            | Operation::Modes
-            | Operation::Features
-            | Operation::Snapshot
-            | Operation::RefreshSnapshot => self
-                .manager
-                .read_providers(method.as_str(), params)
-                .await
-                .map_err(Into::into),
+            Operation::Available => self.read_providers(Query::Available, params).await,
+            Operation::KnownAvailable => self.read_providers(Query::KnownAvailable, params).await,
+            Operation::Models => self.read_providers(Query::Models, params).await,
+            Operation::Modes => self.read_providers(Query::Modes, params).await,
+            Operation::Features => self.read_providers(Query::Features, params).await,
+            Operation::Snapshot => self.read_providers(Query::Snapshot, params).await,
+            Operation::RefreshSnapshot => self.read_providers(Query::RefreshSnapshot, params).await,
             Operation::Timeline => self.timeline_get(params).await,
             Operation::SearchTimeline => self.timeline_search(params).await,
             Operation::Prompts => self.timeline_prompts(params).await,
             Operation::AppendTimeline => self.timeline_append(params).await,
             Operation::Resume => self.resume(params).await,
             Operation::Send => self.send(params).await,
+            Operation::QueueUpdate => self.queue_update(params).await,
             Operation::ModelPresetContext => self.model_preset_context(&params).await,
             Operation::Model => self.configure("modelId", &params).await,
             Operation::Thinking => self.configure("thinkingOptionId", &params).await,
@@ -243,8 +247,13 @@ impl ExecutionState {
             | Operation::Detach
             | Operation::ClearAttention
             | Operation::CloseItems => {
+                let deleting = self.record_to_delete(method, &params);
                 let result =
                     super::agent_runtime::execute(&mut self.directory, method.as_str(), params);
+                if let (Some(record), Ok(_)) = (deleting, &result) {
+                    let at = crate::support::time::now_timestamp();
+                    self.manager.events().publish_agent_deleted(record, &at);
+                }
                 // Archive may cascade and can partially succeed. Reconcile even on RPC failure.
                 self.manager
                     .reconcile()
@@ -257,15 +266,49 @@ impl ExecutionState {
         }
     }
 
+    /// The record a delete request is about to remove, read while it still exists: the delete
+    /// leaves nothing to tell the Agent's waiters from.
+    fn record_to_delete(
+        &self,
+        method: Operation,
+        params: &Value,
+    ) -> Option<std::sync::Arc<PersistedAgentRuntimeRecord>> {
+        if method != Operation::Delete {
+            return None;
+        }
+        self.registry
+            .get_shared(params["agentId"].as_str()?)
+            .ok()
+            .flatten()
+    }
+
     async fn cancel(&mut self, params: Value) -> Result<Value, ErrorCode> {
-        only(&params, &["agentId"])?;
-        let request: AgentIdRequest = decode(params)?;
+        only(&params, &["agentId", "keepQueue"])?;
+        let request: CancelRequest = decode(params)?;
         let id = self.resolve(&request.agent_id)?;
         self.manager
-            .cancel(&id)
+            .cancel_with_options(&id, request.keep_queue)
             .await
             .map_err(|error| map_manager(&error))?;
         Ok(json!({"agentId":id,"agent":self.snapshot(&id)?,"error":null}))
+    }
+
+    async fn queue_update(&mut self, params: Value) -> Result<Value, ErrorCode> {
+        only(&params, &["agentId", "messageId", "action", "text"])?;
+        let request: QueueUpdateRequest = decode(params)?;
+        let id = self.resolve(&request.agent_id)?;
+        self.active_workspace(&id)?;
+        let outcome = self.manager.update_queue(&id, request).await?;
+        let mut response = json!({
+            "agentId": id,
+            "accepted": outcome.accepted,
+            "error": outcome.error,
+            "queue": outcome.queue,
+        });
+        if let Some(code) = outcome.code {
+            response["code"] = json!(code);
+        }
+        Ok(response)
     }
 
     fn resolve_identities(&self, params: &Value) -> Result<Value, ErrorCode> {
@@ -364,7 +407,12 @@ impl ExecutionState {
         }
         // A queued warm read may run after rewind invalidates the shared hydration marker.
         // Readers still use the committed projection; only the owner may start native hydration.
-        if self.manager.owns_runtime(id) {
+        if self.manager.owns_runtime(id)
+            && !(matches!(
+                method,
+                Operation::Timeline | Operation::Prompts | Operation::AppendTimeline
+            ) && self.manager.pages_history(&record))
+        {
             self.manager.load_timeline(id).await?;
         }
         Ok(scope)
@@ -392,10 +440,11 @@ impl ExecutionState {
         let (id, scope, timeline) = self.timeline_target(Operation::Timeline, &params).await?;
         let mut request: crate::protocol::timeline::FetchRequest = decode(params)?;
         request.agent_id.clone_from(&id);
+        let verified = self.manager.prepare_page(&request).await?;
         let history_needs_refresh = request
             .allow_cached
             .filter(|allowed| *allowed)
-            .map(|_| !self.manager.history_loaded(&id));
+            .map(|_| !verified);
         super::timeline::fetch_stored(
             &request,
             &timeline,
@@ -419,7 +468,8 @@ impl ExecutionState {
     async fn timeline_prompts(&mut self, params: Value) -> Result<Value, ErrorCode> {
         let (id, scope, timeline) = self.timeline_target(Operation::Prompts, &params).await?;
         only(&params, &["agentId"])?;
-        let (epoch, rows) = timeline.read(&scope)?;
+        // The web outline asks automatically on open. It must never force a native replay.
+        let (epoch, rows) = timeline.prompt_rows(&scope)?;
         super::timeline::prompts(&id, &epoch, &rows).map_err(Into::into)
     }
 
@@ -480,8 +530,12 @@ impl ExecutionState {
             .take()
             .unwrap_or_else(|| Uuid::new_v4().to_string());
         let creations = self.manager.creations();
-        let admission = creations.begin(domain::creation::protocol::Kind::Agent, &key, intent)?;
+        let mut admission =
+            creations.begin(domain::creation::protocol::Kind::Agent, &key, intent)?;
         if !admission.execute {
+            if prompt.is_none() {
+                admission.snapshot = self.resume_saved_creation(&request, admission.snapshot)?;
+            }
             if admission.snapshot.phase == Phase::Completed
                 && let Some(id) = &admission.snapshot.agent_id
                 && !self
@@ -557,6 +611,68 @@ impl ExecutionState {
         .await
     }
 
+    /// The replayed creation `snapshot` of `request`, which carries no initial prompt, completed
+    /// with the saved Agent when a restart interrupted the creation after the Agent was saved.
+    ///
+    /// The saved Agent is the whole result only of a plain creation: one that sets up no
+    /// worktree, applies no model preset and arms no auto-archive, and whose Agent passes the
+    /// checks an attempt makes after the save (see [`Self::saved_whole`]). Any other snapshot
+    /// is returned unchanged and stays uncertain, also when no Agent was saved under the
+    /// reserved identity.
+    ///
+    /// # Errors
+    ///
+    /// Returns `AgentIo` when the Agent cannot be read, `InvalidMessage` for a contradictory
+    /// worktree request, and receipt storage failures.
+    fn resume_saved_creation(
+        &self,
+        request: &CreateRequest,
+        snapshot: domain::creation::protocol::Snapshot,
+    ) -> Result<domain::creation::protocol::Snapshot, ErrorCode> {
+        // The coordinator tells an interrupted creation from one that failed with a recorded
+        // error; both replay as an unknown outcome.
+        let uncertain = snapshot.outcome_unknown;
+        let Some(id) = snapshot.agent_id.as_deref().filter(|_| uncertain) else {
+            return Ok(snapshot);
+        };
+        let plain = request.model_preset.is_none()
+            && !request.auto_archive
+            && worktrees::intent(request)?.is_none();
+        let saved = plain
+            && self
+                .registry
+                .get(id)
+                .map_err(|_| ErrorCode::AgentIo)?
+                .is_some_and(|record| self.saved_whole(&record));
+        if !saved {
+            return Ok(snapshot);
+        }
+        let agent = self.snapshot(id)?;
+        Ok(self
+            .manager
+            .creations()
+            .complete_interrupted(&snapshot, &agent)?)
+    }
+
+    /// Whether `record`, saved by an interrupted creation, is an Agent that creation would
+    /// have reported: not internal, not archived (an attempt archives the Agent it rejects),
+    /// placed in a Workspace that still exists unarchived, and under a parent, if it names
+    /// one, that still exists unarchived. Keep in step with the checks that
+    /// [`Self::register_prepared_creation`] makes after it saves the Agent.
+    fn saved_whole(&self, record: &PersistedAgentRuntimeRecord) -> bool {
+        if record.internal || record.archived_at.is_some() {
+            return false;
+        }
+        let placed = record
+            .workspace_id
+            .as_deref()
+            .is_some_and(|workspace| self.workspace(Some(workspace), &record.cwd).is_ok());
+        let parented = record.labels.get(PARENT_AGENT_ID_LABEL).is_none_or(|parent| {
+            matches!(self.registry.get(parent), Ok(Some(parent)) if parent.archived_at.is_none())
+        });
+        placed && parented
+    }
+
     async fn register_creation(
         &mut self,
         request: CreateRequest,
@@ -585,14 +701,14 @@ impl ExecutionState {
                 )
                 .await;
         }
-        self.register_prepared_creation(
+        Box::pin(self.register_prepared_creation(
             id,
             request,
             prompt,
             admission,
             (workspace_id, created_worktree),
             None,
-        )
+        ))
         .await
     }
 
@@ -759,9 +875,9 @@ impl ExecutionState {
         if request.auto_archive {
             self.arm_auto_archive(&id, &workspace_id, created_worktree)?;
         }
-        let result = self
-            .finish_creation_checked(&id, admission, prompt, has_preset)
-            .await;
+        // The first input can enter the entire turn pipeline. Keep it off the creation stack.
+        let result =
+            Box::pin(self.finish_creation_checked(&id, admission, prompt, has_preset)).await;
         match notifies {
             Some(notifies) => result.map(|value| self.creation_notifies(value, notifies)),
             None => result,
@@ -805,6 +921,38 @@ impl ExecutionState {
         result
     }
 
+    async fn send_initial_input(
+        &mut self,
+        id: &str,
+        mut prompt: provider_core::protocol::prompt::AgentPrompt,
+    ) -> Result<(), ErrorCode> {
+        use crate::storage::timeline::inbox::Receipt;
+
+        let Some(timeline) = self.manager.timeline().filter(|_| prompt.author.is_some()) else {
+            return self
+                .manager
+                .send_input(id, &prompt)
+                .await
+                .map_err(|error| map_manager(&error));
+        };
+        prompt.ensure_receipt_id(|| id.to_owned());
+        let message = prompt
+            .client_message_id
+            .as_deref()
+            .expect("initial input has an ID");
+        if timeline.claim_immediate(id, message, &prompt, "creation")? != Receipt::New {
+            return Err(ErrorCode::IdempotencyConflict);
+        }
+        let result = self.manager.send_input(id, &prompt).await;
+        let state = if result.is_ok() {
+            Receipt::Accepted
+        } else {
+            Receipt::Uncertain
+        };
+        timeline.finish_input(id, message, state)?;
+        result.map_err(|error| map_manager(&error))
+    }
+
     async fn finish_creation(
         &mut self,
         id: &str,
@@ -821,9 +969,9 @@ impl ExecutionState {
             let mut progress =
                 creations.advance(admission, Phase::AgentReady, Some(result), None)?;
             if let Some(prompt) = prompt {
-                if let Err(error) = self.manager.send_input(id, &prompt).await {
+                if let Err(error) = self.send_initial_input(id, prompt).await {
                     creations.advance(&progress, Phase::Failed, None, Some(error.to_string()))?;
-                    return Err(map_manager(&error));
+                    return Err(error);
                 }
                 progress = creations.advance(&progress, Phase::PromptStarted, None, None)?;
             }
@@ -848,12 +996,13 @@ impl ExecutionState {
         )?;
         let mut prompt = prompt;
         if let Some(prompt) = &mut prompt {
+            prompt.ensure_receipt_id(|| id.to_owned());
             let message = prompt
                 .client_message_id
-                .get_or_insert_with(|| id.to_owned())
-                .clone();
+                .as_deref()
+                .expect("initial input has an ID");
             let timeline = self.manager.timeline().ok_or(ErrorCode::AgentIo)?;
-            match timeline.reserve_creation_input(id, &message, prompt)? {
+            match timeline.reserve_creation_input(id, message, prompt)? {
                 crate::storage::timeline::inbox::Receipt::New => {}
                 _ => return Err(ErrorCode::IdempotencyConflict),
             }
@@ -889,6 +1038,7 @@ impl ExecutionState {
                 "text",
                 "activeTurnBehavior",
                 "quotaFailureId",
+                "author",
                 "messageId",
                 "images",
                 "attachments",
@@ -912,14 +1062,33 @@ impl ExecutionState {
             .as_deref()
             .map(|waiter| self.register_waiter(&id, waiter))
             .transpose()?;
-        let prompt = request.into_prompt();
+        let mut prompt = request.into_prompt();
+        if prompt.author.is_some() {
+            prompt.ensure_receipt_id(|| Uuid::new_v4().to_string());
+        }
         let result = self.manager.deliver(&id, &prompt, behavior).await;
         let accepted = result.is_ok();
         // Machine-readable for the daemon's notice delivery, which retries a busy waiter
         // without counting the attempt; other behaviours keep the accepted-false result.
         let busy = matches!(behavior, ActiveTurnBehavior::Idle)
             && result == Err(model::ErrorCode::CatalogBusy);
-        let mut response = json!({"agentId":id,"accepted":accepted,"error":result.err().map(model::ErrorCode::message)});
+        let mut response = match result {
+            Ok(outcome) => {
+                let mut payload = json!({
+                    "agentId": id,
+                    "accepted": true,
+                    "error": null,
+                    "placement": outcome.placement,
+                });
+                if !outcome.message_id.is_empty() {
+                    payload["messageId"] = json!(outcome.message_id);
+                }
+                payload
+            }
+            Err(error) => {
+                json!({"agentId":id,"accepted":false,"error":error.message()})
+            }
+        };
         if let (Some(waiter), Some(registration)) = (&waiter, registration) {
             let delivery = if !accepted {
                 Delivery::Refused
@@ -1053,6 +1222,9 @@ impl ExecutionState {
             }
         }
         self.manager.control_snapshot(record, &mut snapshot);
+        if record.observation.is_none() {
+            snapshot["inputQueue"] = json!(self.manager.input_queue(&record.id)?);
+        }
         if let Some(source) = &record.observation
             && self.manager.live_snapshot(&source.root_agent_id).is_none()
             && self.manager.child_permission_readable(record)
@@ -1173,6 +1345,7 @@ fn parse_creation(
             "initialPrompt",
             "images",
             "attachments",
+            "author",
             "clientMessageId",
             "outputSchema",
         ],
@@ -1196,10 +1369,12 @@ fn parse_creation(
         || !request.images.is_empty()
         || !request.attachments.is_empty())
     .then(|| provider_core::protocol::prompt::AgentPrompt {
+        author: request.author.take(),
         text: request.initial_prompt.clone().unwrap_or_default(),
         images: std::mem::take(&mut request.images),
         attachments: std::mem::take(&mut request.attachments),
         client_message_id: request.client_message_id.take(),
+        host_generated_id: false,
         output_schema: request.output_schema.take(),
     });
     if let Some(prompt) = &prompt {

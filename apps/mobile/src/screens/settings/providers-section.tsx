@@ -416,7 +416,11 @@ export function ProvidersSection({ serverId }: ProvidersSectionProps) {
     for (const def of providerDefinitions) {
       const entry = entries?.find((candidate) => candidate.provider === def.id);
       if (!entry) continue;
-      result[getProviderGroup(entry.status, entry.enabled ?? true)].push({ def, entry });
+      const group =
+        entry.provider === "ait-agent" && entry.status === "unavailable"
+          ? "attention"
+          : getProviderGroup(entry.status, entry.enabled ?? true);
+      result[group].push({ def, entry });
     }
     return result;
   }, [entries, providerDefinitions]);

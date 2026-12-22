@@ -26,10 +26,12 @@ fn active(fixture: &Fixture) -> (State, ChannelId) {
 
 fn input(channel: ChannelId, peer: &str, message: &str) -> Incoming {
     Incoming {
+        images: Vec::new(),
         channel_id: channel,
         peer: peer.into(),
         sender: "alert-bot".into(),
         thread: Some("origin-thread".into()),
+        root: None,
         message_id: message.into(),
         text: message.into(),
         reply_to: Some(message.into()),

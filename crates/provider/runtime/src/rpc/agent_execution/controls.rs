@@ -13,6 +13,8 @@ use crate::protocol::timeline::{FetchRequest, Projection};
 use crate::service::agent_execution::operation::Operation;
 use crate::service::agent_manager::native_sessions::canonical;
 use crate::service::agent_runtime::PARENT_AGENT_ID_LABEL;
+use crate::service::presets::Request as Preset;
+use crate::service::provider_catalog::Query;
 use model::rpc::encode;
 use provider_core::ports::agent_session::AgentSessionSpec;
 use provider_core::protocol::agent_config::ConfigPatch;
@@ -125,6 +127,18 @@ impl ExecutionState {
             .map_err(Into::into)
     }
 
+    pub(super) async fn model_connections(&self, mut params: Value) -> Result<Value, ErrorCode> {
+        only(&params, &["provider", "action"])?;
+        let action = params["action"].take();
+        let provider = params["provider"]
+            .as_str()
+            .ok_or(ErrorCode::InvalidMessage)?;
+        self.manager
+            .model_connections(provider, action)
+            .await
+            .map_err(Into::into)
+    }
+
     pub(super) async fn diagnostic(&self, params: Value) -> Result<Value, ErrorCode> {
         only(&params, &["provider"])?;
         let provider = params["provider"]
@@ -154,13 +168,29 @@ impl ExecutionState {
     }
 
     /// One editor over two stores: route each preset request to its owning backend.
-    pub(super) async fn presets(&self, method: &str, params: &Value) -> Result<Value, ErrorCode> {
+    /// Read the Provider catalog without holding the worker for discovery it does not need.
+    pub(super) async fn read_providers(
+        &self,
+        query: Query,
+        params: Value,
+    ) -> Result<Value, ErrorCode> {
+        self.manager
+            .read_providers(query, params)
+            .await
+            .map_err(Into::into)
+    }
+
+    pub(super) async fn presets(
+        &self,
+        request: Preset,
+        params: &Value,
+    ) -> Result<Value, ErrorCode> {
         let provider = params["provider"]
             .as_str()
             .filter(|provider| crate::service::presets::valid_provider(provider))
             .ok_or(ErrorCode::InvalidMessage)?;
         self.manager
-            .presets(method, provider, params)
+            .presets(request, provider, params)
             .await
             .map_err(Into::into)
     }
@@ -223,6 +253,18 @@ impl ExecutionState {
             )
             .await
             .map_err(Into::into)
+    }
+
+    /// Read the current session of the Agent selected by `params`, without resuming it.
+    /// # Errors
+    /// Rejects extra selectors and inaccessible or unknown Agents.
+    pub(super) fn statistics(&self, params: &Value) -> Result<Value, ErrorCode> {
+        only(params, &["agentId"])?;
+        let identifier = params["agentId"]
+            .as_str()
+            .ok_or(ErrorCode::InvalidMessage)?;
+        let id = self.resolve_for(Operation::Statistics, identifier)?;
+        encode(self.manager.statistics(&id), ErrorCode::AgentIo)
     }
 
     /// Summarize this host's usage ledger for a validated `provider.usage.ledger` request.

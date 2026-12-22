@@ -11,6 +11,10 @@ Electron 位于 `apps/desktop`，`apps/mobile` 提供桌面、Web 和移动端�
 人在客户端的记事本 tab 中用文件编辑器打开它，Agent 经 MCP 的 `notepad_read` 与 `notepad_write` 读写同一个文件
 （[ADR-296](../decisions/workspace/adr-296-workspace-notepad.md)、[ADR-297](../decisions/workspace/adr-297-notepad-file-in-data-directory.md)）。
 
+Host 按请求测量各 Workspace 目录的磁盘占用：`metadata` 的 `workspace.storage.*` 方法在后台线程遍历目录，结果只留在内存里，
+客户端在主机设置的“存储”分区轮询并从列表归档 Workspace。见[存储占用](workspace.md#存储占用)与
+[ADR-1195](../decisions/workspace/adr-1195-workspace-storage-usage.md)。
+
 工作区的桌面操作由 Agent 所在主机的 Provider 通过 stdio MCP 驱动，客户端展示已选目标主机。见[工作区桌面操作](provider.md#工作区桌面操作)。
 
 ## 关键概念
@@ -19,31 +23,33 @@ Electron 位于 `apps/desktop`，`apps/mobile` 提供桌面、Web 和移动端�
 这些页面只写标识、层次、按用途分组的关键字段和不变量；完整字段、默认值与序列化细节以所链接的源码为准。
 Workspace、Provider 与 Bot 的结构写在各自规格的“结构”一节。
 
+[分享](share.md)的授权由 Host 上的 [Cedar 策略](../../crates/authz/src/guest.cedar)统一判定，握手和请求共用组件的方法声明。Host 按分享保存角色或自定义权限，全局规则只能收紧自定义权限。中心负责路由、受众和设备验证，单会话写入还需要 [MCP 凭据检查](mcp.md#单会话共享写入)。方法声明与资源约束见 [ADR-1048](../decisions/daemon/adr-1048-share-permissions.md)。
+
 表里有两类概念。一类是有持久记录的东西（Project、Workspace、Agent、Bot、Schedule、分享）；
 另一类没有自己的记录，是进程内的状态或跨组件的约定（Client、Session、终端、轮次、attention、目录同步、MCP 接口）。
 后一类最容易被当成“某张表里的一行”去找，所以表中写明了“无”。
 
-| 概念                                 | 一句话定义                                                      | 持久位置（daemon 数据目录下）                |
-| ------------------------------------ | --------------------------------------------------------------- | -------------------------------------------- |
-| [Host](host.md)                      | 一台运行 daemon 的机器，即一个数据目录；全部业务数据的所有者    | `server-id` 与整个数据目录                   |
-| [Client](client.md)                  | 连到 Host 的一方；Host 一侧只有连接，没有客户端记录             | 无                                           |
-| [Hub](hub.md)                        | 账号中心提供的在线通道；Client 与 Host 各自连到中心，由中心转发 | 无（票据与链路状态只在内存）                 |
-| [分享](share.md)                     | Host 把一个 Workspace、一个 Project 或整台 Host 开放给其他账号  | `hub/shares.json`，分享身份在中心            |
-| [目录同步](directory.md)             | 客户端的 Project、Workspace、Agent 副本跟上 Host 的差量办法     | 无（序号只在 daemon 进程内）                 |
-| [Project](project.md)                | 主机上登记的一个根目录，Workspace 的分组与共享配置的载体        | `projects/projects.json`                     |
-| [Workspace](workspace.md#结构)       | Project 之下的一个具体工作目录（checkout、worktree 或普通目录） | `projects/workspaces.json`                   |
-| [终端](terminal.md)                  | daemon 在一个 Workspace 里托管的 PTY 进程及其屏幕               | 无（在终端宿主进程内存里）                   |
-| [Provider](provider.md#结构)         | 一种可以被 Ait 驱动的原生编码程序，由一个 adapter 接入          | 无记录；设置在 `config.json`                 |
-| [Agent](agent.md)                    | 某个 Provider 在某个目录中的一次可恢复的运行实例及其对话        | `agents/agents.json`                         |
-| [Session](agent.md#agent-与-session) | 一个 Agent 当前持有的活动原生会话，即 `AgentSession`            | 无（只在 daemon 进程内）                     |
-| [轮次与输入](turn.md)                | 一段前台执行、发给 Agent 的一条提示词，以及执行中途的权限请求   | 轮次无；输入收据在 `agents/timeline.sqlite3` |
-| [Timeline](timeline.md)              | 一个 Agent 的对话在 Ait 一侧的持久展示记录与输入收据            | `agents/timeline.sqlite3`                    |
-| [attention 与通知](attention.md)     | Agent 或终端“需要人看一眼”的标记，以及由它引出的通知            | Agent 记录；推送令牌在 `push-tokens.json`    |
-| [模型预设](model-preset.md)          | 某个 Provider 之下一组命名的模型、思考等级与角色选择            | daemon 配置，或 Provider 的原生库            |
-| [用量](usage.md)                     | Agent 的上下文占用、账号的套餐额度、Host 的历史消耗三种读数     | Agent 记录；账本在 `agents/usage.sqlite3`    |
-| [MCP 接口](mcp.md)                   | daemon 向 Agent 里的模型开放的工具，以及调用方的三种身份        | 无（凭据只在内存）                           |
-| [Bot](bot.md#结构)                   | 挂在一个 Workspace 上的常驻助手及其 Channel、对话、工单         | `workspace-bots/`                            |
-| [Schedule](schedule.md)              | 属于一个 Workspace 的定时任务及其运行历史                       | `schedules/schedules.json`                   |
+| 概念                                 | 一句话定义                                                      | 持久位置（daemon 数据目录下）                 |
+| ------------------------------------ | --------------------------------------------------------------- | --------------------------------------------- |
+| [Host](host.md)                      | 一台运行 daemon 的机器，即一个数据目录；全部业务数据的所有者    | `server-id` 与整个数据目录                    |
+| [Client](client.md)                  | 连到 Host 的一方；Host 一侧只有连接，没有客户端记录             | 无                                            |
+| [Hub](hub.md)                        | 账号中心提供的在线通道；Client 与 Host 各自连到中心，由中心转发 | 无（票据与链路状态只在内存）                  |
+| [分享](share.md)                     | 将单个 Agent、Workspace、Project 或整台 Host 分享给其他账号     | `hub/shares.json`，分享身份在中心             |
+| [目录同步](directory.md)             | 客户端的 Project、Workspace、Agent 副本跟上 Host 的差量办法     | 无（序号只在 daemon 进程内）                  |
+| [Project](project.md)                | 主机上登记的一个根目录，Workspace 的分组与共享配置的载体        | `projects/projects.json`                      |
+| [Workspace](workspace.md#结构)       | Project 之下的一个具体工作目录（checkout、worktree 或普通目录） | `projects/workspaces.json`                    |
+| [终端](terminal.md)                  | daemon 在一个 Workspace 里托管的 PTY 进程及其屏幕               | 无（在终端宿主进程内存里）                    |
+| [Provider](provider.md#结构)         | 可由 adapter 接入的进程内或外部编码工具                         | 通用设置在 `config.json`，连接由 adapter 保存 |
+| [Agent](agent.md)                    | 某个 Provider 在某个目录中的一次可恢复的运行实例及其对话        | `agents/agents.json`                          |
+| [Session](agent.md#agent-与-session) | 一个 Agent 当前持有的活动原生会话，即 `AgentSession`            | 无（只在 daemon 进程内）                      |
+| [轮次与输入](turn.md)                | 一段前台执行、发给 Agent 的一条提示词，以及执行中途的权限请求   | 改动摘要和收据在 `agents/timeline.sqlite3`    |
+| [Timeline](timeline.md)              | 一个 Agent 的对话在 Ait 一侧的持久展示记录与输入收据            | `agents/timeline.sqlite3`                     |
+| [attention 与通知](attention.md)     | Agent 或终端“需要人看一眼”的标记，以及由它引出的通知            | Agent 记录；推送令牌在 `push-tokens.json`     |
+| [模型预设](model-preset.md)          | 某个 Provider 之下一组命名的模型、思考等级与角色选择            | daemon 配置，或 Provider 的原生库             |
+| [用量](usage.md)                     | Agent 的上下文占用、账号的套餐额度、Host 的历史消耗三种读数     | Agent 记录；账本在 `agents/usage.sqlite3`     |
+| [MCP 接口](mcp.md)                   | daemon 向 Agent 里的模型开放的工具，以及调用方的三种身份        | 无（凭据只在内存）                            |
+| [Bot](bot.md#结构)                   | 挂在一个 Workspace 上的常驻助手及其 Channel、对话、工单         | `workspace-bots/`                             |
+| [Schedule](schedule.md)              | 属于一个 Workspace 的定时任务及其运行历史                       | `schedules/schedules.json`                    |
 
 其余名词的一句话定义和一词多义的情况见[术语](glossary.md)。
 
@@ -60,7 +66,7 @@ Client ──直连，或经 Hub──> Host（一个 daemon 数据目录）
   │                │                       ├──0..1──> Bot ──> 隐藏 Agent、工单 ──> Agent
   │                │                       └──1:N──> Schedule ──每次触发──> Agent
   │                ├── Provider（adapter）──> 模型预设（由 Agent 按身份引用）
-  │                └── 分享 ──> 一个 Workspace、一个 Project 或整台 Host
+  │                └── 分享 ──> 单个 Agent、Workspace、Project 或整台 Host
   └── 本地副本 <──目录同步── Project、Workspace、Agent 的目录
 
 Agent 里的模型 ──MCP 接口──> Host
@@ -71,6 +77,8 @@ Agent、终端 ──attention──> Workspace 活动状态、通知、Bot
 - Client 可以直连 Host，也可以经 [Hub](hub.md) 在线连接。两种方式到达 daemon 后走同一套准入与分发，
   下面这些记录不区分连接是怎么来的。
 - Workspace 通过 `projectId` 属于且只属于一个 Project；多个 Workspace 可以共享同一个 Project。
+  super workspace 属于每台 Host 上的一个合成 Project，它的每个成员另外引用一个真实的 Project
+  （[Workspace](workspace.md#结构)）。
 - Agent 通过可空的 `workspaceId` 归属 Workspace，另外自带 `cwd`。目录相同不代表归属相同：
   Workspace 的活动状态只按 `workspaceId` 汇总。
 - Agent 之间有父子关系：一类是经编排接口创建的受管子 Agent，一类是从原生 Provider 观测到的只读子 Agent。
@@ -89,6 +97,10 @@ Agent、终端 ──attention──> Workspace 活动状态、通知、Bot
 
 ## Rust 能力边界
 
+支持按需分页的 Provider 可以独立恢复已登记的原生会话。运行时按客户端需要读取展示窗口，
+把更早的记录与续读游标一起写入 Timeline，输入和实时事件无需等待历史回放
+（[ADR-1062](../decisions/providers/adr-1062-codex-on-demand-history.md)，[Provider 规格](provider.md#时间线与历史投影)）。
+
 原生 Goal 由 adapter 持有，通过已有运行时快照和带外命令接入共享 composer 胶囊与卡片；
 可用操作由原生能力声明，客户端不按 Provider 名称分支
 （[ADR-303](../decisions/providers/adr-303-native-goal-composer-track.md)）。
@@ -99,47 +111,52 @@ Provider 预测的下一条提示词由 adapter 上报、运行时保存在 Agen
 只进入本次启动的配置，不写入 Agent 记录；只有声明 `supports_system_prompt` 的 adapter 的会话才追加
 （[ADR-1055](../decisions/providers/adr-1055-host-system-prompt.md)，[Provider 规格](provider.md#主机系统提示)）。
 
-| Crate                       | 职责                                            | 生产代码的内部依赖                                                                                                                                                           |
-| --------------------------- | ----------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `domain`                    | 业务值、记录、不变量与纯投影                    | 无                                                                                                                                                                           |
-| `model`                     | 协作端口、协议、请求资源与共享协调              | `domain`                                                                                                                                                                     |
-| `persistence`               | 原子文件、Registry、具体文件持久化适配器        | `model`、`domain`                                                                                                                                                            |
-| `metadata`                  | 基础连接、Project/Workspace、配置与生命周期     | `domain`、`model`                                                                                                                                                            |
-| `filesystem`                | 文件、Git、Forge、worktree/clone 本地适配器     | `domain`、`model`                                                                                                                                                            |
-| `provider-core`             | 适配器实现、运行时驱动的 Provider 端口与协议值  | `domain`、`model`                                                                                                                                                            |
-| `provider-native`           | 原生适配器共享的进程、沙箱、ACP 与媒体工具      | `provider-core`、`domain`                                                                                                                                                    |
-| `provider`                  | Agent 运行时、执行、历史、摘要、技能与 MCP 注入 | `provider-core`、`domain`、`model`                                                                                                                                           |
-| `provider-antigravity`      | Antigravity 官方 AGY CLI 适配器                 | `provider-core`、`provider-native`、`domain`                                                                                                                                 |
-| `provider-claude`           | Claude Code 原生 CLI 适配器                     | `provider-core`、`provider-native`、`domain`                                                                                                                                 |
-| `provider-codex`            | Codex app-server 原生适配器                     | `provider-core`、`provider-native`、`domain`、`model`                                                                                                                        |
-| `provider-deepseek-harness` | DeepSeek Harness 原生 Web Host 与 ACP 适配器    | `provider-core`、`provider-native`、`domain`                                                                                                                                 |
-| `provider-minimax`          | MiniMax Code 官方 ACP 适配器                    | `provider-core`、`provider-native`、`domain`                                                                                                                                 |
-| `provider-omp`              | Oh My Pi 原生 RPC 适配器                        | `provider-core`、`provider-native`、`domain`                                                                                                                                 |
-| `provider-opencode`         | OpenCode 官方 ACP 适配器                        | `provider-core`、`provider-native`、`domain`                                                                                                                                 |
-| `provider-pi`               | Pi 原生 JSONL RPC 适配器                        | `provider-core`、`provider-native`、`domain`                                                                                                                                 |
-| `provider-builtin`          | 内置 adapter 列表、可执行文件默认值与覆盖变量   | `provider`、`provider-antigravity`、`provider-claude`、`provider-codex`、`provider-deepseek-harness`、`provider-minimax`、`provider-omp`、`provider-opencode`、`provider-pi` |
-| `terminal`                  | PTY、快照、活动与订阅                           | `domain`、`model`                                                                                                                                                            |
-| `voice`                     | 语音、听写、离线推理与媒体连接                  | `model`                                                                                                                                                                      |
-| `bot`                       | Workspace Bot、Channel、隐藏 Agent 与消息协调   | `domain`、`model`、`provider`、`provider-core`                                                                                                                               |
-| `schedule`                  | 定时任务服务与协议                              | `domain`、`model`                                                                                                                                                            |
-| `browser`                   | 浏览器自动化与 TCP 隧道                         | `model`                                                                                                                                                                      |
-| `relay`                     | Hub serve、peer 会话、下载 Relay、控制与传输    | `model`                                                                                                                                                                      |
-| `host-link`                 | 机器授权、节点租约与发布协调                    | 无，通过 ports 调用适配器                                                                                                                                                    |
-| `api`                       | HTTP/WebSocket、鉴权、分发与跨能力协调          | `domain`、`model`、`host-link` 及上述功能 crate；`provider-builtin` 仅测试使用                                                                                               |
-| `daemon`                    | CLI/配置、进程锁、身份、服务组装与停机          | `api`、`domain`、`model`、`persistence`、`provider-builtin` 及功能 crate                                                                                                     |
+| Crate                       | 职责                                            | 生产代码的内部依赖                                                                                                                                                                           |
+| --------------------------- | ----------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `domain`                    | 业务值、记录、不变量与纯投影                    | 无                                                                                                                                                                                           |
+| `model`                     | 协作端口、协议、请求资源与共享协调              | `domain`                                                                                                                                                                                     |
+| `persistence`               | 原子文件、Registry、具体文件持久化适配器        | `model`、`domain`                                                                                                                                                                            |
+| `metadata`                  | 基础连接、Project/Workspace、配置与生命周期     | `domain`、`model`                                                                                                                                                                            |
+| `filesystem`                | 文件、Git、Forge、worktree/clone 本地适配器     | `domain`、`model`                                                                                                                                                                            |
+| `provider-core`             | 适配器实现、运行时驱动的 Provider 端口与协议值  | `domain`、`model`                                                                                                                                                                            |
+| `provider-native`           | 原生适配器共享的进程、沙箱、ACP 与媒体工具      | `provider-core`、`domain`                                                                                                                                                                    |
+| `provider`                  | Agent 运行时、执行、历史、摘要、技能与 MCP 注入 | `provider-core`、`domain`、`model`                                                                                                                                                           |
+| `provider-ait`              | AIT Agent 进程内运行时、文件工具与命令审批      | `provider-core`、`provider-native`、`domain`                                                                                                                                                 |
+| `provider-antigravity`      | Antigravity 官方 AGY CLI 适配器                 | `provider-core`、`provider-native`、`domain`                                                                                                                                                 |
+| `provider-claude`           | Claude Code 原生 CLI 适配器                     | `provider-core`、`provider-native`、`domain`                                                                                                                                                 |
+| `provider-codex`            | Codex app-server 原生适配器                     | `provider-core`、`provider-native`、`domain`、`model`                                                                                                                                        |
+| `provider-deepseek-harness` | DeepSeek Harness 原生 Web Host 与 ACP 适配器    | `provider-core`、`provider-native`、`domain`                                                                                                                                                 |
+| `provider-minimax`          | MiniMax Code 官方 ACP 适配器                    | `provider-core`、`provider-native`、`domain`                                                                                                                                                 |
+| `provider-omp`              | Oh My Pi 原生 RPC 适配器                        | `provider-core`、`provider-native`、`domain`                                                                                                                                                 |
+| `provider-opencode`         | OpenCode 官方 ACP 适配器                        | `provider-core`、`provider-native`、`domain`                                                                                                                                                 |
+| `provider-pi`               | Pi 原生 JSONL RPC 适配器                        | `provider-core`、`provider-native`、`domain`                                                                                                                                                 |
+| `provider-builtin`          | 内置 adapter 列表、可执行文件默认值与覆盖变量   | `provider`、`provider-ait`、`provider-antigravity`、`provider-claude`、`provider-codex`、`provider-deepseek-harness`、`provider-minimax`、`provider-omp`、`provider-opencode`、`provider-pi` |
+| `terminal`                  | PTY、快照、活动与订阅                           | `domain`、`model`                                                                                                                                                                            |
+| `voice`                     | 语音、听写、离线推理与媒体连接                  | `model`                                                                                                                                                                                      |
+| `bot`                       | Workspace Bot、Channel、隐藏 Agent 与消息协调   | `domain`、`model`、`provider`、`provider-core`                                                                                                                                               |
+| `schedule`                  | 定时任务服务与协议                              | `domain`、`model`                                                                                                                                                                            |
+| `browser`                   | 浏览器自动化与 TCP 隧道                         | `model`                                                                                                                                                                                      |
+| `relay`                     | Hub serve、peer 会话、下载 Relay、控制与传输    | `model`                                                                                                                                                                                      |
+| `host-link`                 | 机器授权、节点租约与发布协调                    | 无，通过 ports 调用适配器                                                                                                                                                                    |
+| `api`                       | HTTP/WebSocket、鉴权、分发与跨能力协调          | `domain`、`model`、`host-link` 及上述功能 crate；`persistence`、`provider-builtin` 仅测试使用                                                                                                |
+| `daemon`                    | CLI/配置、进程锁、身份、服务组装与停机          | `api`、`domain`、`model`、`persistence`、`provider-builtin` 及功能 crate                                                                                                                     |
 
 适配器实现所属能力的 port，应用服务协调领域行为。功能 crate 的持久化由 daemon 注入；
 相关测试可以使用 `persistence`。`bot → provider` 是明确允许的单向协作边，Provider 不反向依赖 Bot。
-`provider-core` 只依赖 `domain` 与 `model`，`provider`、`provider-native`、`provider-antigravity`、`provider-claude`、`provider-codex`、`provider-deepseek-harness`、`provider-minimax`、`provider-omp`、`provider-opencode`、`provider-pi` 与 `bot` 直接从它导入端口与协议值，
+`provider-core` 只依赖 `domain` 与 `model`，`provider`、`provider-native`、`provider-ait`、`provider-antigravity`、`provider-claude`、`provider-codex`、`provider-deepseek-harness`、`provider-minimax`、`provider-omp`、`provider-opencode`、`provider-pi` 与 `bot` 直接从它导入端口与协议值，
 不经 `provider` 转发（[ADR-270](../decisions/providers/adr-270-provider-crate-family.md)）。
-这 12 个 `provider*` crate 的目录都在 `crates/provider/` 下，包名等于 `crates/` 之下的路径以连字符连接
+这 13 个 `provider*` crate 的目录都在 `crates/provider/` 下，包名等于 `crates/` 之下的路径以连字符连接
 （`crates/provider/codex` 即 `provider-codex`），唯一的例外是运行时 `provider`，目录为 `crates/provider/runtime`；其余 crate 的目录与包名一致（[ADR-273](../decisions/providers/adr-273-provider-crate-directory.md)）。
-`provider-native` 只依赖 `provider-core` 与 `domain`，只供原生 adapter 共享，`provider` 不依赖它。
-`provider-antigravity`、`provider-claude`、`provider-codex`、`provider-deepseek-harness`、`provider-minimax`、`provider-omp`、`provider-opencode`、`provider-pi` 与 `provider` 之间没有生产依赖；`provider-builtin` 是唯一注册内置 adapter 的 crate，
+`provider-native` 只依赖 `provider-core` 与 `domain`，供 adapter 共享，`provider` 不依赖它。
+进程内的 [AIT Agent](providers/README.md#ait-agent) 在 Unix 上复用它管理命令的进程组
+（[ADR-1040](../decisions/providers/adr-1040-embedded-ait-agent.md)）。适配器每轮固定文件与命令审批策略，
+默认逐次审批，规划模式只读。只有显式选择 YOLO 才能免确认运行主机命令，新会话不继承这项授权
+（[ADR-1086](../decisions/providers/adr-1086-ait-agent-tool-modes.md)）。
+`provider-ait`、`provider-antigravity`、`provider-claude`、`provider-codex`、`provider-deepseek-harness`、`provider-minimax`、`provider-omp`、`provider-opencode`、`provider-pi` 与 `provider` 之间没有生产依赖；`provider-builtin` 是唯一注册内置 adapter 的 crate，
 daemon 经它注册全部内置 adapter，不直接依赖任何 adapter crate。运行时不按 provider id 分支：诊断来源、Catalog 标签与默认模式、
 重启继续、子会话发现与导入模式都由 adapter 在 `AgentClient` 上按行为声明，`provider-builtin` 的守卫测试拒绝运行时生产代码引用内置 id
 （[ADR-299](../decisions/providers/adr-299-runtime-reads-adapter-capabilities.md)）。`provider-antigravity`、`provider-claude`、`provider-codex`、`provider-deepseek-harness`、`provider-minimax`、`provider-omp`、`provider-opencode`、`provider-pi` 与 `provider-builtin` 仅以 dev 边启用
-`provider` 的 `test-support` feature；反向只有 `provider` 以 dev 边启用 `provider-codex` 的 `test-support`，供运行时执行测试驱动 Codex 假程序。`provider-codex` 与 `provider-antigravity` 以 dev 边启用 `provider-native` 的 `test-support`，回放从真实 CLI 录下的 stdio 帧（[ADR-298](../decisions/providers/adr-298-provider-stdio-replay-transcripts.md)）。非 dev 边启用会被依赖守卫拒绝。
+`provider` 的 `test-support` feature；反向只有 `provider` 以 dev 边启用 `provider-codex` 的 `test-support`，供运行时执行测试驱动 Codex 假程序。`provider-codex` 与 `provider-antigravity` 以 dev 边启用 `provider-native` 的 `test-support`，回放从真实 CLI 录下的 stdio 帧（[ADR-298](../decisions/providers/adr-298-provider-stdio-replay-transcripts.md)）。`api` 自身的集成测试与 `daemon` 以 dev 边启用 `api` 的 `test-support`，取得 `api::testing` 的完整离线服务；`api` 只在该 feature 下依赖 `persistence`（[ADR-1175](../decisions/daemon/adr-1175-complete-services-and-offline-test-services.md)）。非 dev 边启用会被依赖守卫拒绝。
 Antigravity 的主会话由其 adapter 统一通过官方 ACP 运行，支持 ACP 的旧版仍可使用；缺失能力在对应操作提示升级，
 1.5.15 修复后台任务和取消收尾，1.5.16 修复子代理审批转发；修复版本不是整项 Provider 的准入门槛。
 旧 handle 按原 conversation 直接经 ACP 恢复，摘要与额度查询保持既有辅助命令边界（[ADR-312](../decisions/providers/adr-312-antigravity-acp-migration.md)）。
@@ -155,9 +172,14 @@ RPC envelope 的 JSON 编解码由 `model::rpc` 统一提供；metadata 与 file
 依赖守卫见 [`dependencies.rs`](../../bins/daemon/tests/dependencies.rs)，具体依赖以各 Cargo.toml 为准。
 
 每个功能 crate 对外提供完整 `Service`，API 按 crate 安装，组件声明方法和消息方向。
-`implemented_methods()` 与 `installed_methods()` 提供能力清单；metadata 声明基础连接方法。
-请求校验后通过可消费的 `Option<Context>` 逐级分发；未匹配的入口必须保留请求。
-见 [ADR-093](../decisions/daemon/adr-093-consumable-request-context.md)、
+`implemented_methods()` 提供能力清单；metadata 声明基础连接方法。
+请求进入系统时把方法名拆成 `model::methods::Method`，与不带生命周期参数、持有 `Arc<Runtime>`
+和 `Outbound` 句柄的 `Context` 并列传递；
+按命名空间路由到唯一所属组件，组件内再按后续段逐级消费，业务执行表也逐段匹配。
+见 [ADR-1135](../decisions/daemon/adr-1135-segmented-method-routing.md)、
+[ADR-1144](../decisions/daemon/adr-1144-segmented-service-tables.md)、
+[ADR-1162](../decisions/daemon/adr-1162-segmented-events-and-closed-operations.md)、
+[ADR-1154](../decisions/daemon/adr-1154-owned-context-resources.md)、
 [ADR-100](../decisions/daemon/adr-100-crate-level-service-installation.md)。
 
 ## 共享数据与持久化
@@ -176,6 +198,13 @@ RPC envelope 的 JSON 编解码由 `model::rpc` 统一提供；metadata 与 file
   [ADR-286](../decisions/providers/adr-286-provider-preset-fallbacks-and-picker-priority.md) 修订）。
 - `metadata` 拥有 Project/Workspace 登记、setup、worktree/recovery/GitHub provisioning RPC；
   本地 Git、Forge 与目录操作由 `filesystem` 通过 model 端口提供。
+  同一 Host 上，Workspace 目录摘要、当前 PR 查询和 checkout 推送共享
+  `WorkspaceRuntime` 中的完整 PR 观测
+  （[ADR-1129](../decisions/workspace/adr-1129-shared-checkout-pr-status.md)）。
+  PR 面板提交写操作时，`filesystem` 在执行前重新解析当前分支关联的变更请求，核对其身份和状态
+  （[ADR-1089](../decisions/workspace/adr-1089-pull-request-actions.md)）。
+- `filesystem` 通过 `model` 的工作树观察接口提供轮次前后的净改动，`provider` 将其保存在 Timeline
+  （[ADR-1092](../decisions/providers/adr-1092-turn-changes.md)）。
 - `provider` 拥有原生历史适配、Timeline SQLite 展示索引和 preset catalog；沙箱 Workspace 的写入
   confinement 由 agent manager 解析，`provider_native::sandbox` 负责生成平台命令（Linux bubblewrap 见 [ADR-223](../decisions/workspace/adr-223-linux-worktree-sandbox.md)，macOS Seatbelt 见 [ADR-215](../decisions/workspace/adr-215-sandboxed-worktree-isolation.md)，只读 Workspace 见 [ADR-340](../decisions/workspace/adr-340-read-only-workspace-isolation.md)）；
   原生 Provider 的认证、工具和会话仍由各原生程序持有，不能合并为一个通用数据库入口。
@@ -227,6 +256,10 @@ daemon 的通知组件（`bins/daemon/src/host/agent_notices`）在等待者空�
 Host 用量快照只在其 Provider 有活动或额度窗口重置后刷新，查询次数不随读取方的读取频率增长
 （[ADR-310](../decisions/providers/adr-310-activity-driven-account-usage.md)）。
 
+[聊天统计](usage.md#聊天统计)按 Agent 的读取权限查看当前活动 Session 的用量，
+在 Session 结束时清空。生成速度使用请求内的计时样本
+（[ADR-1171](../decisions/providers/adr-1171-agent-chat-statistics.md)）。
+
 订阅额度耗尽时，[Provider 运行时](provider.md#错误与失败展示)记录这一次中断。用户确认后由
 [Workspace 定时任务](workspace.md#定时任务归属)安排原 Agent 的一次接力。只有该中断仍有效且 Agent 空闲时才接收输入。
 调度器自动删除已失效或已结算的接力预约，原会话保留接力消息
@@ -253,11 +286,14 @@ Pi 扩展 `notify` 由 provider 投影为持久化的会话通知；通知队列
 新定时任务保存固定 Workspace 身份，执行时校验归属，在该 Workspace 内选择或创建 Agent。
 新建 Agent 的收尾不归档 Workspace；旧未绑定任务保留兼容分支，见[任务手册](../operations/schedules.md)。
 Bot 持有独占 Channel 与隐藏 Provider session，普通 Agent API 不能接管；Workspace 归档使 Bot 退役（`retired`）并删除其记忆，见 [ADR-213](../decisions/bot/adr-213-single-workspace-manager-bot.md)。
+Bot 与子树能启动的 Agent 由工作区所有者逐项授权。新列表默认为空，Host 按完整会话配置检查直接启动和定时任务，
+见 [ADR-1088](../decisions/bot/adr-1088-bot-agent-configs.md)。
 核心 Bot 方法保留已发布客户端的能力协商；旧单对话重置返回版本不兼容错误，不能扩大为共享上下文重置，见 [ADR-309](../decisions/bot/adr-309-bot-legacy-client-negotiation.md)。
 Telegram、飞书、Lark、微信、QQ 和 iMessage 均接纳任意发送者，旧发送者列表仅兼容读取；
 群聊仍需开启并遵守平台触发规则，QQ 全量推送也接纳普通群消息。见 [ADR-290](../decisions/bot/adr-290-open-channel-senders.md)。
 飞书与国际版 Lark 共用消息传输实现，凭据验证、API、WebSocket 端点和账号独占按区域隔离，见 [ADR-272](../decisions/bot/adr-272-lark-channel.md)。
 Telegram、飞书、Lark 与 QQ 的出站回复支持 Markdown 图片，图片由各平台原生接口发送；其他 Channel 当前保持文本投递（[ADR-292](../decisions/bot/adr-292-rich-media-channel-delivery.md)）。
+Bot 的输入可以携带图片：Bot 标签页上传，Telegram、飞书、Lark 与 QQ 入站下载；图片路径总是随输入交给 Provider，会话接受图片时才内联内容（[ADR-1194](../decisions/bot/adr-1194-bot-input-pictures.md)）。
 执行期间权限请求自动拒绝，重启后不重做结果不明的副作用输入，见[Bot 手册](../operations/bots.md)。
 中心托管的 Webhook Channel 使用现有 serve 链路和受限服务会话，daemon 只保存端点；见 [ADR-233](../decisions/bot/adr-233-webhook-channel-center-endpoints.md)。
 GitHub App Channel 在 Host 上保存导入的凭据并发现仓库安装（[ADR-322](../decisions/bot/adr-322-github-app-credential-setup.md)），
@@ -280,6 +316,8 @@ daemon 先预绑定 TCP 端口，再以 `instance.lock` 排他持有数据目录
 
 所有 daemon 通过 `host-link` 自主管理机器授权、节点注册、续租和 Hub serve；daemon 不再建立 Relay control 或下载 Relay。
 Desktop/移动客户端批准 device authorization 后把待领取授权交给 daemon；客户端只维护自身 access 节点。
+[用户登录续期](../operations/authing-client-login.md#登录保持)由共享客户端管理。中心保管 Authing 续期凭据，
+客户端用新的 Ait 令牌更新自身 access 节点的授权期限。
 退出客户端账号不撤销 daemon 授权；显式断开清除机器凭据，重启后也不会自动恢复发布。
 见 [ADR-201](../decisions/daemon/adr-201-daemon-owned-publication.md)。
 

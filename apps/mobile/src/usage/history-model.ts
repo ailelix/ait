@@ -29,8 +29,10 @@ export function totalTokens(row: LedgerRow): number {
 }
 
 /** Cache read over all prompt input, or null when no prompt input was counted. */
-export function cacheHitRate(row: LedgerRow): number | null {
-  const denominator = row.inputTokens + row.cacheReadTokens;
+export function cacheHitRate(
+  row: Pick<LedgerRow, "inputTokens" | "cacheReadTokens" | "cacheWriteTokens">,
+): number | null {
+  const denominator = row.inputTokens + row.cacheReadTokens + row.cacheWriteTokens;
   return denominator > 0 ? row.cacheReadTokens / denominator : null;
 }
 
@@ -144,13 +146,13 @@ export interface LedgerHostFailure {
  * as zero; hosts without a ledger are left out, or listed as not recording when they claimed one.
  */
 export interface UsageHistory {
-  /** Every row summed, over the hosts that answered. */
+  /** Model rows with token usage summed over the hosts that answered. */
   totals: LedgerRow;
-  /** Rows by provider and model, summed over the hosts that answered. */
+  /** Rows with token usage by provider and model, summed over the hosts that answered. */
   byModel: LedgerRow[];
   /** `byModel` rolled up by provider. */
   byProvider: LedgerRow[];
-  /** Rows by UTC day, newest first. */
+  /** Rows with token usage by UTC day, newest first. */
   byDay: LedgerRow[];
   /**
    * When the oldest answering host started recording, if that is inside the range: nothing before
@@ -212,8 +214,8 @@ export function combineUsageHistory(hosts: readonly LedgerHostInput[]): UsageHis
     }
     history.answered += 1;
     if (host.byModel.isFetching || host.byDay.isFetching) history.isRefreshing = true;
-    modelRows.push(...byModel.rows);
-    dayRows.push(...byDay.rows);
+    modelRows.push(...byModel.rows.filter((row) => totalTokens(row) > 0));
+    dayRows.push(...byDay.rows.filter((row) => totalTokens(row) > 0));
     since = Math.min(since, byModel.since);
     from = Math.min(from, byModel.from);
   }

@@ -12,6 +12,7 @@ import {
   HostConnectionsPage,
   HostProvidersPage,
   HostSettingsPage,
+  HostStoragePage,
   HostTerminalsPage,
   HostUsagePage,
   HostWorkspacesPage,
@@ -43,6 +44,7 @@ const mocks = vi.hoisted(() => ({
   serverVersion: null as string | null,
   isLocalDaemon: false,
   isElectron: false,
+  compact: false,
   accountRelay: false,
   browserAccount: false,
   config: null as unknown,
@@ -107,9 +109,23 @@ vi.mock("@/screens/settings/providers-section", () => ({
     <div data-testid="providers-section">{serverId}</div>
   ),
 }));
+vi.mock("@/host-monitor/settings-section", () => ({
+  HostMonitorSettingsSection: ({ serverId }: { serverId: string }) => (
+    <div data-testid="host-monitor-section">{serverId}</div>
+  ),
+}));
+vi.mock("@/constants/layout", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/constants/layout")>()),
+  useIsCompactFormFactor: () => mocks.compact,
+}));
 vi.mock("@/usage/settings-page", () => ({
   UsageSettingsPage: ({ serverId }: { serverId: string }) => (
     <div data-testid="usage-settings-page">{serverId}</div>
+  ),
+}));
+vi.mock("@/workspace-storage/settings-page", () => ({
+  WorkspaceStorageSettingsPage: ({ serverId }: { serverId: string }) => (
+    <div data-testid="workspace-storage-settings-page">{serverId}</div>
   ),
 }));
 vi.mock("@/desktop/components/desktop-updates-section", () => ({
@@ -119,6 +135,21 @@ vi.mock("@/components/provider-icons", () => ({
   getProviderIcon: (iconKey: string) => () => <span data-provider-icon={iconKey} />,
 }));
 vi.mock("@/components/adaptive-modal-sheet", () => ({
+  AdaptiveTextInput: ({
+    initialValue,
+    onChangeText,
+    testID,
+  }: {
+    initialValue: string;
+    onChangeText: (value: string) => void;
+    testID: string;
+  }) => (
+    <input
+      data-testid={testID}
+      defaultValue={initialValue}
+      onChange={(event) => onChangeText(event.target.value)}
+    />
+  ),
   AdaptiveModalSheet: ({
     header,
     visible,
@@ -327,7 +358,12 @@ const RELAY: HostConnection = {
   hostId: "host-1",
   center: "https://example.test/api",
 };
-const SHARED_RELAY: HostConnection = { ...RELAY, id: "shared-relay", shareId: "share-1" };
+const SHARED_RELAY: HostConnection = {
+  ...RELAY,
+  id: "shared-relay",
+  shareId: "share-1",
+  sharePermission: "operate",
+};
 
 function hostWith(connections: HostConnection[], overrides: Partial<HostProfile> = {}) {
   const host: HostProfile = {
@@ -371,6 +407,7 @@ beforeEach(async () => {
   vi.clearAllMocks();
   mocks.hosts = [];
   mocks.shares = [];
+  mocks.compact = false;
   mocks.snapshot = null;
   mocks.runtimeSnapshot = { connectionStatus: "online" };
   mocks.runtimeStore = { getSnapshot: () => mocks.runtimeSnapshot };
@@ -405,6 +442,7 @@ describe("pages for a host that is not saved", () => {
     ["workspaces", <HostWorkspacesPage key="w" serverId="remote" />],
     ["providers", <HostProvidersPage key="p" serverId="remote" />],
     ["usage", <HostUsagePage key="u" serverId="remote" />],
+    ["storage", <HostStoragePage key="d" serverId="remote" />],
     ["overview", <HostSettingsPage key="s" serverId="remote" />],
     ["terminals", <HostTerminalsPage key="t" serverId="remote" />],
   ])("the %s page says the host was not found", (_name, page) => {
@@ -783,6 +821,44 @@ describe("HostWorkspacesPage", () => {
     expect(view.queryByTestId("host-page-auto-archive-merged-workspaces-card")).toBeNull();
   });
 
+  it("hides the Git subcommand editor for a host without the setting", () => {
+    const view = render(<HostWorkspacesPage serverId="remote" />);
+    expect(view.queryByTestId("host-page-worktree-subcommand-edit")).toBeNull();
+  });
+
+  it.each([
+    ["worktree", "cow"],
+    ["cow", "worktree"],
+  ])("changes git %s to git %s with just the subcommand", async (current, next) => {
+    mocks.config = configWith({ gitWorktreeSubcommand: current });
+    const view = render(<HostWorkspacesPage serverId="remote" />);
+    fireEvent.click(view.getByText(`git ${current}`));
+    const input = view.getByTestId("host-page-worktree-subcommand-input") as HTMLInputElement;
+    expect(input.value).toBe(current);
+    fireEvent.change(input, { target: { value: next } });
+    fireEvent.click(view.getByTestId("host-page-worktree-subcommand-submit"));
+    await waitFor(() => expect(view.queryByTestId("host-page-worktree-subcommand")).toBeNull());
+    expect(mocks.patchConfig).toHaveBeenCalledExactlyOnceWith({ gitWorktreeSubcommand: next });
+  });
+
+  it("keeps the editor open for extra arguments and failed saves", async () => {
+    mocks.config = configWith({ gitWorktreeSubcommand: "worktree" });
+    const view = render(<HostWorkspacesPage serverId="remote" />);
+    fireEvent.click(view.getByTestId("host-page-worktree-subcommand-edit"));
+    const input = view.getByTestId("host-page-worktree-subcommand-input") as HTMLInputElement;
+    const save = view.getByTestId("host-page-worktree-subcommand-submit");
+    fireEvent.change(input, { target: { value: "cow add" } });
+    fireEvent.click(save);
+    expect(await view.findByText("Enter only a subcommand name, such as cow.")).toBeTruthy();
+    expect(mocks.patchConfig).not.toHaveBeenCalled();
+
+    mocks.patchConfig.mockRejectedValue(new Error("disk full"));
+    fireEvent.change(input, { target: { value: "cow" } });
+    fireEvent.click(save);
+    expect(await view.findByText("disk full")).toBeTruthy();
+    expect(input.value).toBe("cow");
+  });
+
   it("archives merged workspaces only once the config opts in", () => {
     const view = render(<HostWorkspacesPage serverId="remote" />);
     const toggle = view.getByTestId("host-page-auto-archive-merged-workspaces-switch");
@@ -826,7 +902,7 @@ describe("HostWorkspacesPage", () => {
   });
 });
 
-describe("provider and usage pages", () => {
+describe("provider, usage and storage pages", () => {
   it("render the host's providers", () => {
     hostWith([TCP]);
     const view = render(<HostProvidersPage serverId="remote" />);
@@ -838,9 +914,27 @@ describe("provider and usage pages", () => {
     const view = render(<HostUsagePage serverId="remote" />);
     expect(view.getByTestId("usage-settings-page").textContent).toBe("remote");
   });
+
+  it("render the host's workspace storage", () => {
+    hostWith([TCP]);
+    const view = render(<HostStoragePage serverId="remote" />);
+    expect(view.getByTestId("workspace-storage-settings-page").textContent).toBe("remote");
+  });
 });
 
 describe("HostSettingsPage", () => {
+  it("shows the host's status on phones and leaves it to the status bar on desktop", () => {
+    hostWith([TCP]);
+    mocks.compact = true;
+    const phone = render(<HostSettingsPage serverId="remote" />);
+    expect(phone.getByTestId("host-monitor-section").textContent).toBe("remote");
+    phone.unmount();
+
+    mocks.compact = false;
+    const desktop = render(<HostSettingsPage serverId="remote" />);
+    expect(desktop.queryByTestId("host-monitor-section")).toBeNull();
+  });
+
   describe("identity", () => {
     it("shows the host label, appearance settings and a connecting status before any snapshot", () => {
       hostWith([TCP]);
@@ -959,7 +1053,18 @@ describe("HostSettingsPage", () => {
       expect(view.queryByTestId("host-page-remove-host-button")).toBeNull();
     });
 
-    it("is offered for a shared host once the node grant is known", () => {
+    it.each([undefined, "viewer", "submitter", "collaborator", "custom"] as const)(
+      "hides restart when the Host grant is %s even with a whole-node share",
+      (sharePermission) => {
+        hostWith([{ ...SHARED_RELAY, sharePermission }]);
+        mocks.shares = [{ shareId: "share-1", resourceKind: "node" }];
+        connectedClient();
+        const view = render(<HostSettingsPage serverId="remote" />);
+        expect(view.queryByTestId("host-page-restart-card")).toBeNull();
+      },
+    );
+
+    it("is offered for a shared host once a legacy node grant is known", () => {
       hostWith([SHARED_RELAY]);
       mocks.shares = [{ shareId: "share-1", resourceKind: "node" }];
       connectedClient();
@@ -1391,26 +1496,10 @@ describe("HostTerminalsPage", () => {
     return patch.terminalProfiles;
   }
 
-  it("toggles terminal agent hooks through the daemon config", () => {
+  it("offers no terminal agent hooks switch, since the daemon installs no hooks", () => {
     const view = render(<HostTerminalsPage serverId="remote" />);
-    const toggle = view.getByTestId("host-page-terminal-agent-hooks-switch");
-    expect(toggle.getAttribute("aria-label")).toBe("Enable terminal agent hooks");
-    expect(toggle.getAttribute("aria-checked")).toBe("false");
-    fireEvent.click(toggle);
-    expect(mocks.patchConfig).toHaveBeenCalledExactlyOnceWith({ enableTerminalAgentHooks: true });
-  });
-
-  it("reports a hooks change that could not be saved", async () => {
-    mocks.patchConfig.mockRejectedValue(new Error("hooks file is read-only"));
-    vi.spyOn(console, "error").mockImplementation(() => {});
-    const view = render(<HostTerminalsPage serverId="remote" />);
-    fireEvent.click(view.getByTestId("host-page-terminal-agent-hooks-switch"));
-    await waitFor(() =>
-      expect(mocks.showAlert).toHaveBeenCalledExactlyOnceWith(
-        "Unable to update terminal agent hooks",
-        "hooks file is read-only",
-      ),
-    );
+    expect(view.queryByTestId("host-page-terminal-agent-hooks-switch")).toBeNull();
+    expect(view.queryByText("Enable terminal agent hooks")).toBeNull();
   });
 
   it("explains that profiles need a connection", () => {

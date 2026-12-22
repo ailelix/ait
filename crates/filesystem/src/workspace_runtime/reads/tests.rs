@@ -1,25 +1,27 @@
 use std::time::Instant;
 
 use super::*;
+use crate::forge::local::forge::LocalForge;
+use crate::git::local::checkout::LocalCheckout;
 use crate::workspace_runtime::tests::git;
-use crate::workspace_runtime::{
-    Entry, LocalCheckout, LocalForge, LocalWorkspaceRuntime, ReadState, WorkspaceRuntimeSnapshot,
-};
+use crate::workspace_runtime::{Entry, ReadState, WorkspaceRuntime, WorkspaceRuntimeSnapshot};
 
 #[test]
 fn expired_or_removed_cache_entries_release_queued_reads_without_resurrecting_results() {
     let root = tempfile::tempdir().unwrap();
     let cwd = root.path().to_path_buf();
-    let source = LocalWorkspaceRuntime::new(
-        LocalCheckout::new(root.path().join("managed")),
-        LocalForge::new(),
+    let source = WorkspaceRuntime::new(
+        Box::new(LocalCheckout::new(root.path().join("managed"))),
+        Box::new(LocalForge::new()),
     );
-    let entry = Entry {
+    let mut entry = Entry {
         requested: cwd.to_string_lossy().into_owned(),
         value: WorkspaceRuntimeSnapshot::default(),
         head: None,
         base_ref: None,
         tracking_head: None,
+        forge_identity: CheckoutIdentity::default(),
+        flight: None,
         pull_request: None,
         forge_seen: false,
         git_read: ReadState {
@@ -34,7 +36,7 @@ fn expired_or_removed_cache_entries_release_queued_reads_without_resurrecting_re
         roots: None,
         watched: false,
     };
-    let identity = Identity::from_entry(&entry);
+    let flight = entry.start_forge();
     source
         .inner
         .cache
@@ -43,7 +45,7 @@ fn expired_or_removed_cache_entries_release_queued_reads_without_resurrecting_re
         .insert(cwd.clone(), entry);
     for job in [
         Job::Git(cwd.clone()),
-        Job::Forge(cwd.clone(), identity.clone()),
+        Job::Forge(cwd.clone(), flight.clone()),
     ] {
         assert!(!has_demand(&source.inner, &job));
     }
@@ -59,7 +61,7 @@ fn expired_or_removed_cache_entries_release_queued_reads_without_resurrecting_re
     drop(cache);
     assert!(!has_demand(&source.inner, &Job::Git(cwd.clone())));
     read_git(&source.inner, &cwd);
-    read_forge(&source.inner, &cwd, &identity);
+    flight.run(&source.inner, &cwd);
     assert!(source.inner.cache.lock().unwrap().is_empty());
 }
 
@@ -73,6 +75,8 @@ fn idle_entry() -> Entry {
         head: None,
         base_ref: None,
         tracking_head: None,
+        forge_identity: CheckoutIdentity::default(),
+        flight: None,
         pull_request: None,
         forge_seen: false,
         git_read: ReadState {
@@ -92,9 +96,9 @@ fn unchanged_git_reads_back_off_without_waking_directory_observers() {
     let cwd = root.path().canonicalize().unwrap();
     let changes = model::changes::Changes::default();
     let mut observer = changes.subscribe();
-    let source = LocalWorkspaceRuntime::new(
-        LocalCheckout::new(root.path().join("managed")),
-        LocalForge::new(),
+    let source = WorkspaceRuntime::new(
+        Box::new(LocalCheckout::new(root.path().join("managed"))),
+        Box::new(LocalForge::new()),
     )
     .with_changes(changes);
     source
@@ -154,13 +158,21 @@ fn unchanged_forge_reads_back_off_without_waking_directory_observers() {
     let cwd = root.path().canonicalize().unwrap();
     let changes = model::changes::Changes::default();
     let mut observer = changes.subscribe();
-    let source = LocalWorkspaceRuntime::new(
-        LocalCheckout::new(root.path().join("managed")),
-        LocalForge::new(),
+    let source = WorkspaceRuntime::new(
+        Box::new(LocalCheckout::new(root.path().join("managed"))),
+        Box::new(LocalForge::new()),
     )
     .with_changes(changes);
     let entry = idle_entry();
-    let identity = Identity::from_entry(&entry);
+    let read_forge = || {
+        let flight = {
+            let mut cache = source.inner.cache.lock().unwrap();
+            let entry = cache.get_mut(&cwd).unwrap();
+            entry.forge_read.completed_at = None;
+            entry.start_forge()
+        };
+        flight.run(&source.inner, &cwd);
+    };
     source
         .inner
         .cache
@@ -168,11 +180,11 @@ fn unchanged_forge_reads_back_off_without_waking_directory_observers() {
         .unwrap()
         .insert(cwd.clone(), entry);
 
-    read_forge(&source.inner, &cwd, &identity);
+    read_forge();
     assert!(observer.has_changed().unwrap(), "first Forge facts publish");
     observer.borrow_and_update();
     for expected in 1..=2 {
-        read_forge(&source.inner, &cwd, &identity);
+        read_forge();
         assert!(
             !observer.has_changed().unwrap(),
             "identical Forge read stays silent"
@@ -194,9 +206,9 @@ fn a_moved_tracking_ref_makes_the_forge_read_due_again_and_keeps_the_pull_reques
     std::fs::write(cwd.join("tracked"), "base\n").unwrap();
     git(&cwd, &["add", "."]);
     git(&cwd, &["commit", "-q", "-m", "base"]);
-    let source = LocalWorkspaceRuntime::new(
-        LocalCheckout::new(root.path().join("managed")),
-        LocalForge::new(),
+    let source = WorkspaceRuntime::new(
+        Box::new(LocalCheckout::new(root.path().join("managed"))),
+        Box::new(LocalForge::new()),
     );
     source
         .inner

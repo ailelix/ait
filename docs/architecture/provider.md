@@ -10,10 +10,10 @@ Codex 和 Claude Code 在草稿功能查询中报告主机上的 Cua Driver 可�
 
 ## 结构
 
-Provider 是一种可以被 Ait 驱动的原生编码程序，例如 Codex、Claude Code、OpenCode。Ait 一侧没有“Provider 记录”：
+Provider 可以是进程内的 AIT Agent，也可以是外部编码程序，如 Codex、Claude Code、OpenCode。Ait 一侧没有“Provider 记录”：
 一个 Provider 由三样东西构成，即注册到运行时的 adapter、运行时为它发现并缓存的目录条目，
 以及 daemon 配置中以它的标识为键的一段设置。[Agent](agent.md) 只保存 Provider 的标识，认证、工具和原生会话
-都留在原生程序手里。
+由 adapter 或外部程序管理。
 
 ### 标识
 
@@ -72,9 +72,15 @@ Provider 目录（Catalog）是运行时缓存的发现结果，客户端的模�
 其中由 Rust 读取的只有 Ait 保存的[模型预设](model-preset.md#两种存储归属) `modelPresets`，以及挑选摘要生成候选时的
 `enabled`。原生程序的路径不在这里：它来自进程环境变量 `AIT_SERVER_*_BIN`，在启动时读取一次。
 
+模型连接由工作区主机通过 `AgentClient::model_connections` 管理
+（[ADR-1040](../decisions/providers/adr-1040-embedded-ait-agent.md)）。客户端在 `provider.connection.request` 中传入
+`provider` 和 `action`，支持 `list`、`test`、`save`、`refresh` 和 `delete`。只有测试和保存接收密钥。
+响应只包含连接 ID、名称、接口地址、模型列表和兼容旧客户端的首个模型 ID。测试成功时返回空列表。未实现端口的 adapter 返回不支持。
+保存、刷新或删除后客户端更新该 Provider 的模型目录。通用配置、Agent 记录和目录快照都不承载连接密钥。
+
 ### 容易混淆的名称
 
-- **Provider 与 adapter**：Provider 指原生程序，adapter 指接入它的 crate。文档里说“Provider 支持某能力”，
+- **Provider 与 adapter**：Provider 指编码工具，adapter 指接入它的 crate。文档里说“Provider 支持某能力”，
   实际含义是它的 adapter 声明了这项能力。
 - **目录（Catalog）**：除 Provider 目录外，源码里还有 Bot 的配置目录（`domain::bot::Catalog`）、
   一个 Session 的斜杠命令目录，以及若干 adapter 私有的同名结构；“Agent 目录”指 Agent 的登记表。
@@ -139,7 +145,7 @@ Composer 的“功能”入口使用与模式选择相同的搜索下拉菜单�
 
 ## 边界与装配
 
-- provider 家族的 12 个 crate 都在 `crates/provider/<目录>`，包名等于 `crates/` 之下的路径以连字符连接
+- provider 家族的 13 个 crate 都在 `crates/provider/<目录>`，包名等于 `crates/` 之下的路径以连字符连接
   （`crates/provider/codex` 即 `provider-codex`）；唯一的例外是运行时，包名保持 `provider`，目录为
   `crates/provider/runtime`。`crates/provider` 本身不是 package：根 `Cargo.toml` 用 `exclude`
   把它从 `crates/*` 中排除并逐个列出成员，新增 provider crate 时在 `members` 与 `[workspace.dependencies]`
@@ -153,10 +159,10 @@ Composer 的“功能”入口使用与模式选择相同的搜索下拉菜单�
   [ADR-270](../decisions/providers/adr-270-provider-crate-family.md)）。
 - 内置 adapter 列表只在 `crates/provider/builtin`：`provider_builtin::providers` 从空容器
   `provider::Providers::empty` 开始，
-  用 `Providers::with` 依次追加 `provider-opencode` 的 `OpenCodeClient`、`provider-codex` 的 `CodexClient`、
-  `provider-claude` 的 `ClaudeClient`、`provider-deepseek-harness` 的 `DeepSeekHarnessClient`、`provider-antigravity` 的 `AntigravityClient`、`provider-minimax` 的 `MiniMaxClient`、`provider-omp` 的 `OmpClient` 与 `provider-pi` 的 `PiClient`，共享同一图片目录（`OpenCodeClient` 与迁出前一样不接收该目录）；
+  用 `Providers::with` 依次追加 `provider-ait` 的 `AitClient`、`provider-opencode` 的 `OpenCodeClient`、`provider-codex` 的 `CodexClient`、
+  `provider-claude` 的 `ClaudeClient`、`provider-deepseek-harness` 的 `DeepSeekHarnessClient`、`provider-antigravity` 的 `AntigravityClient`、`provider-minimax` 的 `MiniMaxClient`、`provider-omp` 的 `OmpClient` 与 `provider-pi` 的 `PiClient`，共享同一图片目录（`AitClient` 和 `OpenCodeClient` 不接收该目录）；
   注册顺序只决定故障证据中 Harness 段的顺序；daemon 在 `compose_providers` 中只调用这一入口。`Providers` 是运行时的 adapter 容器，
-  负责注册与摘要生成器装配。`provider-builtin` 的生产依赖只有 `provider`、`provider-antigravity`、`provider-claude`、`provider-codex`、`provider-deepseek-harness`、`provider-minimax`、`provider-omp`、`provider-opencode` 与 `provider-pi`。
+  负责注册与摘要生成器装配。`provider-builtin` 的生产依赖只有 `provider`、`provider-ait`、`provider-antigravity`、`provider-claude`、`provider-codex`、`provider-deepseek-harness`、`provider-minimax`、`provider-omp`、`provider-opencode` 与 `provider-pi`。
   可执行文件默认值与 `AIT_SERVER_*_BIN` 覆盖随 adapter 列表维护（OMP 的经 `provider_omp::installed_program`）。
   运行时不按 provider id 分支，只读取 adapter 在 `AgentClient` 上按行为声明的决定（默认值即非特殊 adapter 的行为）：
   `harness_evidence` 给出故障证据的程序覆盖变量、默认程序、日志目录覆盖变量与 `NativeLogs`
@@ -172,6 +178,10 @@ Composer 的“功能”入口使用与模式选择相同的搜索下拉菜单�
   （[ADR-089](../decisions/providers/adr-089-provider-owned-composition.md)、
   [ADR-270](../decisions/providers/adr-270-provider-crate-family.md)、
   [daemon 手册](../operations/daemon.md#provider-与扩展能力)）。
+- 会话是否接受内联图片由 `AgentSession::accepts_images` 回答，默认否；各 adapter 的回答与自身 `start_input` 对图片的判断共用同一条件。
+  运行时投递 Bot 的输入前据此决定是否保留内联图片。`provider-native` 的图片库渲染内联图片时，先引用 Bot 输入目录
+  （`provider_core::protocol::prompt::BOT_INPUT_IMAGES`）中内容相同的文件，没有时才另存一份
+  （[ADR-1194](../decisions/bot/adr-1194-bot-input-pictures.md)）。
 - 原生 adapter 共享的进程、沙箱、ACP、图片、诊断与用量工具在 `crates/provider/native`，生产依赖只有
   `provider-core` 与 `domain`，只公开 adapter 用到的项；`provider` 不依赖它
   （[ADR-270](../decisions/providers/adr-270-provider-crate-family.md)）。它的 `test-support` feature
@@ -188,9 +198,13 @@ Composer 的“功能”入口使用与模式选择相同的搜索下拉菜单�
   主会话统一走官方 ACP，不保留 headless 主会话兼容层；旧版与无法识别版本号的 CLI 仍按握手能力使用，
   不因低于 1.5.15 禁用整个 Provider。没有 ACP 命令时提示升级；缺少图片能力仅拒绝图片输入，缺少恢复能力
   仍允许当前会话继续，但不能恢复或切换配置。旧版涉及后台命令、子代理、取消时在时间线提示升级到 1.5.15，
-  这些显示通知不会成为模型输入；不能确认工具已结束时仍失败收尾，不自动重发。
-  ACP 缺失原生子代理关联信息时，仅经自己启动进程的私有日志定位同进程 harness；版本与 schema
-  校验失败时保留主会话、撤回扩展能力，不自动切换传输重发。原生创建结果与父子元数据共同确认子项
+  这些显示通知不会成为模型输入。仅对原生明确标记 `IsDaemon: true` 且正在执行的 `run_command`，
+  在无待决审批和取消请求的正常 `end_turn` 时确认启动，保留同一连接上原轮次与调用的对应关系，
+  后续退出状态归入原工具卡。其余未完成工具仍失败收尾，不自动重发。
+  ACP 缺失原生子代理关联信息时，仅经自己启动进程的私有日志定位同进程 harness；不再做版本号或二进制
+  schema 预检，扩展能力默认开启，仅在运行期连接、身份校验、流读取、`/btw` 或子项控制捕获错误时记录告警并
+  关闭受影响扩展，主会话保持可用，不自动切换传输重发（[ADR-1165](../decisions/providers/adr-1165-agy-harness-runtime-gating.md)）。
+  原生创建结果与父子元数据共同确认子项
   身份和递归关系，子项保持只读 observed，不因打开历史创建 writer。Orchestrator 使用原始角色模型对、
   execution ID、step indices 和实际生成模型建立事实，迟到元数据不倒退当前阶段，运行事实不反写配置
   （[ADR-331](../decisions/providers/adr-331-agy-owned-harness-observation.md)）。
@@ -281,6 +295,8 @@ Composer 的“功能”入口使用与模式选择相同的搜索下拉菜单�
   `provider::testing`
   （[ADR-115](../decisions/providers/adr-115-opencode-acp-provider.md)、
   [ADR-270](../decisions/providers/adr-270-provider-crate-family.md)）。
+- [AIT Agent](providers/README.md#ait-agent) 的 adapter 在 `crates/provider/ait`，工作区生产依赖为
+  `provider-core`、`provider-native` 与 `domain`。它公开 `AitClient`，以 daemon 数据目录为参数，按轮次创建进程内运行时。
 - Pi 的 adapter 在 `crates/provider/pi`，生产依赖为 `provider-core`、`provider-native` 与 `domain`
   （`model`、`persistence` 与带 `test-support` 的 `provider` 仅测试使用），只公开 `PiClient`；`provider` 与
   daemon 都不依赖它。`provider-builtin` 用 `Providers::with` 追加它，可执行文件默认 `pi`，由
@@ -394,6 +410,9 @@ Composer 的“功能”入口使用与模式选择相同的搜索下拉菜单�
   （这两类从不产生通知，与 daemon 侧的入队规则保持一致）。不能登记时调用者得到 `notifies: false`，`agent_wait` 照旧有界阻塞。
 - 一轮被取消、没有排队的输入、也没有待处理审批时，运行时发布 `AgentStopped`；`finished`、`error`、`permission` 取自已提交的 attention，
   归档由 daemon 每秒扫描注册表发现。原生子 Agent 只有审批会通知，发给持有该会话的受管 Agent 的等待者。
+- `agent.delete.request` 移除记录后，运行时发布 `AgentDeleted`，带上删除前的记录：登记随记录一起消失，daemon 只能从这份记录得知该通知谁。
+  它的等待者收到 `deleted` 通知，替换尚未送达的终态通知；送达后没有登记可移除。删除不留下可重扫的状态，
+  事件广播落后或 daemon 在送达前重启时这条通知丢失。
 - `activeTurnBehavior: "idle"` 只在 Agent 没有进行中的一轮、独占操作或待处理输入时准入，先排空已到的事件，否则请求以错误码 `CatalogBusy` 失败
   （其他取值的拒绝仍是 `accepted: false` 的结果）；
   它从不打断、steer 或排队。空闲检查与输入发出之间开始的原生一轮 daemon 看不到，此时不打断，由适配器处理该输入。
@@ -403,11 +422,15 @@ Composer 的“功能”入口使用与模式选择相同的搜索下拉菜单�
   可能重复一次。
 - 送达前逐条按目标当前记录复核。终态通知在目标又在一轮中时丢弃（登记仍在，那一轮结束时再通知）；目标还有已准入、尚未开始的输入
   （`AgentExecution::awaits_turn`）时保留，等那一轮结束。保留的通知留在收件箱里，不算失败、不耗预算，同批的其他通知照常送达。
-- 互相等待不互相唤醒。等待关系就是各记录的 `ait.agent.waiters`；等待者自己也被别人等待时，送达前按一次注册表快照判断
-  （[`cycle.rs`](../../bins/daemon/src/host/agent_notices/cycle.rs)）：目标直接或经其他 Agent 又在等这个等待者时，它停下只是在等对方，
-  此时告知等待者只会让环上的 Agent 轮流空转。环上只有最晚结束的一端的终态通知送达（仍在一轮中的成员算更晚，时间相同按 id），
-  其余保留；送达即移除被唤醒一方的登记，环随之解开，被唤醒的一轮结束后它的等待者照常得到通知。单向、链式与共享目标但不成环的等待
-  不受影响，`permission` 与 `archived` 从不因成环保留。一次保留至多 5 分钟：开始时记一条 `info`，到期仍成环时记 `warn` 并照常送达。
+- 还在等别人的目标不算完成。等待关系就是各记录的 `ait.agent.waiters`，送达一轮的结束前按一次注册表快照判断
+  （[`cycle.rs`](../../bins/daemon/src/host/agent_notices/cycle.rs)）。目标的 `finished` 通知在它还会被唤醒时保留：它自己的收件箱里有待送达的通知，
+  或它登记在某个未归档的 Agent 上，而那个 Agent 在一轮中或有已准入、尚未开始的输入。这样的保留不设时限：目标被唤醒后，保留的通知因它又在一轮中而丢弃
+  （登记仍在），它真正结束时再通知。目标登记的 Agent 都已停下、又没有通知在路上时（结束已提交而事件尚未入队，或登记比它的通知留得久），
+  至多再保留 10 秒。`error`、`stopped`、`archived`、`deleted` 与 `permission` 不因此保留。保留开始时记一条 `info`。
+- 互相等待不互相唤醒。目标直接或经其他 Agent 又在等这个等待者时，它停下只是在等对方，
+  此时告知等待者只会让环上的 Agent 轮流空转，上一条的规则也不适用。环上只有最晚结束的一端的终态通知送达（仍在一轮中的成员算更晚，时间相同按 id），
+  其余保留；送达即移除被唤醒一方的登记，环随之解开，剩下的链按上一条处理。`permission`、`archived` 与 `deleted` 从不因成环保留。
+  一次保留至多 5 分钟：开始时记一条 `info`，到期仍成环时记 `warn` 并照常送达。
 - 本机非 Bot 调用者用 `agent_get`、`agent_activity_read` 或 `agent_wait` 读到目标不在一轮中时，经 `WaitObserver` 撤回终态通知、按 attention 时间戳去掉已读的审批通知。
   读取引起的撤回（`AgentExecution::release_settled_waiter`）在目标记录为 `Initializing` 或 `Running`、或目标还有已准入未开始的输入时不做，
   迟到的读取不撤回新一轮的登记。
@@ -416,8 +439,14 @@ Composer 的“功能”入口使用与模式选择相同的搜索下拉菜单�
 
 ## 时间线与历史投影
 
+- 由 daemon 发起的 Git 工作树根目录轮次，在发出输入前观察工作树。若本轮出现编辑、写入、Shell 或终端输入记录，
+  在终态结算时再次观察。文件系统适配器使用私有索引和对象目录比较轮内提交、未跟踪文件和轮前脏文件，
+  不计忽略文件、嵌套仓库与子模块。重叠轮次、无基线、冲突、脏文件需要过滤器或预算超限时放弃观察。
+  宿主把完整结果存成一条随原生轮次保留的 Timeline plugin 记录，空列表清除本轮工作区内的工具估算。大补丁可省略，
+  文件清单不截断。客户端保留工作区外的工具记录，点击文件查看该轮补丁。详见 [ADR-1092](../decisions/providers/adr-1092-turn-changes.md)。
+
 - 原生会话、认证与历史由原生程序持有；provider 的 Timeline SQLite 包含可重建的展示索引，
-  也持有避免输入重复执行的收据。预设创建首条输入的收据标记使用 schema v8；旧数据库自动升级，
+  也持有避免输入重复执行的收据和宿主记录的改动摘要。schema v9 在 v8 的预设创建首条输入收据标记基础上增加原生历史续读游标。旧数据库自动升级，
   不支持直接用旧版本打开已升级的数据库。历史校验时未变的原生前缀只追加；改写则在同一事务中退役旧 epoch、换新 epoch，保留宿主失败通知
   与 plugin 条目，提交后才发布 `agent.timeline.replacement`
   （[ADR-040](../decisions/providers/adr-040-native-session-import-refresh-context.md)、
@@ -442,8 +471,20 @@ Composer 的“功能”入口使用与模式选择相同的搜索下拉菜单�
 - `allowCached` 仅在已有持久条目且没有未完成的 rewind 替换时走独立读取，响应以
   `historyNeedsRefresh` 标明尚未完成原生校验；daemon 以 `agent-timeline-cached-reads-v1` 宣告
   （[ADR-133](../decisions/providers/adr-133-cached-timeline-first.md)）。
-- 服务端投影按 `callId` 合并同一 turn 的工具生命周期，只合并相邻且同一 turn 的 assistant/reasoning
-  片段（assistant 还需 `messageId` 一致）；跨工具调用的每轮单一 Thinking 由共享客户端组合
+- Codex、Claude Code、Oh My Pi、DeepSeek Harness 原生 Host 和 OpenCode 通过 `supports_history_pages`
+  独立读取已登记 Agent 的展示窗口。首次打开可先显示缓存，
+  随后校验最近窗口。`historyNeedsRefresh` 表示最近窗口尚待校验，`hasOlder` 同时覆盖本地和原生更早记录。
+  `before` 到达已存起点才请求上游，续读游标只保存在服务端。补页沿用 epoch 和已有序号，序号为正且起点可以大于 1。
+  读取失败保留已存页和游标。网页版对话大纲从已存用户消息生成，向前补入用户消息时更新。
+  输入、Bot 和交互恢复直接使用原生会话，实时事件继续追加。搜索、分叉、导入、
+  显式刷新与未完成的 rewind 替换仍要求完整历史
+  （[ADR-1062](../decisions/providers/adr-1062-codex-on-demand-history.md)）。
+- 服务端投影按 `callId` 合并同一 turn 的工具生命周期，合并相邻且同一 turn 的 assistant/reasoning
+  片段（assistant 还需 `messageId` 一致）。一条回复流出途中记下的 `notification` 或 `plugin` 条目不把它拆开：
+  同一 turn、同一非空 `messageId` 的 assistant 片段之间的源行全部属于这两类条目（跳过的展示条目至多 16 条）时仍合并为一条，
+  它的 `sourceSeqRanges` 因此不连续，其间新建的条目排在它后面；用户消息、推理、工具调用、其他消息和源行序号的缺口照旧分隔。
+  `after` 页的起点或终点落在这样一条回复内部时改由源行逐条返回，追赶中的客户端不会再收到游标之前的文本。
+  跨工具调用的每轮单一 Thinking 由共享客户端组合
   （[ADR-125](../decisions/providers/adr-125-durable-timeline-projection-pages.md)、
   [ADR-196](../decisions/providers/adr-196-provider-output-semantics.md)）。
 - `agent.fork_context.request` 的边界在完整投影中依次定位：cursor 不属于当前 epoch 时拒绝（替换后的旧边界仍失效）；
@@ -464,6 +505,15 @@ Composer 的“功能”入口使用与模式选择相同的搜索下拉菜单�
 - 留在 `user_message` 正文里的 harness 注入块（如导入的 Claude 会话中的 `<system-reminder>`）只在展示时折叠：
   客户端把标签名含 `-` 或 `_`、开标签位于行首且配对闭标签位于行尾的块显示为可展开的标签名，
   条目类型与 `text` 不变，复制与回退仍使用原文；导入列表的标题与提示词预览去掉这些块。
+- Claude Code 的 transcript 重放遵循原生程序的写法：
+  - 会话身份是文件名 `<UUID>.jsonl`，不是记录里的 `sessionId`。分叉出的 transcript（如 Claude Desktop 的
+    fork）开头是从父会话复制的记录，仍带父会话的 `sessionId`；列举、导入、分页和恢复都按文件名识别它，
+    不因记录的 `sessionId` 不同而拒绝。子 Agent 的 transcript 不在此列：`<UUID>/subagents/` 下的记录仍须带该
+    会话自己的 `sessionId`，分叉时一并复制过来的子 transcript 会让这个会话的子 Agent 读取被拒绝。
+  - `isMeta`、`isSynthetic` 与 `noCommandRan` 的 `user` 记录不是用户消息。`noCommandRan` 标在其他宿主经 SDK
+    切换模型时 Claude Code 写下的 `/model` 命令记录上；Ait 在启动参数中设置模型，自己的会话不产生这种记录。
+  - 子 Agent 以 `SubagentHandback` 调用结束运行时，最后一条 assistant 记录停在 `tool_use`。该调用的结果已送达
+    （不是错误，其后没有新的提示）且 sidecar 标 `finished: true` 的子 Agent 重放为 `completed`，其历史不再视为活动。
 - adapter 识别原生压缩开始/结束并输出 `compaction` 条目；原生执行结束时仍未关闭的压缩标为
   `failed`（[ADR-150](../decisions/providers/adr-150-provider-compaction-lifecycle.md)）。
 
@@ -595,14 +645,16 @@ DSH 以安装包 `@deepseek-ai/dsh-tool-todo` 的 `todo/write` 日志契约为�
   [Skill 手册](../operations/agent-skills.md)）。
 - daemon MCP 只在交互式打开会话时注入，且仅限声明 `supports_agent_mcp` 的 adapter；当前内置 adapter
   全部声明，各自的交付方式见 [MCP 手册](../operations/mcp.md#provider-自动注入)。注入配置只进入
-  原生运行时设置，不写入 record 或持久句柄；策略在会话打开时读取，用户自定义的 `ait` 项优先于共享令牌
+  原生运行时设置，不写入 record 或持久句柄；策略在会话打开时读取，用户自定义的 `ait` 项优先于 Agent 令牌
   （[ADR-202](../decisions/providers/adr-202-agent-mcp-injection.md)、
   [ADR-232](../decisions/providers/adr-232-agent-mcp-session-delivery.md)、
   [ADR-320](../decisions/providers/adr-320-antigravity-agent-mcp-over-acp.md)）。
-- 注入用的令牌每次 daemon 启动生成，API 只在 `/mcp/agents` 接受它
-  （[ADR-202](../decisions/providers/adr-202-agent-mcp-injection.md)）。
+- 普通 Agent 的每次会话打开都签发一个只指向该 Agent 的令牌，由会话的绑定持有，绑定释放（关闭、归档、打开失败、
+  daemon 退出）即作废；API 只在 `/mcp/agents` 接受它，并以令牌所属的 Agent 为调用者
+  （[ADR-202](../decisions/providers/adr-202-agent-mcp-injection.md) 已由
+  [ADR-1080](../decisions/daemon/adr-1080-per-agent-mcp-tokens.md) 修订）。
 - Bot 会话与 Bot 子树改用作用域凭据并覆盖用户的 `ait` 项；Bot 会话不受 `injectIntoAgents` 控制，
-  无法交付时移除 `ait` 项而不回退共享令牌。带访客分享标签的 Agent 一律移除 `ait` 项
+  无法交付时移除 `ait` 项而不回退到普通 Agent 的令牌。带访客分享标签的 Agent 一律移除 `ait` 项
   （[ADR-202](../decisions/providers/adr-202-agent-mcp-injection.md) 已由
   [ADR-215](../decisions/bot/adr-215-bot-permissions-and-scoped-mcp.md) 修订；
   [ADR-208](../decisions/daemon/adr-208-workspace-share-guests.md)）。
@@ -647,8 +699,9 @@ DSH 以安装包 `@deepseek-ai/dsh-tool-todo` 的 `todo/write` 日志契约为�
 - Claude 用量 GET 使用原生客户端格式的 `User-Agent` 和 JSON 请求头，版本来自有界的
   `claude --version`，同时标明 Ait 调用者；版本读取失败时只发送 Ait 标识，不猜测 CLI 版本。
 - 客户端设置中每台 Host 的 Usage 页显示该 Host 的套餐用量、用量历史和本机显示偏好。
-  侧栏不再有 Usage 导航项；桌面布局下内容区底部状态栏的用量摘要只显示已固定的窗口，全部取消固定即隐藏，
-  点击打开摘要所读 Host 的这一页；紧凑布局不渲染状态栏，摘要仍在侧栏底部按钮上方。
+  桌面底部状态栏的用量摘要跟随左侧监控所选的 Host，点击打开该 Host 的 Usage 页。
+  主机离线、不支持用量查询或切换后尚无数据时隐藏摘要，不显示其他主机的用量。
+  紧凑布局的摘要在侧栏底部按钮上方，可在设置中单独选择主机。两种布局都只显示已固定的窗口，全部取消固定即隐藏。
 - macOS 状态栏面板按在线 Host 分别展示套餐额度，调用 `provider.usage.list`，不读取调用账本，
   不跨设备相加额度，也不在账号身份未知时合并套餐。最多四路并发读取，每台设备独立回填。普通连接心跳保留进行中的读取。默认按设备分组展示，机器下拉框可筛选单台设备的全部提供方。每分钟读共享缓存，手动刷新强制更新。
   菜单栏只显示 Ait 图标；供 Widget 展示的固定项按 Host 与 Provider 身份持久保存，设备离线时不静默切换到其他账号。未知、失败、重置后未更新的
@@ -666,8 +719,13 @@ DSH 以安装包 `@deepseek-ai/dsh-tool-todo` 的 `todo/write` 日志契约为�
   token 用量为 `missing`；其余为 `lower_bound`。失败、取消或被中断的调用至多为 `lower_bound`。
   只存提供方报告的费用。
 - `calls` 与 `requests` 保留 90 天，`daily_usage`（UTC 日）无限期；不含文本、路径或凭据，不进入 Hub outbox。
-  查询为 `provider.usage.ledger`，客户端按 `features.providerUsageLedger` 协商，在该 Host 的 Usage 页
+  Host 汇总查询为 `provider.usage.ledger`，客户端按 `features.providerUsageLedger` 协商，在该 Host 的 Usage 页
   按 24h、7d、30d 显示合计、每日 token 与按提供方、模型、日期的明细。
+- `agent.statistics.get` 按 Agent 只读权限查询当前活动 Session，客户端按 `features.agentStatistics` 协商。
+  查询发往持有会话的现有 lane。没有活动会话时返回空统计，不新建 lane 或恢复原生会话。
+  适配器随请求报告可用计数和生成区间，运行时记录 Host 观察到首段文字的耗时。
+  会话统计只保留在内存，复用请求用量事件，账本格式和查询范围不变。见[聊天统计](usage.md#聊天统计)和
+  [ADR-1171](../decisions/providers/adr-1171-agent-chat-statistics.md)。
 
 ## 测试归属
 

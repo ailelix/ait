@@ -11,7 +11,7 @@ fn members(recipients: &[Uuid]) -> SetRequest {
         "resourceKind": "workspace",
         "resourceKey": "w",
         "groupId": Uuid::nil(),
-        "permission": OPERATE,
+        "permission": ShareRole::Operate,
         "audience": "members",
         "recipients": recipients,
     }))
@@ -32,9 +32,12 @@ fn normalizes_recipients_and_names() {
 
 #[test]
 fn rejects_invalid_requests() {
-    let mut permission = members(&[Uuid::nil()]);
-    permission.permission = "read".into();
-    assert_eq!(permission.normalize(), Err(ShareError::Permission));
+    assert!(
+        serde_json::from_value::<SetRequest>(json!({
+            "resourceKind":"node","audience":"people","permission":"admin"
+        }))
+        .is_err()
+    );
     assert_eq!(members(&[]).normalize(), Err(ShareError::Audience));
     let mut group = members(&[Uuid::nil()]);
     group.audience = Audience::Group;
@@ -90,7 +93,7 @@ fn resource_keys_must_fit_their_kind() {
     let defaulted = request(json!({
         "resourceKind": "node",
         "groupId": Uuid::nil(),
-        "permission": OPERATE,
+        "permission": ShareRole::Operate,
         "audience": "group",
     }));
     assert_eq!(defaulted.resource_key, "");
@@ -99,7 +102,7 @@ fn resource_keys_must_fit_their_kind() {
             "resourceKind": "host",
             "resourceKey": "",
             "groupId": Uuid::nil(),
-            "permission": OPERATE,
+            "permission": ShareRole::Operate,
             "audience": "group",
         }))
         .is_err()
@@ -112,7 +115,7 @@ fn setting_ids_cannot_be_chosen_by_the_owner() {
         "resourceKind": "workspace",
         "resourceKey": "w",
         "groupId": Uuid::nil(),
-        "permission": OPERATE,
+        "permission": ShareRole::Operate,
         "audience": "group",
         "settingId": Uuid::nil(),
     }));
@@ -147,14 +150,16 @@ fn only_accepted_matching_shares_admit_visitors() {
     let visitor = Visitor {
         user_id: user,
         display_name: None,
+        owner_id: None,
+        client: None,
         username: None,
         group_id: Some(Uuid::nil()),
         share_id,
         resource_kind: ResourceKind::Workspace,
         resource_key: "w".into(),
-        permission: OPERATE.into(),
+        permission: ShareRole::Operate,
     };
-    assert!(!setting.admits(&visitor));
+    assert!(!setting.matches_visitor(&visitor));
     setting.accept(&Accepted {
         share_id,
         resource_kind: ResourceKind::Workspace,
@@ -163,34 +168,43 @@ fn only_accepted_matching_shares_admit_visitors() {
         setting_id: setting.id,
         missing_recipients: Vec::new(),
     });
-    assert!(setting.admits(&visitor));
+    assert!(setting.matches_visitor(&visitor));
     assert_eq!(setting.published().setting_id, setting.id);
+    for permission in [
+        ShareRole::Viewer,
+        ShareRole::Submitter,
+        ShareRole::Collaborator,
+    ] {
+        setting.permission = permission;
+        assert_eq!(setting.published().permission, ShareRole::Operate);
+        assert!(setting.matches_visitor(&visitor));
+    }
     let stranger = Visitor {
         user_id: Uuid::from_u128(1),
         ..visitor.clone()
     };
-    assert!(!setting.admits(&stranger));
+    assert!(!setting.matches_visitor(&stranger));
     let wrong_share = Visitor {
         share_id: Uuid::from_u128(1),
         ..visitor.clone()
     };
-    assert!(!setting.admits(&wrong_share));
+    assert!(!setting.matches_visitor(&wrong_share));
     let other_workspace = Visitor {
         resource_key: "x".into(),
         ..visitor.clone()
     };
-    assert!(!setting.admits(&other_workspace));
+    assert!(!setting.matches_visitor(&other_workspace));
     let other_kind = Visitor {
         resource_kind: ResourceKind::Project,
         ..visitor.clone()
     };
-    assert!(!setting.admits(&other_kind));
+    assert!(!setting.matches_visitor(&other_kind));
     // A recipient who left the group waits until the center accepts them again.
     setting.missing_recipients = vec![user];
-    assert!(!setting.admits(&visitor));
+    assert!(!setting.matches_visitor(&visitor));
     setting.missing_recipients.clear();
     setting.reject("group_inactive");
-    assert!(!setting.admits(&visitor));
+    assert!(!setting.matches_visitor(&visitor));
     assert_eq!(setting.share_id, Some(share_id));
 }
 
@@ -216,4 +230,31 @@ fn errors_map_to_safe_codes() {
         ErrorCode::from(ShareError::Resource),
         ErrorCode::InvalidMessage
     );
+}
+
+#[test]
+fn custom_grants_require_consistent_agent_controls_and_a_directory_scope() {
+    use model::share::CustomAccess;
+    for access in [
+        CustomAccess {
+            create: true,
+            ..CustomAccess::default()
+        },
+        CustomAccess {
+            approve: true,
+            ..CustomAccess::default()
+        },
+        CustomAccess {
+            control: AgentControl::Own,
+            ..CustomAccess::default()
+        },
+    ] {
+        let mut set = members(&[Uuid::nil()]);
+        set.permission = ShareRole::Custom(access);
+        assert_eq!(set.normalize(), Err(ShareError::Resource));
+    }
+    let mut set = members(&[Uuid::nil()]);
+    set.resource_kind = ResourceKind::Agent;
+    set.permission = ShareRole::Custom(CustomAccess::default());
+    assert_eq!(set.normalize(), Err(ShareError::Resource));
 }

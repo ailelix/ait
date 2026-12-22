@@ -82,7 +82,11 @@ vi.mock("@/components/message", async () => {
     SpeakMessage: stub("SpeakMessage"),
     TodoListCard: stub("TodoListCard"),
     ToolCall: stub("ToolCall"),
-    UserMessage: stub("UserMessage"),
+    UserMessage: h.createStub(
+      createElement,
+      "UserMessage",
+      (props) => props.attribution as ReactNode,
+    ),
     MessageOuterSpacingProvider: ({ children }: { children: ReactNode }) => children,
     STREAM_METADATA_FONT_SIZE: 12,
     ExpandableBadge: h.createStub(createElement, "ExpandableBadge", (props) => {
@@ -142,6 +146,10 @@ vi.mock("@/assistant-file-links", async () => {
 vi.mock("@/assistant-selection-copy/surface", () => ({
   AssistantSelectionCopySurface: ({ children }: { children: ReactNode }) => children,
 }));
+vi.mock("@/chat-quote/surface", async () => {
+  const { createElement } = await import("react");
+  return { ChatQuoteSurface: h.createStub(createElement, "ChatQuoteSurface") };
+});
 vi.mock("@/constants/layout", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/constants/layout")>()),
   useIsCompactFormFactor: () => h.compact,
@@ -433,12 +441,78 @@ afterEach(() => {
 });
 
 describe("AgentStreamView rows", () => {
+  it("preserves the duplicate set for history rows across normal appends and only changes it for a new collision", () => {
+    const guest = (id: string, second: number) =>
+      userMessage(id, second, {
+        author: { kind: "guest", displayName: "Alex", userId: id, shareId: "team" },
+      });
+    const first = guest("first", 1);
+    const second = guest("second", 2);
+    const ordinary = userMessage("ordinary", 3);
+    const duplicates = (items: StreamItem[]) => {
+      render(createProps({ streamItems: items }));
+      const line = propsOf<{
+        attribution: React.ReactElement<{ duplicates: ReadonlySet<string> }>;
+      }>("UserMessage")[0].attribution;
+      return line.props.duplicates;
+    };
+    const empty = duplicates([first]);
+    expect(empty.size).toBe(0);
+    expect(duplicates([first, ordinary])).toBe(empty);
+    const collision = duplicates([first, second]);
+    expect([...collision]).toEqual(["Alex"]);
+    expect(duplicates([first, second, ordinary])).toBe(collision);
+    expect(duplicates([first])).toBe(empty);
+  });
+  it("keeps local owner bubbles plain, labels agent handoffs and identifies the owner to guests", () => {
+    const streamItems = [
+      userMessage("own", 1, { author: { kind: "owner" } }),
+      userMessage("peer", 2, { author: { kind: "agent", shortId: "af13d075" } }),
+    ];
+    render(createProps({ streamItems }));
+    const [own, peer] = propsOf("UserMessage");
+    expect(own.attribution).toBeNull();
+    expect(own.guest).toBe(false);
+    expect(peer.guest).toBe(false);
+    expect(container?.textContent).not.toContain("Owner");
+    expect(container?.textContent).toContain("Agent · af13d075");
+
+    render(createProps({ streamItems, serverId: "shared:team" }));
+    expect(container?.textContent).toContain("Owner");
+  });
+
+  it("shows verified attribution and leaves imported messages unattributed", () => {
+    const item = userMessage("u1", 1, {
+      author: {
+        kind: "guest",
+        userId: "3e27d140-1111",
+        shareId: "team",
+        displayName: "Alex",
+        groupName: "Engineering",
+        deviceName: "Phone",
+      },
+    });
+    render(createProps({ streamItems: [item, userMessage("u2", 2)] }));
+    expect(container?.textContent).toContain("Alex");
+    expect(container?.textContent).toContain("Engineering · Phone");
+    expect(container?.textContent).toContain("Guest");
+    expect(container?.textContent).not.toContain("3e27d140");
+    expect(container?.textContent).not.toContain("Owner");
+  });
   it("shows the empty state only while there is nothing to show", () => {
     render(createProps());
-    expect(container?.textContent).toContain("agentStream.empty");
+    expect(container?.textContent).toContain("Start chatting with this agent...");
 
     render(createProps({ streamItems: [userMessage("u1", 1)] }));
-    expect(container?.textContent).not.toContain("agentStream.empty");
+    expect(container?.textContent).not.toContain("Start chatting with this agent...");
+  });
+
+  it("puts the transcript where a selection in it can be quoted", () => {
+    render(createProps({ streamItems: [userMessage("u1", 1), assistantMessage("a1", 2)] }));
+
+    const surface = container?.querySelector('[data-stub="ChatQuoteSurface"]');
+    expect(surface?.querySelector('[data-stub="UserMessage"]')).toBeTruthy();
+    expect(surface?.querySelector('[data-stub="AssistantMessage"]')).toBeTruthy();
   });
 
   it("renders a user message with its identity and marks a submission still in flight", () => {
@@ -667,6 +741,26 @@ describe("AgentStreamView rows", () => {
     expect(lastProps("AssistantMessage")).toMatchObject({ message: "Answer given" });
   });
 
+  it("settles a visualization block when a new paragraph starts and keeps its row at turn completion", () => {
+    const marker = '\uE200visualize\uE202{"path":"/repo/scene.html"}\uE201';
+    const first = assistantMessage("viz", 1, { text: marker });
+    const next = assistantMessage("viz", 1, { text: marker + "\n\nConclusion" });
+    render(createProps({ streamHead: [first], turnPresentation: RUNNING_TURN }));
+    expect(lastProps("AssistantMessage")).toMatchObject({ message: marker, phase: "streaming" });
+
+    render(createProps({ streamHead: [next], turnPresentation: RUNNING_TURN }));
+    expect(propsOf("AssistantMessage")).toMatchObject([
+      { message: marker, phase: "complete" },
+      { message: "Conclusion", phase: "streaming" },
+    ]);
+    const previewRow = '[data-row="viz:block:0"] [data-stub="AssistantMessage"]';
+    const settled = container?.querySelector(previewRow);
+    expect(settled).toBeTruthy();
+
+    render(createProps({ streamItems: [next], streamHead: [], turnPresentation: IDLE_TURN }));
+    expect(container?.querySelector(previewRow)).toBe(settled);
+  });
+
   it("keeps showing the last active stream while its panel is hidden", () => {
     const first = [userMessage("u1", 1)];
     render(createProps({ streamItems: first }));
@@ -697,7 +791,7 @@ describe("AgentStreamView tool call groups", () => {
       isExpanded: false,
       isLoading: false,
     });
-    expect(lastProps("ExpandableBadge").label).toBe("ToolCallGroup.commands.other");
+    expect(lastProps("ExpandableBadge").label).toBe("Ran 2 commands");
     expect(propsOf("ToolCall")).toEqual([]);
   });
 
@@ -767,7 +861,7 @@ describe("AgentStreamView permissions and tail spacing", () => {
     expect(propsOf("PermissionRequestCard").map((props) => props.permission)).toEqual([
       { key: `${AGENT_ID}:perm-1`, agentId: AGENT_ID, request: { id: "perm-1", kind: "tool" } },
     ]);
-    expect(container?.textContent).not.toContain("agentStream.empty");
+    expect(container?.textContent).not.toContain("Start chatting with this agent...");
   });
 
   it("keeps a permission whose response the daemon has not confirmed yet", () => {
@@ -949,6 +1043,38 @@ describe("AgentStreamView turn changes", () => {
     },
   );
 
+  it("keeps the completed footer on the assistant when the snapshot is the last row", () => {
+    const snapshot: StreamItem = {
+      kind: "plugin",
+      id: "ait/s",
+      pluginId: "ait",
+      pluginItemId: "s",
+      itemKind: "turn-changes",
+      timestamp: at(4),
+      version: 1,
+      data: {
+        files: [{ path: "generated.ts", added: true, deleted: false, additions: 19, deletions: 0 }],
+      },
+    };
+    render(
+      createProps({ streamItems: [assistantMessage("a1", 3), snapshot, userMessage("u2", 5)] }),
+    );
+    expect(cards()).toHaveLength(1);
+    expect(cards()[0]?.textContent).toContain("+19-0");
+    pressHeader('[data-row="a1:block:0"]');
+    pressFile(0);
+    expect(h.openWorkspaceTargetAtLocation).toHaveBeenCalledWith(
+      expect.objectContaining({
+        target: {
+          kind: "turn_file_diff",
+          agentId: AGENT_ID,
+          path: "/repo/generated.ts",
+          anchorCallId: "ait/s",
+        },
+      }),
+    );
+  });
+
   it("updates the running turn's card as its calls arrive", () => {
     const tail = [userMessage("u1", 1), writeCall("w1", 2, "/repo/a.ts", "a")];
     render(createProps({ streamItems: tail, turnPresentation: RUNNING_TURN }));
@@ -971,7 +1097,7 @@ describe("AgentStreamView turn changes", () => {
     { diffsBeside: false, location: "main" },
     { diffsBeside: true, location: "side" },
   ])(
-    "opens a changed file focused in the working diff on desktop (diffs beside: $diffsBeside)",
+    "opens the recorded turn diff on desktop (diffs beside: $diffsBeside)",
     ({ diffsBeside, location }) => {
       h.settings.openInSidePane.diffs = diffsBeside;
       render(createProps({ streamItems: twoTurns }));
@@ -981,14 +1107,19 @@ describe("AgentStreamView turn changes", () => {
       // Without the setting the diff is a new tab; it must not split the workspace.
       expect(h.openWorkspaceTargetAtLocation).toHaveBeenCalledWith(
         expect.objectContaining({
-          target: expect.objectContaining({ kind: "working_diff", focusPath: "src/a.ts" }),
+          target: {
+            kind: "turn_file_diff",
+            path: "/repo/src/a.ts",
+            agentId: AGENT_ID,
+            anchorCallId: "w1",
+          },
           location,
         }),
       );
     },
   );
 
-  it("navigates to the working diff on a compact layout", () => {
+  it("navigates to the recorded turn diff on a compact layout", () => {
     h.compact = true;
     render(createProps({ streamItems: twoTurns }));
     pressHeader('[data-row="a1:block:0"]');
@@ -997,7 +1128,12 @@ describe("AgentStreamView turn changes", () => {
     expect(h.navigateToWorkspace).toHaveBeenCalledWith(
       expect.objectContaining({
         workspaceId: "workspace-1",
-        target: expect.objectContaining({ kind: "working_diff", focusPath: "src/a.ts" }),
+        target: {
+          kind: "turn_file_diff",
+          path: "/repo/src/a.ts",
+          agentId: AGENT_ID,
+          anchorCallId: "w1",
+        },
       }),
     );
   });
@@ -1122,7 +1258,7 @@ describe("AgentStreamView viewport controls", () => {
     act(() => lastRenderInput().onNearBottomChange(false));
 
     const button = scrollButton();
-    expect(button?.getAttribute("aria-label")).toBe("agentStream.scrollToBottom");
+    expect(button?.getAttribute("aria-label")).toBe("Scroll to bottom");
     expect(button?.parentElement?.parentElement?.style.bottom).toBe("72px");
 
     act(() => button?.click());
@@ -1159,7 +1295,7 @@ describe("AgentStreamView viewport controls", () => {
       scrollButton()?.click();
     });
 
-    expect(toast.error).toHaveBeenCalledWith("agentStream.historyLoadFailed");
+    expect(toast.error).toHaveBeenCalledWith("Couldn't load agent history");
     expect(viewport.scrollToBottom).not.toHaveBeenCalled();
   });
 
@@ -1287,7 +1423,7 @@ describe("AgentStreamView chat outline and find", () => {
     const outlineInput = h.chatOutlineInputs.at(-1) as { onJumpError: () => void };
     outlineInput.onJumpError();
 
-    expect(toast.error).toHaveBeenCalledWith("agentStream.historyLoadFailed");
+    expect(toast.error).toHaveBeenCalledWith("Couldn't load agent history");
   });
 
   it("gives chat find the whole conversation and which messages are mounted", () => {

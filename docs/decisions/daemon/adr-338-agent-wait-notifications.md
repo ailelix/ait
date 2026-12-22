@@ -30,6 +30,7 @@ paths:
 
 # ADR-338：等待者登记与 Agent 状态通知
 
+- 修订说明（2026-12-17）：第 3 节的阻塞等待上限已调至 10 分钟，默认仍为 30 秒，通知规则不变。见 [MCP 手册](../../operations/mcp.md#等待与通知)。
 - 状态说明：接受，已实现。设计与实施计划已[归档](../../archive/plans/agent-wait-notifications.md)；
   行为现状见 [Provider 规格](../../architecture/provider.md#等待者与通知)与 [MCP 手册](../../operations/mcp.md#等待与通知)。
 - 后续修订：[ADR-1001](adr-1001-mcp-caller-escalation-guard.md) 取消“主机凭据调用者仍可传旧写法”：
@@ -46,6 +47,10 @@ paths:
   只送达环上最晚结束一端的终态通知，其余至多保留 5 分钟后照常送达，保留的开始与到期都记日志；预算、重试次数与
   “等待者忙则不发”不变。现状见 [Provider 规格](../../architecture/provider.md#等待者与通知)，
   判定见 [`cycle.rs`](../../../bins/daemon/src/host/agent_notices/cycle.rs)。
+- 修订说明（2026-12-16）：第 5 节的触发表与“后果”的两处已过期。被删除的目标现在通知它的等待者：运行时在删除后发布带原记录的
+  `AgentDeleted`，等待者收到 `deleted` 通知（不跨重启保留），“被删除的目标不通知它的等待者”不再成立。目标结束一轮时自己还在等别的 Agent
+  （链式等待）时，它的 `finished` 通知保留到它被唤醒后的那一轮结束，“它自己若也有等待者，通知继续向上传递”相应读作在它不再等待之后；
+  2026-12-09 的说明所指的成环规则不变。现状见 [Provider 规格](../../architecture/provider.md#等待者与通知)。
 
 ## 背景
 

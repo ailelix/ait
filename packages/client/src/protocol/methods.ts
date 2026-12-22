@@ -48,6 +48,30 @@ export const METHODS: Readonly<Record<string, MethodSpec>> = {
     channel: 3,
     response: "publication.stop.response",
   },
+  "share.task.submit.request": {
+    method: "share.task.submit.request",
+    kind: "request",
+    channel: 4,
+    response: "share.task.submit.response",
+  },
+  "share.task.list.request": {
+    method: "share.task.list.request",
+    kind: "request",
+    channel: 4,
+    response: "share.task.list.response",
+  },
+  "rules.list.request": {
+    method: "rules.list.request",
+    kind: "request",
+    channel: 4,
+    response: "rules.list.response",
+  },
+  "rules.set.request": {
+    method: "rules.set.request",
+    kind: "request",
+    channel: 4,
+    response: "rules.set.response",
+  },
   "share.list.request": {
     method: "share.list.request",
     kind: "request",
@@ -110,6 +134,20 @@ export const METHODS: Readonly<Record<string, MethodSpec>> = {
     kind: "request",
     channel: 3,
     response: "workspace.notepad.write.response",
+  },
+  // The original split connections already use the legacy 64-capability budget.
+  "workspace.storage.get.request": {
+    method: "workspace.storage.get.request",
+    kind: "request",
+    channel: 4,
+    response: "workspace.storage.get.response",
+  },
+  // Starting a scan twice is harmless (the host keeps the running one), so admission may retry.
+  "workspace.storage.scan.request": {
+    method: "workspace.storage.scan.request",
+    kind: "request",
+    channel: 4,
+    response: "workspace.storage.scan.response",
   },
   "daemon.get_status.request": {
     method: "daemon.get_status.request",
@@ -393,6 +431,12 @@ export const METHODS: Readonly<Record<string, MethodSpec>> = {
     channel: 0,
     response: "agent.list.response",
   },
+  "agent.statistics.get.request": {
+    method: "agent.statistics.get.request",
+    kind: "request",
+    channel: 4,
+    response: "agent.statistics.get.response",
+  },
   "agent.get.request": {
     method: "agent.get.request",
     kind: "request",
@@ -457,6 +501,14 @@ export const METHODS: Readonly<Record<string, MethodSpec>> = {
     kind: "request",
     channel: 0,
     response: "agent.message.send.response",
+    retryAdmission: false,
+  },
+  "agent.queue.update.request": {
+    method: "agent.queue.update.request",
+    kind: "request",
+    // The original split connections already use the legacy 64-capability budget.
+    channel: 4,
+    response: "agent.queue.update.response",
     retryAdmission: false,
   },
   "agent.finish.wait.request": {
@@ -679,6 +731,13 @@ export const METHODS: Readonly<Record<string, MethodSpec>> = {
     kind: "request",
     channel: 0,
     response: "provider.snapshot.refresh.response",
+  },
+  "provider.connection.request": {
+    method: "provider.connection.request",
+    kind: "request",
+    channel: 4,
+    response: "provider.connection.response",
+    retryAdmission: false,
   },
   "provider.diagnostic.request": {
     method: "provider.diagnostic.request",
@@ -924,6 +983,12 @@ export const METHODS: Readonly<Record<string, MethodSpec>> = {
     kind: "request",
     channel: 2,
     response: "checkout.pr.create.response",
+  },
+  "checkout.pr.update.request": {
+    method: "checkout.pr.update.request",
+    kind: "request",
+    channel: 4,
+    response: "checkout.pr.update.response",
   },
   "checkout.pr.merge.request": {
     method: "checkout.pr.merge.request",

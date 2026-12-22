@@ -7,6 +7,7 @@ use bot::recall::{Sight, spill};
 use domain::bot::BOT_SCOPE_LABEL;
 use domain::bot::permissions::BotPermissions;
 use model::ErrorCode;
+use model::methods::Method;
 use serde_json::{Value, json};
 
 use crate::Shared;
@@ -44,12 +45,13 @@ const NOTIFICATION_FIELDS: [&str; 8] = [
     "at",
 ];
 /// Overview lists that may shrink to fit, as JSON pointers.
-const LISTS: [&str; 5] = [
+const LISTS: [&str; 6] = [
     "/botAgents",
     "/otherAgents/attention",
     "/schedules/bot",
     "/notifications",
     "/tickets",
+    "/permissions/agentConfigs",
 ];
 /// Texts reduced to their length and read pointer in every entry of a list before entries go:
 /// the list, the pointer of the object within an entry, and its field.
@@ -90,7 +92,7 @@ pub(super) async fn execute(
         "bot_memory_update" => {
             let params = json!({"workspaceId":root,"text":arguments["text"],
                 "expected":arguments["expected"]});
-            match rpc::execute(state, "bot.memory.update.request", params).await {
+            match rpc::execute(state, Method::from("bot.memory.update.request"), params).await {
                 Err(ErrorCode::BotConflict) => Err(Failure::Refused(STALE_REVISION)),
                 other => Ok(other?),
             }
@@ -100,19 +102,28 @@ pub(super) async fn execute(
 }
 
 async fn memory(state: &Shared, root: &str) -> Result<Value, ErrorCode> {
-    rpc::execute(state, "bot.memory.get.request", json!({"workspaceId":root})).await
+    rpc::execute(
+        state,
+        Method::from("bot.memory.get.request"),
+        json!({"workspaceId":root}),
+    )
+    .await
 }
 
 /// Gather the sources of `scope`'s overview and project them within the size bound.
 async fn overview(state: &Shared, scope: &Scope) -> Result<Value, ErrorCode> {
     let root = scope.caller.root.as_str();
     let workspaces = &scope.grant.workspaces;
-    let descriptor = rpc::execute(state, "workspace.get.request", json!({"workspaceId":root}))
-        .await?["workspace"]
+    let descriptor = rpc::execute(
+        state,
+        Method::from("workspace.get.request"),
+        json!({"workspaceId":root}),
+    )
+    .await?["workspace"]
         .take();
     let checkout = rpc::execute(
         state,
-        "checkout.status.get.request",
+        Method::from("checkout.status.get.request"),
         json!({"cwd":descriptor["workspaceDirectory"]}),
     )
     .await?;
@@ -121,7 +132,7 @@ async fn overview(state: &Shared, scope: &Scope) -> Result<Value, ErrorCode> {
         filter["workspaceIds"] = json!(workspaces);
         rpc::execute(
             state,
-            "agent.list.request",
+            Method::from("agent.list.request"),
             json!({"filter":filter,"sort":[{"key":"updated_at","direction":"desc"}],
                 "page":{"limit":limit}}),
         )
@@ -134,7 +145,7 @@ async fn overview(state: &Shared, scope: &Scope) -> Result<Value, ErrorCode> {
     };
     let own = agents(json!({"labels":{BOT_SCOPE_LABEL:root}}), own_limit).await?;
     let all = agents(json!({}), AGENT_PAGE).await?;
-    let schedules = rpc::execute(state, "schedule.list.request", json!({})).await?;
+    let schedules = rpc::execute(state, Method::from("schedule.list.request"), json!({})).await?;
     let memory = memory(state, root).await?;
     let notifications = unseen(state, scope, sight.as_ref()).await?;
     let tickets = open_tickets(state, root).await?;
@@ -170,7 +181,7 @@ async fn notepad(state: &Shared, root: &str, sight: Option<&Sight>) -> Result<Va
     }
     let listed = rpc::execute(
         state,
-        "workspace.notepad.get.request",
+        Method::from("workspace.notepad.get.request"),
         json!({"workspaceId":root}),
     )
     .await?;
@@ -186,7 +197,7 @@ async fn notepad(state: &Shared, root: &str, sight: Option<&Sight>) -> Result<Va
 /// Propagates other Bot read failures.
 async fn open_tickets(state: &Shared, root: &str) -> Result<Value, ErrorCode> {
     let params = json!({"workspaceId":root,"limit":MAX_TICKETS + 1});
-    match rpc::execute(state, "bot.ticket.list.request", params).await {
+    match rpc::execute(state, Method::from("bot.ticket.list.request"), params).await {
         Err(ErrorCode::BotNotFound) => Ok(Value::Null),
         other => other,
     }
@@ -214,7 +225,13 @@ async fn unseen(state: &Shared, scope: &Scope, sight: Option<&Sight>) -> Result<
     };
     let params = json!({"workspaceId":scope.caller.root,"unseenBy":conversation_id,
         "limit":limit});
-    match rpc::execute(state, "bot.notifications.list.request", params).await {
+    match rpc::execute(
+        state,
+        Method::from("bot.notifications.list.request"),
+        params,
+    )
+    .await
+    {
         Err(ErrorCode::BotNotFound) => Ok(Value::Null),
         other => other,
     }
@@ -341,8 +358,13 @@ pub(super) fn project(sources: &Sources<'_>) -> Value {
             }
         }
     }
-    while overview.to_string().len() > MAX_BYTES {
+    if truncated || overview.to_string().len() > MAX_BYTES {
         overview["truncated"] = json!(true);
+        overview["more"] = json!({"tickets":{"read":"tickets"},
+            "notifications":{"read":"notifications"},"agents":{"tool":"agent_list"},
+            "schedules":{"tool":"schedule_list"}});
+    }
+    while overview.to_string().len() > MAX_BYTES {
         let longest = LISTS.iter().max_by_key(|path| {
             overview
                 .pointer(path)
@@ -355,11 +377,6 @@ pub(super) fn project(sources: &Sources<'_>) -> Value {
             }
             _ => break,
         }
-    }
-    if overview["truncated"] == true {
-        overview["more"] = json!({"tickets":{"read":"tickets"},
-            "notifications":{"read":"notifications"},"agents":{"tool":"agent_list"},
-            "schedules":{"tool":"schedule_list"}});
     }
     overview
 }

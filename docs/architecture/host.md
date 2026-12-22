@@ -39,7 +39,7 @@ Host 是一台运行着 Ait daemon 的机器，更准确地说是一个 daemon �
 - 身份：`server_id`、`instance_id`、`version`（软件版本，与线路协议版本是两回事）、`listen`（实际绑定的地址）。
 - 状态：`lifecycle`，`ready` 或 `draining`（已开始关闭，拒绝新工作）。
 - 能力：`capabilities` 是可以协商的全部方法（包括已声明但未实现的占位），`implemented_capabilities`
-  是真正安装了实现的方法，`features` 表达已有方法内的可选行为。判断“这台 Host 能不能做某事”要看后两者。
+  是组件声明了处理器的方法，即 `capabilities` 去掉 `connection.single.v1`，`features` 表达已有方法内的可选行为。判断“这台 Host 能不能做某事”要看后两者。
 - 预算：`limits`，daemon 实际执行的传输上限。
 
 ## 在线发布状态
@@ -107,4 +107,5 @@ Host 可以把一个 Workspace、一个 Project 或整台 Host 分享给其他�
 - 文件工具不能访问数据目录，即使工作区根包含它；只有 `worktrees/`、上传文件所在的 `uploads/`、
   Timeline 所引用图片所在的 `agents/provider-images/` 与记事本所在的 `notepads/` 例外
   （[ADR-956](../decisions/workspace/adr-956-file-access-excludes-daemon-state.md)）。
+  Project 图标的自动发现同样不读取数据目录，只有 `worktrees/` 例外。
 - 在线发布是可选的附加状态。清除机器凭据不影响任何业务记录。

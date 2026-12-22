@@ -14,7 +14,6 @@ export const statusBar = {
       sync: "التقدّم والتأخّر",
       diff: "الأسطر المتغيّرة",
       pr: "طلب السحب",
-      sessionCost: "تكلفة الجلسة",
       tasks: "المهام",
       appVersion: "إصدار التطبيق",
     },
@@ -32,6 +31,7 @@ export const statusBar = {
   },
   memory: {
     headline: "الذاكرة المستخدمة {{value}}",
+    pressureHeadline: "ضغط الذاكرة {{value}}",
   },
   disk: {
     headline: "المستخدم من قرص النظام {{value}}",

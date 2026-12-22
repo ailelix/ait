@@ -3,17 +3,17 @@
 use std::sync::Arc;
 
 use domain::creation::protocol::{Kind, Phase, Snapshot, SubscribeRequest};
-use model::{ErrorCode, Request};
+use model::ErrorCode;
 
 use crate::Shared;
 
-pub(super) async fn validate(request: &Request, state: &Shared) -> Result<(), ErrorCode> {
+pub(super) async fn validate(params: &serde_json::Value, state: &Shared) -> Result<(), ErrorCode> {
     let request: SubscribeRequest =
-        serde_json::from_value(request.params.clone()).map_err(|_| ErrorCode::InvalidMessage)?;
+        serde_json::from_value(params.clone()).map_err(|_| ErrorCode::InvalidMessage)?;
     let creations = Arc::new(state.metadata.creations.clone());
     let snapshot = state
         .runtime
-        .run_shared(Some(creations), ErrorCode::RegistryIo, move |creations| {
+        .run_shared(creations, ErrorCode::RegistryIo, move |creations| {
             creations.snapshot(request.kind, &request.idempotency_key)
         })
         .await?;

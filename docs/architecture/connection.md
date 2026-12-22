@@ -23,7 +23,7 @@
   成功后返回 `server_info`，包含新的 `connection_id` 与本连接协商结果
   （[daemon 手册](../operations/daemon.md#websocket-与能力)）。
 - `info.capabilities` 是全部组件声明的方法加 `connection.single.v1`，`implemented_capabilities`
-  只含已安装的完整 crate 服务、基础连接方法及 relay、publication、shares 方法；行为差异用 `features`
+  含全部功能 crate 声明的方法、基础连接方法及 relay、publication、shares 方法，不随宿主组装变化；行为差异用 `features`
   表达，不新增方法名（[ADR-100](../decisions/daemon/adr-100-crate-level-service-installation.md)、
   [ADR-108](../decisions/daemon/adr-108-relay-rpc-and-metadata-connection-methods.md)）。
 - 单连接模式的 hello 通常回显整份 `info.capabilities`，因此能力提议预算
@@ -73,13 +73,15 @@
 
 - 每个业务连接在升级前取得准入：draining 时返回 503，同时连接数达到 `MAX_CONNECTIONS`（64）时
   返回 429。`/readyz` 在 draining 时同样返回 503（[daemon 手册](../operations/daemon.md#http-与浏览器认证)）。
-- 校验通过的请求放入 `Some(Context)`，依次交给 API 跨能力入口和各 crate 的
-  `&mut Option<Context>` 入口。只有 `DispatchError::NotImplemented` 进入下一层，且该层必须保留
-  Context（`Context::assert_unhandled` 在 release 构建中同样断言）；已匹配的业务错误只响应一次，
-  投递失败立即传播；全部入口均未匹配时返回 `not_implemented`
-  （[ADR-093](../decisions/daemon/adr-093-consumable-request-context.md)，修订
-  [ADR-036](../decisions/daemon/adr-036-daemon-crate-dispatch.md)、
-  [ADR-037](../decisions/daemon/adr-037-daemon-model-context.md)）。
+- 校验通过的请求在入口把方法名拆成 `model::methods::Method`，一次拆分、逐级消费；`Context` 携带
+  `Payload`（请求 ID 与参数）、`Arc<Runtime>` 与连接的 `Outbound` 句柄，不带生命周期参数
+  （[ADR-1154](../decisions/daemon/adr-1154-owned-context-resources.md)），方法与它并列传递。API 按命名空间（必要时加第二段）选出唯一所属组件，
+  crate 内每级用 `method.split()` 选择分支，再把 `method.rest()` 交给下一级；组件内部的业务执行表
+  同样逐段匹配，不再整串比较方法名，跨层传递已解码的封闭操作枚举（[ADR-1144](../decisions/daemon/adr-1144-segmented-service-tables.md)、
+  [ADR-1162](../decisions/daemon/adr-1162-segmented-events-and-closed-operations.md)）。所属命名空间下的未知方法回复
+  `method_not_found`，没有所属组件的命名空间回复 `not_implemented`；业务错误只响应一次，投递失败立即传播
+  （[ADR-1135](../decisions/daemon/adr-1135-segmented-method-routing.md)，修订
+  [ADR-093](../decisions/daemon/adr-093-consumable-request-context.md)）。
 - 建立连接时按协商的能力设置 Provider 连接的 `with_ticket_origins`：没有协商 `bot.ticket.answer.request` 的旧客户端，
   其 `agent.timeline.get`／`search` 结果中 Bot 工单输入（`ticket_pull`、`ticket_answer`）的用户消息不带 `origin`，
   因为旧客户端封闭的来源 schema 会使整页失败；新客户端的来源 schema 把未知种类降级为 `other`。
@@ -87,9 +89,12 @@
   所以退回分连接的新客户端在分页时间线中也看不到这两种来源（实时事件仍带）。hello 的 `client_id` 只是诊断标签，不能用来在连接之间共享标志，
   第 0 条连接已有 64 个能力（分连接上限），因此这是已记录的限制
   （[ADR-287](../decisions/bot/adr-287-ticket-pull-request-follow-and-answers.md) 第 13 节）。
+- 客户端事件同样在入口构造 `Method`：已声明为事件且本连接已协商的事件按命名空间路由，`dictation`、`voice`
+  归 voice，`push.register` 与 `session.heartbeat` 归 metadata，`terminal.input` 归 terminal；其余事件按校验结果回复错误
+  （[ADR-1162](../decisions/daemon/adr-1162-segmented-events-and-closed-operations.md)）。
 - hello 的 `required_capabilities` 含 `connection.single.v1` 时，一个 socket 承载四个有界 worker
   （默认、终端与语音、文件与长耗时操作、Provider）。worker 按所属 crate 的方法声明选择，只负责
-  并发与订阅隔离，worker 内仍走同一 Context 处理链（[ADR-093](../decisions/daemon/adr-093-consumable-request-context.md)）。
+  并发与订阅隔离，worker 内仍走同一分段路由（[ADR-1135](../decisions/daemon/adr-1135-segmented-method-routing.md)）。
 - 单连接每个 worker 队列容量为 16，组内保持顺序。RPC 超出队列时返回可重试的
   `resource_exhausted`，不自动重放。队列满时允许丢弃活动快照 `session.heartbeat`，其他事件、
   响应或二进制帧无法入队时结束连接。`connection.ping` 在路由层直接回答，不等待业务 worker。
@@ -118,6 +123,10 @@
   旧 opcode `0x10`–`0x12` 仍被接受但不确认（[ADR-098](../decisions/clients/adr-098-acknowledged-client-chunks.md)）。
 
 ## 在线连接（Hub）
+
+中心只按资源和受众路由，线上权限字段固定为 `operate`。单会话分享需要 `agent-shares-v1`，
+限定设备需要 `verified-clients-v1`。访客握手报告 Host 本机的 `share_permission` 和可用的方法，
+每个请求仍按当前主机时间与目标复查。权限修改会结束原有连接。见[分享](share.md)。
 
 - 官方账号的身份和已保存的 Host 记录跨大陆、海外入口共享。新登录的自动入口通过免登录的地区推荐选择，
   手动选择独立保存。单次浏览器登录绑定所选入口。已登录客户端切换官方入口时保留用户凭据并重新注册链路，
@@ -179,6 +188,8 @@
   （托管时 `relay_managed`/409，否则 `not_implemented`/410），stop 在自主发布的 daemon 上执行完整断开
   （[ADR-218](../decisions/clients/adr-218-hub-feature-negotiation.md)、
   [ADR-201](../decisions/daemon/adr-201-daemon-owned-publication.md)）。
+  客户端只提议 `relay.status.request`，`onlineServiceSync` 也只看它；daemon 为仍要求三者齐全的
+  已发布客户端保留 start/stop，计划在 0.4.0 移除全部退役的 Relay control 方法。
 
 ## 跨主机 peer 会话
 
@@ -197,7 +208,8 @@
 - 接受每个格式正确的 peer 会话，逐次调用时读取当前的 `mcp.enabled` 与 `mcp.acceptPeers` 决定是否执行（中心的发布可能滞后）。
   发布 `hub.peers.publish` 在每条新逻辑链路上重复（中心把新链路视为不接受），每次变化后重复，链路仍在而超时时重试。
 - 发现用 `hub.peers.list`，结果缓存 5 秒，没有按未知目标刷新；`hostId` 是 daemon 的 `serverId`。
-- `api` 只依赖 `model::peer::Peers` 端口，由 `relay` 实现、daemon 组装；`api` 不接触 Hub 帧。一次转发调用共用一个 55 秒期限，
+- `api` 只依赖 `model::peer::Peers` 端口，由 `relay` 实现、daemon 组装；`api` 不接触 Hub 帧。一次转发调用共用一个期限，
+  通常为 55 秒，`agent_wait` 长等待按 [MCP 入口的规则](#本地入口)延长。主机查询和路由也计入期限。
   请求发出后被放弃的调用以“结果未知”结束，从不重放。
 
 ## 授权与发布
@@ -228,12 +240,16 @@
   本地 token 与机器授权相互独立（[ADR-140](../decisions/daemon/adr-140-headless-local-api-token.md)，由
   [ADR-201](../decisions/daemon/adr-201-daemon-owned-publication.md) 推广到全部启动方式；
   [daemon 手册](../operations/daemon.md#启动与配置)）。
-- MCP 位于同一 TCP 监听的 `/mcp/agents`，为无状态 Streamable HTTP，HTTP 上限 65 秒。接受 daemon
-  token、Agent MCP 专用 token 或 Bot 作用域凭据；专用 token 只被 MCP 路由接受。`X-Ait-Agent-Id`
-  只是调用上下文，权限边界是作用域凭据（[ADR-148](../decisions/daemon/adr-148-daemon-mcp.md)、
+- MCP 位于同一 TCP 监听的 `/mcp/agents`，为无状态 Streamable HTTP。工具调用上限通常为 60 秒，HTTP 上限为 65 秒。
+  只有通过校验的 `agent_wait` 请求等待超过 45 秒时，跨主机转发、工具调用和 HTTP 的期限才各增加超出部分。
+  等待 10 分钟时，三者分别为 610、615、620 秒。读取请求体和配置仍共用原来的 65 秒期限。接受 daemon
+  token、每个会话一个的 Agent 令牌或 Bot 作用域凭据；后两者只被 MCP 路由接受，调用者 Agent 由凭据决定。
+  `X-Ait-Agent-Id` 只在 daemon token 下指明调用上下文，不是权限边界
+  （[ADR-148](../decisions/daemon/adr-148-daemon-mcp.md)、
   [ADR-202](../decisions/providers/adr-202-agent-mcp-injection.md)、
-  [ADR-215](../decisions/bot/adr-215-bot-permissions-and-scoped-mcp.md)、[MCP 手册](../operations/mcp.md)）。
-  第三类调用者是经 Hub peer 会话到达的同账号其他主机，只能调用带跨主机标记的 13 个工具，不经 HTTP 入口。
+  [ADR-215](../decisions/bot/adr-215-bot-permissions-and-scoped-mcp.md)、
+  [ADR-1080](../decisions/daemon/adr-1080-per-agent-mcp-tokens.md)、[MCP 手册](../operations/mcp.md)）。
+  另一类调用者是经 Hub peer 会话到达的同账号其他主机，只能调用带跨主机标记的 13 个工具，不经 HTTP 入口。
 - 浏览器工具按 Host 显式启用。daemon 从调用者 Agent 记录取得工作区，桌面窗口以来源 Host 和工作区限定标签。多窗口建标签需要明确选择；标签列举汇总已应答窗口并单列失败窗口，标签路由记录有上限，满时淘汰最久未确认的记录，详见 [ADR-335](../decisions/daemon/adr-335-agent-browser-tools.md)。
 - 可选 MCP Unix socket 只暴露 `/mcp/agents`，HTTP authority 固定为 `localhost`，鉴权与 TCP 的 MCP
   路由相同。父目录须为当前用户所有的 0700 非符号链接目录，socket 为 0600；只回收无监听者的旧
@@ -268,7 +284,9 @@
   摘要不冒充实时读数；仅在状态栏（桌面）或侧栏（紧凑布局）挂载且页面可见时刷新，主机离线时停刷。
   摘要和详情在桌面显示于内容区底部状态栏，详情向上展开；紧凑布局的摘要在侧栏底部按钮上方，详情为底部面板。每主机只保留一个监控请求，
   摘要与详情合并读取；业务订阅恢复完成后才启动监控。
-- 计数来自 daemon 所在 OS，容器不保证与配额一致；不枚举进程、不采集内存压力。
+- 计数来自 daemon 所在 OS，容器不保证与配额一致；不枚举进程。macOS 额外报告内核内存压力
+  `memoryPressurePercent`（`100 − kern.memorystatus_level`），客户端有该值时以「内存压力」取代占用率，
+  其他平台为 `null` 并保持占用率（[ADR-1112](../decisions/daemon/adr-1112-macos-memory-pressure.md)）。
   平台统计口径和权限、生命周期边界见 [ADR-247](../decisions/daemon/adr-247-host-resource-monitor.md)。
 
 ## 恢复与操作确认

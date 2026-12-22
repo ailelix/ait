@@ -143,12 +143,14 @@ async fn guest_downloads_name_their_visitor_and_accept_bridged_requests() {
     let visitor = model::share::Visitor {
         user_id: Uuid::new_v4(),
         display_name: None,
+        owner_id: None,
+        client: None,
         username: None,
         group_id: Some(Uuid::new_v4()),
         share_id: Uuid::new_v4(),
         resource_kind: model::share::ResourceKind::Node,
         resource_key: String::new(),
-        permission: "operate".to_owned(),
+        permission: model::share::ShareRole::Operate,
     };
     let user = visitor.user_id;
     let mut download = start(

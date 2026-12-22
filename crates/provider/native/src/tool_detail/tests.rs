@@ -76,6 +76,65 @@ fn native_shell_file_web_and_delegation_tools_get_typed_details() {
 }
 
 #[test]
+fn codex_web_search_lists_its_linked_results() {
+    let detail = codex(
+        &json!({"type":"webSearch","query":"rust serde","action":{"type":"search"},
+        "results":[
+            {"title":"Serde","url":"https://serde.rs","domain":"serde.rs","snippet":"A framework"},
+            {"title":"Duplicate","url":"https://serde.rs"},
+            {"title":"No link"},
+            {"title":"Script","url":"javascript:alert(1)"},
+            {"url":"http://docs.rs/serde"},
+            {"title":"  ","url":"https://crates.io/crates/serde"}
+        ]}),
+    );
+    assert_eq!(detail["query"], "rust serde");
+    assert_eq!(
+        detail["webResults"],
+        json!([
+            {"title":"Serde","url":"https://serde.rs"},
+            {"title":"http://docs.rs/serde","url":"http://docs.rs/serde"},
+            {"title":"https://crates.io/crates/serde","url":"https://crates.io/crates/serde"}
+        ])
+    );
+}
+
+#[test]
+fn codex_web_search_without_a_query_still_lists_its_results() {
+    let detail = codex(&json!({"type":"webSearch","action":{"type":"other"},
+        "results":[{"title":"Hit","url":"https://example.com/a"}]}));
+    assert_eq!(detail["type"], "search");
+    assert_eq!(
+        detail["webResults"],
+        json!([{"title":"Hit","url":"https://example.com/a"}])
+    );
+}
+
+#[test]
+fn codex_web_search_without_linked_results_has_no_result_list() {
+    for results in [json!(null), json!([]), json!([{"title":"No link"}])] {
+        let detail = codex(&json!({"type":"webSearch","query":"q","results":results}));
+        assert!(detail.get("webResults").is_none(), "{detail}");
+    }
+}
+
+#[test]
+fn codex_web_search_results_are_bounded() {
+    let hits: Vec<_> = (0..WEB_RESULTS + 5)
+        .map(|index| json!({"title":"t".repeat(WEB_RESULT_FIELD_BYTES * 2),"url":format!("https://e.com/{index}")}))
+        .chain([json!({"title":"long","url":format!("https://e.com/{}", "x".repeat(WEB_RESULT_FIELD_BYTES))})])
+        .collect();
+    let detail = codex(&json!({"type":"webSearch","query":"q","results":hits}));
+    let results = detail["webResults"].as_array().unwrap();
+    assert_eq!(results.len(), WEB_RESULTS);
+    assert!(
+        results
+            .iter()
+            .all(|hit| hit["title"].as_str().unwrap().len() <= WEB_RESULT_FIELD_BYTES)
+    );
+}
+
+#[test]
 fn codex_mcp_tool_projects_arguments_and_result_without_native_envelope() {
     let native = json!({"id":"call","type":"mcpToolCall","server":"cua_repl","tool":"js",
         "status":"inProgress","arguments":{"code":"await tab.goto('https://example.com')"},
@@ -97,6 +156,41 @@ fn codex_mcp_tool_projects_arguments_and_result_without_native_envelope() {
         json!({"message":"Access denied"})
     );
     assert_eq!(codex_error(&failed, false), Value::Null);
+}
+
+#[test]
+fn a_failed_command_reports_its_exit_code() {
+    let command = |exit: Value| {
+        json!({"type":"commandExecution","id":"call","command":"rg missing",
+            "status":"failed","exitCode":exit})
+    };
+    assert_eq!(
+        codex_error(&command(json!(1)), true),
+        "Command exited with code 1"
+    );
+    assert_eq!(codex_error(&command(json!(1)), false), Value::Null);
+    // A command that could not start, was declined or carries no code did not fail by exiting.
+    for exit in [json!(-1), json!(0), Value::Null] {
+        assert_eq!(codex_error(&command(exit), true), "Native tool failed");
+    }
+    let other = json!({"type":"fileChange","id":"call","status":"failed","exitCode":1});
+    assert_eq!(codex_error(&other, true), "Native tool failed");
+    let rows = codex_tools(&command(json!(2)), "failed");
+    assert_eq!(rows[0].1["error"], "Command exited with code 2");
+    assert_eq!(rows[0].1["detail"]["exitCode"], 2);
+}
+
+#[test]
+fn codex_sleep_items_become_duration_rows() {
+    let native = json!({"type":"sleep","id":"nap","durationMs":30_000});
+    let rows = codex_tools(&native, "running");
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].0, "nap");
+    assert_eq!(
+        rows[0].1,
+        json!({"type":"tool_call","callId":"nap","name":"sleep","status":"running",
+            "error":null,"detail":{"type":"plain_text","label":"30s","text":"Sleep for 30s"}})
+    );
 }
 
 #[test]

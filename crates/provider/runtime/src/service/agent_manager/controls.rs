@@ -5,6 +5,7 @@ use model::ErrorCode;
 use serde_json::{Value, json};
 
 use super::AgentManager;
+use crate::service::presets::Request;
 use crate::support::time::now_timestamp;
 use provider_core::ports::agent_session::{AgentSessionError, AgentSessionSpec, AgentTurnEvent};
 use provider_core::ports::controls::NativeSubagent;
@@ -137,6 +138,9 @@ impl AgentManager {
         }
         // This is authority of the live owner, never a persisted or catalog capability.
         if let Some(flags) = snapshot["capabilities"].as_object_mut() {
+            if record.internal || record.archived_at.is_some() {
+                flags.insert("supportsSteer".to_owned(), json!(false));
+            }
             if !record.internal
                 && record.archived_at.is_none()
                 && self.live.get(&record.id).is_some_and(|agent| {
@@ -162,6 +166,33 @@ impl AgentManager {
             },
             super::child_permissions::session_permissions
         ));
+    }
+
+    pub(crate) async fn model_connections(
+        &self,
+        provider: &str,
+        request: Value,
+    ) -> Result<Value, ErrorCode> {
+        let client = self
+            .clients
+            .get(provider)
+            .ok_or(ErrorCode::UnsupportedCapability)?;
+        let changes_catalog = matches!(
+            request["type"].as_str(),
+            Some("save" | "delete" | "refresh")
+        );
+        let connections = client
+            .model_connections(request)
+            .await
+            .map_err(|error| match error {
+                AgentSessionError::Rejected => ErrorCode::InvalidMessage,
+                AgentSessionError::Unavailable => ErrorCode::UnsupportedCapability,
+                _ => ErrorCode::AgentIo,
+            })?;
+        if changes_catalog {
+            self.catalog.connections_changed(provider);
+        }
+        Ok(json!({"provider":provider, "connections":connections}))
     }
 
     pub(crate) async fn diagnostic(&self, provider: &str) -> Result<Value, ErrorCode> {
@@ -192,7 +223,7 @@ impl AgentManager {
     /// Route one preset request to whichever store owns `provider`'s presets.
     pub(crate) async fn presets(
         &self,
-        method: &str,
+        request: Request,
         provider: &str,
         params: &Value,
     ) -> Result<Value, ErrorCode> {
@@ -209,13 +240,13 @@ impl AgentManager {
             .transpose()?;
         let scope = crate::service::provider_catalog::scope::key(requested_cwd)?;
         let cwd = crate::service::provider_catalog::scope::discovery_cwd(scope.as_deref())?;
-        match method {
-            "provider.presets.describe.request" => {
+        match request {
+            Request::Describe => {
                 crate::rpc::agent_execution::only(params, &["provider", "cwd"])?;
                 let descriptor = service.describe(&cwd, client).await;
                 Ok(json!({"provider":provider,"descriptor":descriptor}))
             }
-            "provider.presets.list.request" => {
+            Request::List => {
                 crate::rpc::agent_execution::only(params, &["provider", "cwd"])?;
                 // A store failure is reported beside the list, not as a bare protocol code, so
                 // the editor can show why a provider has no readable presets.
@@ -226,7 +257,7 @@ impl AgentManager {
                     }
                 }
             }
-            "provider.presets.save.request" => {
+            Request::Save => {
                 crate::rpc::agent_execution::only(
                     params,
                     &["provider", "cwd", "preset", "original"],
@@ -247,7 +278,7 @@ impl AgentManager {
                     }
                 }
             }
-            "provider.presets.delete.request" => {
+            Request::Delete => {
                 crate::rpc::agent_execution::only(params, &["provider", "cwd", "name"])?;
                 let name = params["name"].as_str().ok_or(ErrorCode::InvalidMessage)?;
                 match service.delete(provider, &cwd, client, name).await {
@@ -257,7 +288,6 @@ impl AgentManager {
                     }
                 }
             }
-            _ => Err(ErrorCode::MethodNotFound),
         }
     }
 

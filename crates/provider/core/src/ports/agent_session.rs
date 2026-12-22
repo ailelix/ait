@@ -379,6 +379,15 @@ pub trait AgentSession: Debug + Send + Sync {
         Err(AgentSessionError::Unavailable)
     }
 
+    /// Whether this session's current model takes pictures inline in a prompt.
+    ///
+    /// A caller that can name a picture another way, such as the Bot with a file path, asks
+    /// before sending so it need not rely on [`Self::start_input`] rejecting the whole input.
+    /// The default is `false`, matching the text-only [`Self::start_input`] default.
+    fn accepts_images(&self) -> bool {
+        false
+    }
+
     /// Submit one validated rich input, preserving attachment order and output constraints.
     /// # Errors
     /// Legacy implementations reject non-text input instead of silently dropping it.
@@ -444,6 +453,19 @@ pub trait AgentSession: Debug + Send + Sync {
 /// Factory and availability boundary for one independent provider adapter.
 #[async_trait::async_trait]
 pub trait AgentClient: Debug + Send + Sync {
+    /// Manage host-owned model connections. Requests may contain write-only credentials.
+    /// Return only public connection descriptors. Never forward the request to a session.
+    ///
+    /// # Errors
+    /// Returns unavailable for unsupported adapters, rejected for invalid settings,
+    /// or failed when the store or connection test fails.
+    async fn model_connections(
+        &self,
+        _request: serde_json::Value,
+    ) -> Result<Vec<serde_json::Value>, AgentSessionError> {
+        Err(AgentSessionError::Unavailable)
+    }
+
     /// Construct an isolated BTW runner without creating or resuming a main writer.
     ///
     /// `spec` supplies the selected model, sandbox policy and auxiliary directory.
@@ -458,6 +480,13 @@ pub trait AgentClient: Debug + Send + Sync {
 
     /// Whether this adapter accepts a session-private HTTP MCP connection.
     fn supports_agent_mcp(&self) -> bool {
+        false
+    }
+
+    /// Whether a resumed session can exclude every inherited MCP server.
+    ///
+    /// Shared Agent input requires this guarantee even when the adapter accepts a private MCP.
+    fn supports_mcp_isolation(&self) -> bool {
         false
     }
 
@@ -522,6 +551,11 @@ pub trait AgentClient: Debug + Send + Sync {
     ///
     /// Adapters that refuse a system prompt keep the default.
     fn supports_system_prompt(&self) -> bool {
+        false
+    }
+
+    /// Whether this adapter can resume directly and independently page its display history.
+    fn supports_history_pages(&self) -> bool {
         false
     }
 
@@ -869,6 +903,19 @@ pub trait AgentClient: Debug + Send + Sync {
         &self,
         _cwd: &str,
     ) -> Result<crate::protocol::provider::Details, AgentSessionError> {
+        Err(AgentSessionError::Unavailable)
+    }
+
+    /// Read the newest display window of `handle` in `cwd`, or continue with its private
+    /// `older` cursor. The read must not resume a writer or submit input.
+    /// # Errors
+    /// Returns unavailable, stale cursor, malformed history or transport errors.
+    async fn history_page(
+        &self,
+        _handle: &AgentPersistenceHandle,
+        _cwd: &str,
+        _older: Option<&str>,
+    ) -> Result<super::native_history::HistoryPage, AgentSessionError> {
         Err(AgentSessionError::Unavailable)
     }
 

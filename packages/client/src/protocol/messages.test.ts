@@ -259,6 +259,10 @@ describe("Ait host capabilities", () => {
       providerUsageLedger: false,
     });
   });
+  it("enables online-service sync with only the relay status method", () => {
+    expect(info(["relay.status.request"])?.features?.onlineServiceSync).toBe(true);
+    expect(info([])?.features?.onlineServiceSync).toBe(false);
+  });
   it("enables cached timeline reads only with the versioned feature and timeline method", () => {
     for (const supported of [false, true]) {
       for (const implemented of [false, true]) {
@@ -336,6 +340,16 @@ describe("Ait host capabilities", () => {
     expect(read([], ["workspace.create.request"])).toBe(false);
     expect(read(["workspace-sandbox-v1"], ["workspace.create.request"])).toBe(false);
     expect(read(["workspace-readonly-v1"], [])).toBe(false);
+  });
+  it("offers super workspaces only when the host advertises them", () => {
+    const read = (features: string[], methods: string[]) =>
+      parseServerInfoStatusPayload(
+        object(object(serverInfo({ server_id: "ait", features }, new Set(methods))).payload),
+      )?.features?.workspaceSuper;
+    expect(read(["workspace-super-v1"], ["workspace.create.request"])).toBe(true);
+    expect(read([], ["workspace.create.request"])).toBe(false);
+    expect(read(["workspace-sandbox-v1"], ["workspace.create.request"])).toBe(false);
+    expect(read(["workspace-super-v1"], [])).toBe(false);
   });
   it("offers the all-changes comparison only when the host advertises it", () => {
     const read = (features: string[], methods: string[]) =>
@@ -417,6 +431,10 @@ describe("Ait host capabilities", () => {
         parseServerInfoStatusPayload(object(object(info).payload))?.features?.workspaceTargetRead,
       ).toBe(supported);
     }
+  });
+  it("only advertises PR updates for a host supporting guarded mutations", () => {
+    expect(info(["checkout.pr.update.request"])?.features?.checkoutPrUpdate).toBe(true);
+    expect(info(["checkout.pr.merge.request"])?.features?.checkoutPrUpdate).toBe(false);
   });
   it("enables rebase only when the host implements the method", () => {
     for (const supported of [false, true]) {
@@ -507,6 +525,21 @@ describe("Ait host capabilities", () => {
       importSessionSearch: false,
     });
   });
+  it("negotiates model connections separately from provider configuration", () => {
+    const method = "provider.connection.request";
+    expect(info([])?.features?.providerConnections).toBe(false);
+    expect(info([method])?.features).toMatchObject({
+      providerConnections: true,
+      providerConfiguration: false,
+    });
+    for (const scope of ["workspace", "project", "node"] as const) {
+      const status = serverInfo({ server_id: "shared-host" }, new Set([method]), scope);
+      expect(
+        parseServerInfoStatusPayload(object(status).payload)?.features?.providerConnections,
+      ).toBe(scope === "node");
+    }
+  });
+
   it("exposes preset management only with every required provider method", () => {
     const methods = [
       "provider.presets.describe.request",
@@ -653,6 +686,40 @@ it("turns a notepad result into the response the client validates", () => {
   const message = responseMessage("workspace.notepad.get.response", "r1", result, request);
   expect(message).toEqual({
     type: "workspace.notepad.get.response",
+    payload: { ...result, requestId: "r1" },
+  });
+  expect(validateWSOutboundMessage({ type: "session", message }).success).toBe(true);
+});
+
+it("advertises workspace storage to whole-host operators of a daemon that declares both methods", () => {
+  const methods = ["workspace.storage.get.request", "workspace.storage.scan.request"];
+  expect(info(methods.slice(0, 1))?.features?.workspaceStorage).toBe(false);
+  expect(info(methods)?.features?.workspaceStorage).toBe(true);
+  // A scoped guest would learn the path and size of every Workspace on the host.
+  const guest = serverInfo({ server_id: "ait" }, new Set(methods), "project");
+  expect(object(object(guest).payload).features).toMatchObject({ workspaceStorage: false });
+});
+
+it("turns a storage result into the response the client validates", () => {
+  const result = {
+    state: "scanning",
+    startedAt: "2026-12-22T10:00:00.000Z",
+    completedAt: null,
+    entries: [
+      {
+        workspaceId: "wks_1",
+        path: "/home/me/.ait/worktrees/abc/blue-fox",
+        reclaimPath: "/home/me/.ait/worktrees/abc/blue-fox",
+        status: "pending",
+        bytes: null,
+        truncated: false,
+      },
+    ],
+  };
+  const request = { type: "workspace.storage.scan.request", requestId: "r1" };
+  const message = responseMessage("workspace.storage.scan.response", "r1", result, request);
+  expect(message).toEqual({
+    type: "workspace.storage.scan.response",
     payload: { ...result, requestId: "r1" },
   });
   expect(validateWSOutboundMessage({ type: "session", message }).success).toBe(true);

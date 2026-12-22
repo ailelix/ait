@@ -4,6 +4,7 @@ import {
   BotPermissionsSchema,
   BotExecutionSchema,
   BotChannelSchema,
+  BotChannelAccessSchema,
   BotChannelConfigSchema,
   GithubRepositoryBindingSchema,
   BotChatSchema,
@@ -14,6 +15,7 @@ import {
   BotTicketSchema,
   BotTicketSummarySchema,
   BotTicketUserStatusSchema,
+  MAX_BOT_INPUT_IMAGES,
 } from "./types.js";
 
 const WorkspaceIdSchema = z.string().trim().min(1);
@@ -115,6 +117,7 @@ export const BOT_REQUEST_SCHEMAS = [
     channelId: z.guid(),
     config: BotChannelConfigSchema,
     enabled: z.boolean().optional(),
+    access: BotChannelAccessSchema.optional(),
   }),
   z.strictObject({
     type: z.literal("bot.channel.update.request"),
@@ -123,6 +126,7 @@ export const BOT_REQUEST_SCHEMAS = [
     channelId: z.guid(),
     config: BotChannelConfigSchema.optional(),
     enabled: z.boolean(),
+    access: BotChannelAccessSchema.optional(),
   }),
   z.strictObject({
     type: z.literal("bot.channel.delete.request"),
@@ -237,6 +241,7 @@ export const BOT_REQUEST_SCHEMAS = [
     channelId: z.guid(),
     config: BotChannelConfigSchema,
     enabled: z.boolean().optional(),
+    access: BotChannelAccessSchema.optional(),
   }),
   z.strictObject({
     type: z.literal("bot.channel.github.configure.request"),
@@ -329,14 +334,24 @@ export const BOT_REQUEST_SCHEMAS = [
     workspaceId: WorkspaceIdSchema,
     conversationId: z.guid(),
   }),
-  z.strictObject({
-    type: z.literal("bot.message.send.request"),
-    requestId: z.string(),
-    workspaceId: WorkspaceIdSchema,
-    conversationId: z.guid(),
-    messageId: z.string().min(1),
-    text: z.string().min(1),
-  }),
+  z
+    .strictObject({
+      type: z.literal("bot.message.send.request"),
+      requestId: z.string(),
+      workspaceId: WorkspaceIdSchema,
+      conversationId: z.guid(),
+      messageId: z.string().min(1),
+      text: z.string(),
+      // Sent only to hosts with `workspace-bot-images-v1`; older ones reject the field.
+      images: z
+        .array(z.object({ data: z.string().min(1), mimeType: z.string() }))
+        .max(MAX_BOT_INPUT_IMAGES)
+        .optional(),
+    })
+    .refine((request) => request.text.length > 0 || Boolean(request.images?.length), {
+      path: ["text"],
+      message: "Text is required without pictures",
+    }),
   z.strictObject({
     type: z.literal("bot.history.get.request"),
     requestId: z.string(),

@@ -65,6 +65,7 @@ async fn owner_sessions_speak_the_business_protocol_in_both_connection_modes() {
         send(&connection, &hello(&json!(["connection.ping"]), single)).await;
         let info = receive(&mut connection).await;
         assert_eq!(info["type"], "server_info");
+        assert!(info.get("share_permission").is_none());
         assert!(
             info["info"]["features"]
                 .as_array()
@@ -80,6 +81,40 @@ async fn owner_sessions_speak_the_business_protocol_in_both_connection_modes() {
         } = connection;
         drop(sender);
         assert!(closed(&mut receiver).await, "closing the session ends it");
+    }
+}
+
+#[tokio::test]
+async fn guest_hello_uses_the_hosts_grant_in_both_connection_modes() {
+    let fixture = Workspaces::new(address());
+    let bridge = InProcess::new(&fixture.api.shared);
+    let visitor = fixture.accept_share().await;
+    for permission in [
+        json!("viewer"),
+        json!("submitter"),
+        json!("collaborator"),
+        json!("operate"),
+        json!({"custom": {
+            "files": "view", "download": false, "agents": "own", "control": "disabled",
+            "create": true, "approve": false, "terminal": "disabled", "git": "local"
+        }}),
+    ] {
+        let setting = json!({
+            "resourceKind":"workspace", "resourceKey":fixture.shared, "groupId":fixture.group,
+            "permission":permission, "audience":"group"
+        });
+        fixture
+            .api
+            .shared
+            .shares
+            .set(serde_json::from_value(setting).unwrap())
+            .await
+            .unwrap();
+        for single in [false, true] {
+            let mut guest = bridge.connect(Admission::Guest(&visitor)).await.unwrap();
+            send(&guest, &hello(&json!(["connection.ping"]), single)).await;
+            assert_eq!(receive(&mut guest).await["share_permission"], permission);
+        }
     }
 }
 
@@ -138,7 +173,8 @@ async fn guest_sessions_are_confined_and_end_when_their_share_is_revoked() {
         json!({"cwd":fixture.shared_path(),"mode":"list"}),
     )
     .await;
-    assert_eq!(inside["code"], "not_implemented");
+    // The guest reaches the shared path and lists it.
+    assert_eq!(inside["result"]["mode"], "list", "{inside}");
     let ping = request(&mut guest, "connection.ping", json!({"nonce":"g"})).await;
     assert_eq!(ping["result"]["nonce"], "g");
 
@@ -255,8 +291,8 @@ async fn with_bot(online_center: bool) -> (tempfile::TempDir, crate::Api, ::bot:
         "instance".into(),
         crate::test_support::TOKEN.into(),
         crate::Services {
-            bot: Some(bots.clone()),
-            ..crate::Services::default()
+            bot: bots.clone(),
+            ..crate::testing::services(&root.path().join("services"))
         },
     )
     .expect("api");
@@ -377,10 +413,7 @@ async fn automation_sessions_post_into_the_webhook_channel_and_poll_its_replies(
     use crate::test_support::bots::WORKSPACE;
     let (_root, api, bots) = with_bot(true).await;
     let (mut connection, channel, _bridge) = center(&api, &bots).await;
-    assert_eq!(
-        api.webhook_bots().expect("Bot service").borrow()[0].workspace_id,
-        WORKSPACE
-    );
+    assert_eq!(api.webhook_bots().borrow()[0].workspace_id, WORKSPACE);
     let accepted = request(
         &mut connection,
         "bot.webhook.message.send.request",
@@ -480,7 +513,7 @@ async fn automation_sessions_reach_nothing_else_and_end_when_the_webhook_channel
         closed(&mut receiver).await,
         "disabling the last Webhook channel ends its sessions"
     );
-    assert!(api.webhook_bots().expect("Bot service").borrow().is_empty());
+    assert!(api.webhook_bots().borrow().is_empty());
 }
 
 #[tokio::test]

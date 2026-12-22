@@ -32,8 +32,8 @@ async fn full_business_queues_do_not_reject_cleanup_or_block_ping() {
     let context = WorkerContext {
         state,
         outbound: &outbound,
-        peer: Peer {
-            capabilities: &capabilities,
+        peer: &Peer {
+            capabilities,
             guest: None,
             automation: false,
         },
@@ -192,4 +192,43 @@ fn worker_lanes_keep_streams_and_subscriptions_with_their_connection_owner() {
     assert_eq!(lane(&Incoming::Binary(vec![0x01])), 1);
     assert_eq!(lane(&Incoming::Binary(vec![0x10])), 2);
     assert_eq!(lane(&Incoming::Binary(Vec::new())), 2);
+}
+
+#[tokio::test]
+async fn guest_fast_paths_apply_the_same_policy_as_worker_requests() {
+    let fixture = crate::test_support::Workspaces::new(crate::test_support::address());
+    let state = &fixture.api.shared;
+    let visitor = fixture.accept_share().await;
+    state
+        .shares
+        .set_rules(vec![authz::Rule {
+            subject: authz::Subject::Everyone,
+            operation: authz::Operation::Read,
+            share_id: None,
+            when: authz::When::Always,
+            allow: false,
+        }])
+        .await
+        .unwrap();
+    let session = crate::guest::admit_visitor(state, &visitor).await.unwrap();
+    let capabilities = vec![
+        "subscription.release.request".to_owned(),
+        "connection.ping".to_owned(),
+    ];
+    let (outbound, _receiver) = Outbound::new();
+    let context = WorkerContext {
+        state,
+        outbound: &outbound,
+        peer: &Peer {
+            capabilities,
+            guest: Some(&session),
+            automation: false,
+        },
+        cancel: &CancellationToken::new(),
+    };
+    assert_eq!(validate_request("connection.ping", &context), Ok(()));
+    assert_eq!(
+        validate_request("subscription.release.request", &context),
+        Err(ErrorCode::Forbidden)
+    );
 }

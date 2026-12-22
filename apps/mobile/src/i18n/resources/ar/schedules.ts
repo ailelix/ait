@@ -4,6 +4,8 @@ import { schedules as enSchedules } from "../en/schedules";
 import { scheduleTemplatePrompts } from "./schedule-template-prompts";
 
 export const schedules = {
+  openInWorkspace: "عرض في مساحة العمل",
+  openTargetSession: "فتح الجلسة المستهدفة",
   pageDescription: "شغّل الوكلاء تلقائيًا وفق جدول زمني.",
   activeToggle: "نشط: {{title}}",
   templates: {
@@ -100,6 +102,10 @@ export const schedules = {
     },
   },
   history: "سجل التشغيل",
+  runDetails: {
+    duration: "المدة: {{duration}}",
+    scheduledFor: "الموعد المجدول: {{time}}",
+  },
   noRuns: "لم يُشغَّل هذا الجدول بعد.",
   back: "العودة إلى الجدول",
   running: "قيد التشغيل",
@@ -203,7 +209,8 @@ export const schedules = {
     noWorkspaces: "لم يتم العثور على مساحات عمل نشطة",
     workspaceHint: "تعمل المهمة وكل وكلائها في مساحة العمل هذه.",
     executionAgent: "الوكيل المنفّذ",
-    newAgent: "وكيل جديد لكل تشغيل",
+    newAgent: "وكيل جديد",
+    tempAgent: "وكيل مؤقت",
     searchAgents: "البحث عن الوكلاء...",
     noMatchingAgents: "لا يوجد وكلاء مطابقون",
     executionAgentHint: "اختر وكيلًا غير مؤرشف في مساحة العمل هذه أو أنشئ وكيلًا جديدًا لكل تشغيل.",

@@ -3,43 +3,79 @@ import { bots as enBots } from "../en/bots";
 export const bots = {
   modeCapWarning:
     "エージェントがコマンドを実行できるモードでは、このコンピューターの Ait 認証情報を読み取り、Bot の Ait 制限を回避することもできます。エージェントに無人で任せてよい作業にのみ許可してください。",
-  commandReachWarning:
-    "Bot は、あなたが起動したものを含め、このワークスペース内のすべてのエージェントにプロンプトを送信し、設定を変更できます。これらのエージェントは各自の権限を保持するため、Bot のプロンプトは Bot 自身の制限を超える機能に及ぶ可能性があります。",
   terminalsWarning:
     "ターミナルはこのコンピューター上でコマンドを実行するため、その Ait 認証情報を読み取り、Bot の Ait 制限を回避できます。エージェントに無人で任せてよい作業にのみ有効にしてください。",
-  noteInstructionsInInput:
-    "このプロバイダーは更新可能なシステムプロンプトに対応していないため、Bot の組み込み指示とメモリは会話の入力に付加されます。",
-  noteNoReadOnlyMode:
-    "このプロバイダーには読み取り専用モードがないため、Bot はデフォルトモードで実行されます。承認が必要な書き込みは自動的に拒否されますが、プロバイダーが承認なしで許可する操作はブロックされず、このコンピューターの Ait 認証情報の読み取りや Bot の Ait 制限の回避も含まれます。",
-  noteToolsNeedApproval:
-    "このプロバイダーは Ait ツールを事前承認できないため、承認が必要な Ait ツール呼び出しは自動的に拒否されます。Bot は会話のみ可能で、エージェントの起動や管理ができない場合があります。",
   noteNoAitTools: "このプロバイダーは Ait ツール接続に対応していないため、Bot は会話のみ可能です。",
   permissions: "権限",
   permissionsHint: "権限の変更は Bot の次のターンから反映されます。",
-  groupObserve: "監視（常に有効）：エージェント、アクティビティ、プロバイダーの表示",
-  groupAgents: "エージェント：エージェントの作成、プロンプト送信、設定変更",
-  groupCreateAgents: "エージェントの作成：タスク用に新しいエージェントを起動",
-  groupManageAgents: "エージェントの管理：プロンプト送信と設定変更",
-  groupCreateWorkspaces: "ワークスペースの作成：このプロジェクトに新しい worktree ワークスペース",
-  createWorkspacesHint:
-    "Bot は別の作業や並行作業に専用のブランチとチェックアウトを用意し、そこでエージェントを起動できます。他のプロジェクトにはワークスペースを作成できません。",
+  groupObserve: "Agent・スケジュール・プロバイダーの閲覧とメモ帳の編集",
+  sectionAutomation: "ワークスペースと自動化",
+  modeCap: "Bot が起動できる Agent",
+  agentEmpty:
+    "リストは空です。Bot が Agent を起動できるようにするにはセッション設定を追加してください。",
+  agentAdd: "Agent を追加",
+  agentEdit: "編集",
+  agentRemove: "削除",
+  agentDuplicate: "同じ設定がすでにあります。",
+  agentUnavailable: "モデルまたは権限モードが利用できません。",
+  agentUpgrade: "Agent を個別に設定するには Host を更新してください。",
+  agentLegacy:
+    "従来の権限では以下のプロバイダーの全モデルを利用できます。最初の設定を追加すると、以下の権限はすべて置き換わります。",
+  agentClearLegacy: "従来の権限をクリア",
+  modeNotAllowed: "使わない",
+  levelTitle: "Bot にできること",
+  level: {
+    observe: "閲覧のみ",
+    assistant: "アシスタント",
+    manager: "マネージャー",
+    custom: "カスタム",
+  },
+  levelSummary: {
+    observe: "Agent やスケジュールの状況に答えるだけで、何も変更しません。",
+    assistant:
+      "Agent の起動と停止、自分が起動した Agent への指示、スケジュール管理ができます。ワークツリー作成、スクリプト、ターミナルは使えません。",
+    manager:
+      "さらにあなたが起動した Agent への指示、このプロジェクトでのワークツリー作成、ワークスペーススクリプトの実行ができます。ターミナルはオフのままです。",
+    custom: "下で項目ごとに選びます。",
+  },
+  channelAccess: {
+    title: "権限",
+    option: {
+      same: "Ait と同じ",
+      observe: "閲覧のみ",
+      chat: "会話のみ",
+    },
+    summary: {
+      same: "このアカウントにメッセージできる人は、Ait で Bot に許可されたすべてを使えます。",
+      observe:
+        "エージェント、スケジュール、チケットの状況を尋ねられますが、Bot は何も変更しません。",
+      chat: "Bot と会話できるだけで、Ait のツールは使いません。",
+    },
+  },
+  manageScope: {
+    off: "オフ",
+    bot: "Bot が起動した Agent のみ",
+    all: "すべての Agent",
+  },
+  alwaysAllowed: "常に許可",
+  highRisk: "高リスク",
+  commandRiskHint:
+    "このコンピューターでコマンドを実行するため、Ait の認証情報を読み取り Bot の制限を回避できます。",
+  commandReachHint: "あなたが起動した Agent にも及びます。それらは各自の権限を保ちます。",
+  unattendedModeHint: "確認なしでコマンドを実行するため、Agent が Bot の制限を回避できます。",
+  agentModeFor: "{{provider}} Agent のモード",
+  providerUnavailableHint: "利用できません。「使わない」を選ぶと削除されます。",
+  noProviders: "利用可能なプロバイダーがまだありません。",
+  groupAgents: "Agent の作成、指示、設定",
+  groupCreateAgents: "Agent の作成",
+  groupManageAgents: "Agent への指示と設定変更",
+  groupCreateWorkspaces: "このプロジェクト内での作業ツリー作成",
   sectionAgents: "エージェント",
-  sectionWorkspaces: "ワークスペース",
-  sectionAutomation: "自動化",
-  groupStop: "停止：エージェントのキャンセルと停止",
-  groupSchedules: "スケジュール：スケジュールの作成と管理",
-  groupScripts: "スクリプト：ワークスペースのスクリプトの実行",
-  groupTerminals: "ターミナル：ターミナルの作成と入力",
-  permissionRiskHint: "コマンドを実行できます。",
-  modeCap: "デフォルトのエージェントモード",
-  modeNotAllowed: "許可しない",
-  modeCapHint:
-    "Bot が各プロバイダーで起動するエージェントのモードを選択します。Bot はこのモードしか使用できません。プロバイダーを使わせない場合は「許可しない」を選択してください。",
-  providerUnavailable: "{{provider}}（利用不可）",
-  readOnlyHint:
-    "Bot はプロバイダーが提供する最も厳格なモードで実行され（Claude ではデフォルトモードで、あなた自身の許可ルールは引き続き適用されます）、変更は Bot が起動するエージェントに任せます。",
+  groupStop: "Agent のキャンセルと停止",
+  groupSchedules: "スケジュールの作成と管理",
+  groupScripts: "ワークスペースのスクリプト実行",
+  groupTerminals: "端末の作成と入力",
   title: "Bot",
-  chat: "チャット",
   settings: "設定",
   provider: "プロバイダー",
   model: "モデル",
@@ -47,8 +83,7 @@ export const bots = {
   thinking: "推論",
   defaultOption: "プロバイダーのデフォルト",
   save: "保存",
-  setupTitle: "ワークスペース Bot を設定",
-  setupHint: "Bot はこのワークスペースを管理し、このタブを閉じても動作し続けます。",
+  enable: "Bot を有効にする",
   setup: "Bot を設定",
   clearMemory: "保存済みのメモリを消去",
   notConfigured:
@@ -62,8 +97,6 @@ export const bots = {
   conversation: "会話",
   conversationOwner: "Ait（あなた）",
   conversationOtherChannel: "その他のチャネル",
-  conversationReadOnly:
-    "閲覧のみ：この会話は {{channel}} で行われています。ここでメッセージを送れるのは Ait の会話だけです。",
   session: "Bot セッション",
   reset: "Reset conversation",
   resetSharedConfirm:
@@ -72,21 +105,23 @@ export const bots = {
     "Reset this conversation? Existing messages will be kept and the latest Bot settings will take effect.",
   configurationHint: "Model changes take effect after you reset the Bot conversation.",
   memory: "メモリ",
-  memoryHint: "PR タイトルの言語や返信スタイルなど、Bot が返信のたびに読み込む設定です。",
   saveMemory: "メモリを保存",
   memoryConflict: "メモリが別の場所で変更されました。再読み込みしてから保存してください。",
   resumeToEdit: "変更するには Bot を再開してください。",
   reload: "再読み込み",
-  pause: "一時停止",
   remove: "Bot を削除",
   removeConfirm:
     "この Bot を削除しますか？会話履歴は表示されなくなり、メモリは保持され、Telegram と Feishu の接続は切断されます。",
   paused: "一時停止中",
-  resume: "再開",
   directoryMissing:
     "ワークスペースのディレクトリが見つからないため、Bot は一時停止中です。ディレクトリを復元してから再開してください。",
   requestFailed: "リクエストに失敗しました",
   tooLong: "メッセージは 16 KiB 以内にしてください。",
+  tooManyPictures:
+    "1 件のメッセージに添付できる画像は 8 枚までです。減らしてから送信し直してください。",
+  picturesTooLarge:
+    "画像は 1 枚あたり 10 MiB・8,000 万画素、合計 40 MiB 以内にしてください。小さい画像にするか、枚数を減らしてください。",
+  picturesOnly: "Bot が受け取れるのは画像だけです。",
   memoryTooLong: "メモリは 32 KiB 以内にしてください。",
   channels: "チャンネル",
   githubChannel: enBots.githubChannel,
@@ -105,7 +140,6 @@ export const bots = {
   receptionMentions: "Mentions only",
   receptionAll: "All messages",
   receptionDirect: "On",
-  chatDisabledHint: "Messages from this chat are ignored.",
   chatReception: "Chat reception",
   chatReceptionHint:
     "Each chat has its own reception settings. Chats connected to this Bot share its conversation.",
@@ -114,7 +148,6 @@ export const bots = {
   directChat: "Direct message",
   listenAllPermissions:
     "Requires {{platform}} permission to receive group messages from users and bots.",
-  mentionsOnly: "Only messages that mention the Bot are processed.",
   noReplyNeeded: "No reply needed.",
   channelEnabled: "有効",
   channelConnected: "接続済み",
@@ -263,7 +296,7 @@ export const bots = {
     wakeScopeOwn: "自分の作業のみ（既定）",
     wakeScopeAll: "このワークスペースのすべて",
     wakeScopeHint:
-      "自分の作業とは、Bot が開始したエージェントとスケジュールです。すべてを選ぶと、このワークスペースのほかのエージェント、スケジュール、ターミナルのイベントでも Bot のターンが始まり、モデルの呼び出しが増えます。",
+      "既定では Bot の Agent とスケジュールのみが対象です。全通知を選ぶとモデル利用が増えます。",
     recent: "最近の通知",
     empty: "まだ通知はありません。",
     state: {
@@ -390,11 +423,13 @@ export const bots = {
     cancelled: "キャンセル済み",
   },
   directory: {
+    openChat: "Bot チャットを開く",
+    openSettings: "Bot 設定",
     pageDescription:
       "チャットのメッセージをエージェントに任せます。Bot はそれぞれ 1 つのワークスペースに属し、1 つのモデルを使います。",
     title: "Bot",
     empty: "Bot はまだありません",
-    emptyDescription: "ワークスペースを開き、Bot タブを追加して設定します。",
+    emptyDescription: "ワークスペース設定で Bot を有効にしてください。",
     active: "有効",
     directoryMissing: "ディレクトリがありません",
     open: "{{workspace}} の Bot を開く",

@@ -14,7 +14,6 @@ export const statusBar = {
       sync: "先行と遅れ",
       diff: "変更行数",
       pr: "プルリクエスト",
-      sessionCost: "セッション費用",
       tasks: "タスク",
       appVersion: "アプリのバージョン",
     },
@@ -32,6 +31,7 @@ export const statusBar = {
   },
   memory: {
     headline: "メモリ使用量 {{value}}",
+    pressureHeadline: "メモリプレッシャー {{value}}",
   },
   disk: {
     headline: "システムディスク使用量 {{value}}",

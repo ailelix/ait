@@ -26,6 +26,7 @@ const h = vi.hoisted(() => ({
   directory: "/repo" as string | null,
   workspace: null as unknown,
   terminalPane: null as unknown,
+  sharePermission: undefined as "viewer" | "collaborator" | undefined,
   openCompactFileExplorer: null as unknown as (input: unknown) => void,
 }));
 
@@ -44,6 +45,7 @@ vi.mock("@/runtime/host-runtime", () => ({
           center: "https://center.test",
           shareId: "s",
           shareResourceKind: "workspace",
+          sharePermission: h.sharePermission,
         },
       ],
     },
@@ -111,6 +113,7 @@ beforeEach(() => {
   h.directory = "/repo";
   h.workspace = { workspaceDirectory: "/repo", projectKind: "git" };
   h.terminalPane = null;
+  h.sharePermission = undefined;
   h.openCompactFileExplorer = vi.fn();
   latest = null;
   listTerminals = vi.fn(async () => ({ terminals: [] }));
@@ -202,20 +205,26 @@ describe("terminal tab descriptor", () => {
 
 describe("TerminalPanel", () => {
   it.each([
-    ["s", "alice", false],
-    ["s", "bob", true],
-    ["other", "alice", true],
+    ["s", "alice", "collaborator", false],
+    ["s", "alice", "viewer", true],
+    ["s", "alice", undefined, true],
+    ["s", "bob", "collaborator", true],
+    ["other", "alice", "collaborator", true],
   ] as const)(
-    "checks the active share and creator for %s / %s",
-    async (shareId, userId, readOnly) => {
+    "checks the active share, creator and Host grant for %s / %s / %s",
+    async (shareId, userId, permission, readOnly) => {
+      h.sharePermission = permission;
       const serverId = "shared:s";
       h.pane = { ...(h.pane as object), serverId };
       listTerminals.mockResolvedValue({
         terminals: [{ id: "terminal-1", name: "shell", createdBy: { userId, shareId } }],
       });
-      useSessionStore
-        .getState()
-        .initializeSession(serverId, { listTerminals } as unknown as DaemonClient);
+      useSessionStore.getState().initializeSession(serverId, {
+        listTerminals,
+        getLastServerInfoMessage: () => ({
+          shareCapabilities: { terminalInput: permission === "collaborator" },
+        }),
+      } as unknown as DaemonClient);
       render(
         <>
           <Probe serverId={serverId} />

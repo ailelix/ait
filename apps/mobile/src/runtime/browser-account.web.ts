@@ -1,8 +1,10 @@
 import {
   AccountSessionManager,
+  oidcLogin,
   type AccountSnapshot,
   type SavedAccount,
 } from "@ait/client/internal/account-session";
+import { browserDeviceSigner } from "./device-key.web";
 import { acquireBrowserInstallation } from "./browser-installation";
 import appPackage from "../../package.json";
 import { HubLink } from "@ait/client/internal/hub";
@@ -26,14 +28,25 @@ function read(storage: Storage, key: string): string | null {
   }
 }
 
+/** Only renewals of this tab's login can replace its bearer. Prefer storage on ties. */
+function latestToken(token: string, stored: string | null): string | undefined {
+  if (!stored) return;
+  if (stored === token) return token;
+  const current = oidcLogin(token);
+  const other = oidcLogin(stored);
+  if (!current || !other || current.session !== other.session || current.subject !== other.subject)
+    return;
+  return current.expiresAt > other.expiresAt ? token : stored;
+}
+
 /** Same-origin console owns sign-in; credentials never travel in a URL or postMessage. */
 async function createAccount(): Promise<AccountSessionManager> {
   const center = `${window.location.origin}/api`;
-  const lease = await acquireBrowserInstallation();
+  let lease = await acquireBrowserInstallation();
   try {
     const { installationId } = lease;
-    const NODE_KEY = `ait.browser.node-session.${installationId}`;
-    const token = read(window.localStorage, TOKEN_KEY);
+    const nodeKey = () => `ait.browser.node-session.${lease.installationId}`;
+    let token = read(window.localStorage, TOKEN_KEY);
     class BrowserAccount extends AccountSessionManager {
       override snapshot(): AccountSnapshot {
         return { ...super.snapshot(), center };
@@ -44,13 +57,22 @@ async function createAccount(): Promise<AccountSessionManager> {
         window.location.assign("/login?client=1");
         return this.snapshot();
       }
+      protected override async expireLogin(): Promise<void> {
+        // A sleeping tab may wake before another tab's storage event arrives.
+        const rejected = token;
+        if (syncToken() && token !== rejected) return;
+        await super.expireLogin();
+      }
       override async logout(): Promise<void> {
+        syncToken();
         await super.logout();
         hub?.stop();
-        if (token) {
+        const bearer = token;
+        token = null;
+        if (bearer) {
           await fetch(`${center}/v1/auth/logout`, {
             method: "POST",
-            headers: { Authorization: `Bearer ${token}` },
+            headers: { Authorization: `Bearer ${bearer}` },
             credentials: "omit",
             // The website gate navigates away as soon as logout is published.
             keepalive: true,
@@ -61,6 +83,15 @@ async function createAccount(): Promise<AccountSessionManager> {
     }
     const manager = new BrowserAccount({
       installationId,
+      deviceSigner: browserDeviceSigner(installationId),
+      replaceDevice: async (id) => {
+        const signer = browserDeviceSigner(id);
+        if (!signer) throw new Error("Device signing is unavailable.");
+        const previous = lease;
+        lease = await acquireBrowserInstallation({ previous: previous.installationId, next: id });
+        previous.release();
+        return signer;
+      },
       deviceName: "AIT Web",
       platform: "web",
       randomUUID: () => crypto.randomUUID(),
@@ -68,11 +99,16 @@ async function createAccount(): Promise<AccountSessionManager> {
       // Same-origin page; a popup opened after the confirmation dialog would be blocked.
       openUrl: async (url) => window.location.assign(url),
       save: async (account) => {
+        if (account) {
+          token = account.token;
+          if (!syncToken(true)) return;
+        }
         try {
-          if (account?.nodeSessionId) localStorage.setItem(NODE_KEY, account.nodeSessionId);
+          if (account?.nodeSessionId) localStorage.setItem(nodeKey(), account.nodeSessionId);
           if (!account) {
-            localStorage.removeItem(NODE_KEY);
-            if (read(localStorage, TOKEN_KEY) === token) localStorage.removeItem(TOKEN_KEY);
+            localStorage.removeItem(nodeKey());
+            if (token && read(localStorage, TOKEN_KEY) === token)
+              localStorage.removeItem(TOKEN_KEY);
           }
         } catch {
           // An active in-memory session remains usable when storage becomes unavailable.
@@ -87,27 +123,60 @@ async function createAccount(): Promise<AccountSessionManager> {
         for (const close of Array.from(transports)) close();
       },
     });
+    // A renewal and another tab's storage event can arrive in either order.
+    function syncToken(persist = false): boolean {
+      let stored: string | null;
+      try {
+        stored = localStorage.getItem(TOKEN_KEY);
+      } catch (error) {
+        if (persist) throw error;
+        return true;
+      }
+      if (stored === token) return true;
+      if (!token || !stored) return false;
+      const latest = latestToken(token, stored);
+      if (!latest) return false;
+      if (latest === stored) {
+        if (!manager.adoptRenewedToken(stored)) return false;
+        token = stored;
+      } else {
+        try {
+          localStorage.setItem(TOKEN_KEY, token);
+        } catch (error) {
+          if (persist) throw error;
+        }
+      }
+      return true;
+    }
     hub = new HubLink({
       ticket: () => manager.openHubTicket(),
       webSocketFactory: defaultWebSocketFactory,
       authentication: "subprotocol",
     });
     manager.attachHub(hub);
-    if (token) {
+    while (token) {
       const response = await fetch(`${center}/v1/me`, {
         headers: { Authorization: `Bearer ${token}` },
         credentials: "omit",
         cache: "no-store",
         signal: AbortSignal.timeout(20_000),
       });
-      if (read(localStorage, TOKEN_KEY) !== token)
-        throw new Error("The account changed. Reload the page.");
+      const stored = read(localStorage, TOKEN_KEY);
+      if (stored !== token) {
+        if (!stored || latestToken(token, stored) !== stored)
+          throw new Error("The account changed. Reload the page.");
+        // Check the renewed bearer, even if the original just expired.
+        token = stored;
+        continue;
+      }
       if (response.status === 401 || response.status === 403) {
         if (read(localStorage, TOKEN_KEY) === token) localStorage.removeItem(TOKEN_KEY);
-        localStorage.removeItem(NODE_KEY);
+        localStorage.removeItem(nodeKey());
+        token = null;
       } else {
         if (!response.ok) throw new Error("Could not reach the account service. Try again.");
         const user = (await response.json()) as {
+          id?: string;
           email?: string | null;
           phone_number?: string | null;
           display_name?: string | null;
@@ -125,25 +194,29 @@ async function createAccount(): Promise<AccountSessionManager> {
         }
         if (typeof exp !== "number" || !Number.isFinite(exp) || exp * 1000 <= Date.now()) {
           if (read(localStorage, TOKEN_KEY) === token) localStorage.removeItem(TOKEN_KEY);
+          token = null;
         } else {
           const saved: SavedAccount = {
+            ...(typeof user.id === "string" ? { centerUserId: user.id } : {}),
             center,
             token,
             expiresAt: exp * 1000,
             name: user.display_name || user.email || user.phone_number || "AIT",
             accountExpiresAt: user.expires_at,
-            nodeSessionId: read(localStorage, NODE_KEY) ?? undefined,
+            nodeSessionId: read(localStorage, nodeKey()) ?? undefined,
           };
           await manager.restore(saved);
         }
       }
+      break;
+    }
+    if (!syncToken()) {
+      await manager.shutdown();
+      throw new Error("The account changed. Reload the page.");
     }
     // A different console login/explicit logout invalidates this tab's old authority.
     window.addEventListener("storage", (event) => {
-      if (
-        (event.key === TOKEN_KEY || event.key === null) &&
-        read(localStorage, TOKEN_KEY) !== token
-      ) {
+      if ((event.key === TOKEN_KEY || event.key === null) && !syncToken()) {
         manager.suspend();
         hub?.stop();
         void manager.shutdown().finally(() => window.location.reload());

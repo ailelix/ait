@@ -15,6 +15,7 @@ mod mcp;
 pub(crate) mod native_sessions;
 pub(crate) mod observed;
 pub(crate) mod ownership;
+mod pagination;
 pub(crate) mod preset_selection;
 pub(crate) mod quota_resume;
 mod realtime;
@@ -25,6 +26,7 @@ mod side_recovery;
 mod streaming;
 mod suggestions;
 mod titles;
+mod turn_changes;
 mod usage;
 
 use std::collections::BTreeMap;
@@ -55,6 +57,19 @@ enum Registration<'a> {
     Read,
     Recovery,
     Restore(&'a crate::protocol::resume::Overrides),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TimelinePurpose {
+    Read,
+    Input,
+}
+
+#[derive(Debug)]
+enum HistoryState {
+    Loaded,
+    /// Only display readers await this lock. A verified tail can still have older pages.
+    Paging(Arc<tokio::sync::Mutex<bool>>),
 }
 
 /// Application failure while managing a live Agent session.
@@ -129,6 +144,7 @@ struct LiveAgent {
     _permit: tokio::sync::OwnedSemaphorePermit,
     record: PersistedAgentRuntimeRecord,
     registered: bool,
+    baseline: Option<turn_changes::Observation>,
     turn: Option<String>,
     last_message: Option<String>,
     last_message_observer: Option<tokio::sync::watch::Sender<Option<String>>>,
@@ -147,6 +163,8 @@ struct LiveAgent {
     interruption_requested: bool,
     child_controls: BTreeMap<String, Option<provider_core::ports::controls::ChildControlOutcome>>,
     child_permissions: child_permissions::Pending,
+    /// Active steered inputs awaiting canonical timeline confirmation on the current turn.
+    pending_steers: Vec<crate::storage::timeline::inbox::QueuedInputSummary>,
     /// Usage ledger calls of this session's turns.
     calls: ledger::Calls,
 }
@@ -166,6 +184,7 @@ impl LiveAgent {
             _permit: permit,
             record,
             registered,
+            baseline: None,
             turn: None,
             last_message: None,
             last_message_observer: None,
@@ -182,6 +201,7 @@ impl LiveAgent {
             interruption_requested: false,
             child_controls: BTreeMap::new(),
             child_permissions: child_permissions::Pending::default(),
+            pending_steers: Vec::new(),
             calls,
         }
     }
@@ -196,6 +216,7 @@ impl LiveAgent {
         self.pending = None;
         self.exclusive = false;
         self.interruption_requested = false;
+        self.pending_steers.clear();
     }
 }
 
@@ -227,11 +248,12 @@ pub struct AgentManager {
     >,
     catalog: super::provider_catalog::Catalog,
     creations: model::creation::Creations,
-    loaded_timelines: Arc<std::sync::Mutex<std::collections::BTreeSet<String>>>,
+    history_states: Arc<std::sync::Mutex<BTreeMap<String, HistoryState>>>,
     session_budget: Arc<tokio::sync::Semaphore>,
     history_budget: Arc<tokio::sync::Semaphore>,
     owner: Option<ownership::Owner>,
     generated_titles: generated_titles::Titles,
+    turn_changes: Option<Arc<dyn model::workspace::git::TurnChangeObserver>>,
     workspace_names: Option<Arc<dyn model::workspace::lifecycle::WorkspaceNaming>>,
     workspaces: Option<Arc<dyn model::workspace::registry::WorkspaceRegistry>>,
     auto_archives: auto_archive::AutoArchives,
@@ -242,6 +264,21 @@ pub struct AgentManager {
     presets: Option<super::presets::PresetService>,
     /// Daemon configuration that can turn background `finished` notifications off.
     daemon_config: Option<Arc<dyn model::storage::daemon_config::DaemonConfigStore>>,
+    /// Daemon data directory hidden from sandboxed Agent processes, when the host named one.
+    data_directory: Option<std::path::PathBuf>,
+}
+
+/// Visible Bot assistant messages and an optional refreshed cursor after epoch replacement.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct BotMessages {
+    pub(crate) messages: Vec<(String, String)>,
+    pub(crate) cursor: Option<TimelineCursor>,
+    /// True when the snapshot comes from a replaced epoch and must replace prior streamed messages.
+    pub(crate) replaced: bool,
+}
+
+fn is_host_entry(entry: &provider_core::protocol::timeline::NativeItem) -> bool {
+    entry.item["type"] == "plugin" || entry.key.starts_with("host:")
 }
 
 impl AgentManager {
@@ -276,11 +313,12 @@ impl AgentManager {
             launch_environments: Arc::default(),
             catalog: super::provider_catalog::Catalog::default(),
             creations: model::creation::Creations::default(),
-            loaded_timelines: Arc::default(),
+            history_states: Arc::default(),
             session_budget: Arc::new(tokio::sync::Semaphore::new(32)),
             history_budget: Arc::new(tokio::sync::Semaphore::new(8)),
             owner: None,
             generated_titles: generated_titles::Titles::default(),
+            turn_changes: None,
             workspace_names: None,
             workspaces: None,
             auto_archives: auto_archive::AutoArchives::default(),
@@ -288,7 +326,20 @@ impl AgentManager {
             usage_ledger: Arc::new(NoopUsageLedger),
             presets: None,
             daemon_config: None,
+            data_directory: None,
         }
+    }
+
+    /// Hide the daemon data directory from sandboxed Agent processes, except user content.
+    #[must_use]
+    pub fn with_data_directory(mut self, data_directory: std::path::PathBuf) -> Self {
+        self.data_directory = Some(data_directory);
+        self
+    }
+
+    /// Daemon data directory installed with [`Self::with_data_directory`], if any.
+    pub(super) fn data_directory(&self) -> Option<&std::path::Path> {
+        self.data_directory.as_deref()
     }
 
     /// Install the daemon configuration that decides whether background turns notify.
@@ -413,21 +464,58 @@ impl AgentManager {
 
     /// Read the visible assistant messages produced after a Bot turn's cursor.
     ///
+    /// When native history reconciliation replaces the timeline epoch, resolves the native turn
+    /// identity recorded for `after.client_message_id` and returns an updated cursor for the new
+    /// epoch once that turn's rows appear.
+    ///
     /// # Errors
-    /// Returns missing timeline, storage, or timeline-generation errors.
+    /// Returns missing timeline, storage, or `BotConflict` when the turn's ownership in the new
+    /// epoch cannot be confirmed.
     pub(crate) fn bot_messages(
         &self,
         agent_id: &str,
         after: &TimelineCursor,
-    ) -> Result<Vec<(String, String)>, model::ErrorCode> {
+    ) -> Result<BotMessages, model::ErrorCode> {
         let timeline = self.timeline.as_ref().ok_or(model::ErrorCode::AgentIo)?;
-        let (epoch, rows) = timeline.read(agent_id)?;
-        if epoch != after.epoch {
+        let (epoch, rows) = timeline.since(agent_id, after.seq)?;
+        if epoch == after.epoch {
+            return Ok(BotMessages {
+                messages: crate::timeline_projection::assistant_messages(&rows, after.seq),
+                cursor: None,
+                replaced: false,
+            });
+        }
+        let Some(client_message_id) = after.client_message_id.as_deref() else {
+            return Err(model::ErrorCode::BotConflict);
+        };
+        let Some(native_turn_id) = timeline.input_turn_id(agent_id, client_message_id)? else {
+            return Err(model::ErrorCode::BotConflict);
+        };
+        let (turn_epoch, turn_rows) = timeline.turn_rows(agent_id, &native_turn_id)?;
+        let native_rows: Vec<_> = turn_rows
+            .into_iter()
+            .filter(|row| !is_host_entry(&row.entry))
+            .collect();
+        if native_rows.is_empty() {
+            if self.active_turn(agent_id) == Some(native_turn_id.as_str()) {
+                return Ok(BotMessages {
+                    messages: Vec::new(),
+                    cursor: None,
+                    replaced: true,
+                });
+            }
             return Err(model::ErrorCode::BotConflict);
         }
-        Ok(crate::timeline_projection::assistant_messages(
-            &rows, after.seq,
-        ))
+        let updated = TimelineCursor {
+            epoch: turn_epoch,
+            seq: native_rows[0].seq.saturating_sub(1),
+            client_message_id: after.client_message_id.clone(),
+        };
+        Ok(BotMessages {
+            messages: crate::timeline_projection::assistant_messages(&native_rows, 0),
+            cursor: Some(updated),
+            replaced: true,
+        })
     }
 
     /// Discover models and capabilities through the registered native adapters.
@@ -448,18 +536,28 @@ impl AgentManager {
     /// # Errors
     /// Returns unavailable history, missing Agent, or durable projection failures.
     pub(crate) async fn load_timeline(&mut self, agent_id: &str) -> Result<(), model::ErrorCode> {
-        use model::ErrorCode;
-        self.load_timeline_for_input(agent_id)
+        self.replay_timeline(agent_id, TimelinePurpose::Read)
             .await
-            .map_err(|error| match error {
-                AgentManagerError::NotFound(_) => ErrorCode::AgentNotFound,
-                AgentManagerError::ProviderUnavailable(_)
-                | AgentManagerError::MissingPersistence(_) => ErrorCode::UnsupportedCapability,
-                _ => ErrorCode::AgentIo,
-            })
+            .map_err(|error| map_timeline(&error))
     }
 
-    async fn load_timeline_for_input(&mut self, agent_id: &str) -> Result<(), AgentManagerError> {
+    /// Prepare input on `agent_id`. Independent display readers never delay its native writer.
+    /// # Errors
+    /// Returns identity, pending replacement or required replay failures.
+    pub(crate) async fn prepare_input_timeline(
+        &mut self,
+        agent_id: &str,
+    ) -> Result<(), model::ErrorCode> {
+        self.replay_timeline(agent_id, TimelinePurpose::Input)
+            .await
+            .map_err(|error| map_timeline(&error))
+    }
+
+    async fn replay_timeline(
+        &mut self,
+        agent_id: &str,
+        purpose: TimelinePurpose,
+    ) -> Result<(), AgentManagerError> {
         if self.history_loaded(agent_id) {
             return Ok(());
         }
@@ -503,6 +601,11 @@ impl AgentManager {
         if !client.supports_history_replay() {
             self.mark_history_loaded(agent_id);
             return Ok(());
+        }
+        if purpose == TimelinePurpose::Input && client.supports_history_pages() {
+            return timeline
+                .reserve_history(agent_id)
+                .map_err(|_| AgentManagerError::Registry);
         }
         let _history = self
             .history_budget
@@ -565,6 +668,20 @@ impl AgentManager {
             .get(provider)
             .map(|client| client.bot_session_support())
             .ok_or_else(|| AgentManagerError::ProviderUnavailable(provider.to_owned()))
+    }
+
+    /// Whether the session of `agent_id` takes pictures inline, resuming it first when it is
+    /// not live: only a live session knows its model.
+    ///
+    /// A session that cannot be resumed answers `false`. The input that follows is then
+    /// delivered without pictures and reports the failed start itself.
+    pub(crate) async fn accepts_images(&mut self, agent_id: &str) -> bool {
+        if !self.live.contains_key(agent_id) && self.resume(agent_id).await.is_err() {
+            return false;
+        }
+        self.live
+            .get(agent_id)
+            .is_some_and(|agent| agent.session.accepts_images())
     }
 
     /// Working-directory spelling the `provider` adapter's native session lookup expects;
@@ -871,7 +988,8 @@ impl AgentManager {
             .map_err(map_registry)?
             .ok_or_else(|| AgentManagerError::NotFound(agent_id.to_owned()))?;
         if controls::replacement_pending(&record) {
-            self.load_timeline_for_input(agent_id).await?;
+            self.replay_timeline(agent_id, TimelinePurpose::Read)
+                .await?;
             record = self
                 .registry
                 .get(agent_id)
@@ -1063,12 +1181,18 @@ impl AgentManager {
             .map_err(|_| AgentManagerError::InvalidRequest)?;
         let preset_fence = self.lock_ready_preset(agent_id)?;
         self.preset_ready.remove(agent_id);
-        if self.timeline.is_some() && !self.history_loaded(agent_id) {
-            self.load_timeline_for_input(agent_id).await?;
+        if self.timeline.is_some() {
+            self.replay_timeline(agent_id, TimelinePurpose::Input)
+                .await?;
         }
         let mut record = self.resume(agent_id).await?;
         if record.archived_at.is_some() || self.active_turn(agent_id).is_some() {
             return Err(AgentManagerError::Busy);
+        }
+        if let Some(model::share::MessageAuthor::Guest(author)) = prompt.author.as_deref()
+            && !self.guest_input_allowed(&record, author)
+        {
+            return Err(AgentManagerError::SessionRejected);
         }
         let before_admission = Box::new(record.clone());
         let admission_record = Box::new(begin_input_status(
@@ -1084,6 +1208,7 @@ impl AgentManager {
         let previous_observer = agent.last_message_observer.take();
         let mut effective = record.config.take().unwrap_or_default();
         agent.overlay.apply(&mut effective);
+        let baseline = turn_changes::begin(self.turn_changes.as_ref(), &record.cwd).await;
         let admission = agent.session.start_input(prompt, &effective).await;
         drop(preset_fence);
         if matches!(admission, Err(AgentSessionError::CommandCatalogChanged)) {
@@ -1106,6 +1231,12 @@ impl AgentManager {
             );
         }
         if let Ok(turn) = admission {
+            if let (Some(timeline), Some(client_id)) =
+                (&self.timeline, prompt.client_message_id.as_deref())
+            {
+                let _ = timeline.record_input_turn(agent_id, client_id, &turn);
+            }
+            agent.baseline = baseline;
             let runtime = agent.session.runtime_info().await;
             agent
                 .calls
@@ -1144,14 +1275,34 @@ impl AgentManager {
     /// # Errors
     /// Returns native interruption failures. An idle Agent is an idempotent success.
     pub(crate) async fn cancel(&mut self, agent_id: &str) -> Result<(), AgentManagerError> {
+        self.cancel_with_options(agent_id, false).await
+    }
+
+    /// Request interruption, optionally keeping queued next-turn inputs to run afterwards.
+    ///
+    /// # Errors
+    /// Returns native interruption failures. An idle Agent is an idempotent success.
+    pub(crate) async fn cancel_with_options(
+        &mut self,
+        agent_id: &str,
+        keep_queue: bool,
+    ) -> Result<(), AgentManagerError> {
         self.require_managed(agent_id)?;
         self.discard_preset_refresh(agent_id);
-        if let Some(timeline) = &self.timeline {
-            timeline
+        let mut removed = 0;
+        if !keep_queue && let Some(timeline) = &self.timeline {
+            removed = timeline
                 .cancel_inputs(agent_id)
                 .map_err(|_| AgentManagerError::Registry)?;
         }
-        if self.active_turn(agent_id).is_none() {
+        let queued = self
+            .timeline
+            .as_ref()
+            .map(|timeline| timeline.has_queued_input(agent_id))
+            .transpose()
+            .map_err(|_| AgentManagerError::Registry)?
+            .unwrap_or(false);
+        if self.active_turn(agent_id).is_none() && !queued {
             self.registry
                 .update(agent_id, &|current| {
                     let mut next = current.clone();
@@ -1162,6 +1313,9 @@ impl AgentManager {
                 })
                 .map_err(map_registry)?;
         }
+        if removed > 0 {
+            self.publish_queue_updated(agent_id);
+        }
         let Some(agent) = self.live.get_mut(agent_id) else {
             return Ok(());
         };
@@ -1171,6 +1325,62 @@ impl AgentManager {
         }
         agent.session.cancel_pending().await.map_err(map_session)?;
         Ok(())
+    }
+
+    /// Build the current host-owned input queue projection for a managed Agent.
+    /// # Errors
+    /// Returns storage errors while reading queued input summaries.
+    pub(crate) fn input_queue(
+        &self,
+        agent_id: &str,
+    ) -> Result<crate::storage::timeline::inbox::InputQueueSnapshot, crate::rpc::ErrorCode> {
+        let next_turn = self
+            .timeline
+            .as_ref()
+            .map(|timeline| timeline.queued_summaries(agent_id, recovery::RESTART_INPUT_PREFIX))
+            .transpose()?
+            .unwrap_or_default();
+        let next_step = self
+            .live
+            .get(agent_id)
+            .map_or_default(|live| live.pending_steers.clone());
+        Ok(crate::storage::timeline::inbox::InputQueueSnapshot {
+            next_turn,
+            next_step,
+        })
+    }
+
+    /// Publish the latest committed input queue snapshot to stream observers.
+    pub(crate) fn publish_queue_updated(&self, agent_id: &str) {
+        let Some(timeline) = &self.timeline else {
+            return;
+        };
+        let Ok(queue) = self.input_queue(agent_id) else {
+            return;
+        };
+        let provider = self
+            .live
+            .get(agent_id)
+            .map(|agent| agent.record.provider.clone())
+            .or_else(|| {
+                self.registry
+                    .get(agent_id)
+                    .ok()
+                    .flatten()
+                    .map(|record| record.provider)
+            });
+        let Some(provider) = provider else {
+            return;
+        };
+        timeline.events().publish(
+            agent_id,
+            "agent_stream",
+            &serde_json::json!({
+                "agentId": agent_id,
+                "event": {"type": "queue_updated", "provider": provider, "queue": queue},
+                "timestamp": now_timestamp(),
+            }),
+        );
     }
 
     /// Persist queued native terminal events before exposing completion to clients.
@@ -1216,40 +1426,26 @@ impl AgentManager {
             let now = now_timestamp();
             let ended = !(permission || cancelled || queued);
             let origin = agent.origin;
-            let quiet = ended && !failed && attention::disabled(self.daemon_config.as_deref());
-            let committed = self
-                .registry
-                .update(&id, &|current| {
-                    let mut next = current.clone();
-                    next.last_status = if queued {
-                        AgentRuntimeStatus::Running
-                    } else if failed {
-                        AgentRuntimeStatus::Error
-                    } else {
-                        AgentRuntimeStatus::Idle
-                    };
-                    next.last_error =
-                        failed.then(|| streaming::failure_message(agent).into_owned());
-                    quota_resume::settle(&mut next, agent, ended);
-                    next.updated_at.clone_from(&now);
-                    next.last_activity_at = Some(now.clone());
-                    next.shared_attention = None;
-                    next.requires_attention = session_permission || ended;
-                    next.attention_reason =
-                        next.requires_attention.then_some(if session_permission {
-                            domain::agent_runtime::AgentAttentionReason::Permission
-                        } else if failed {
-                            domain::agent_runtime::AgentAttentionReason::Error
-                        } else {
-                            domain::agent_runtime::AgentAttentionReason::Finished
-                        });
-                    next.attention_timestamp = next.requires_attention.then(|| now.clone());
-                    // Decided from the committed labels, which outlive the live snapshot.
-                    next.muted_attention =
-                        (quiet && attention::background(origin, current)).then(|| now.clone());
-                    next
-                })
-                .map_err(map_registry)?;
+            let status = TerminalStatus {
+                next_status: if queued {
+                    AgentRuntimeStatus::Running
+                } else if failed {
+                    AgentRuntimeStatus::Error
+                } else {
+                    AgentRuntimeStatus::Idle
+                },
+                failed,
+                ended,
+                session_permission,
+                now: &now,
+            };
+            let committed = commit_terminal_status(
+                self.registry.as_ref(),
+                self.daemon_config.as_deref(),
+                &id,
+                agent,
+                &status,
+            )?;
             if let AgentTurnEvent::Completed(message) = event {
                 agent.last_message.clone_from(message);
             }
@@ -1262,7 +1458,11 @@ impl AgentManager {
             );
             let completed = committed.as_ref().filter(|_| ended && !failed);
             let config = self.daemon_config.as_deref();
+            let had_steers = !agent.pending_steers.is_empty();
             agent.end_turn(suggestions::after_turn(config, origin, completed));
+            if had_steers {
+                self.publish_queue_updated(&id);
+            }
             if let Some(record) = committed.as_ref().filter(|record| !record.internal) {
                 if ended && record.archived_at.is_none() {
                     publish_terminal_attention(&self.events, record, &now, failed);
@@ -1643,10 +1843,68 @@ fn restore_command_admission(
     Ok(())
 }
 
+struct TerminalStatus<'a> {
+    next_status: AgentRuntimeStatus,
+    failed: bool,
+    ended: bool,
+    session_permission: bool,
+    now: &'a str,
+}
+
+fn commit_terminal_status(
+    registry: &dyn AgentRuntimeRegistry,
+    daemon_config: Option<&dyn model::storage::daemon_config::DaemonConfigStore>,
+    id: &str,
+    agent: &LiveAgent,
+    status: &TerminalStatus<'_>,
+) -> Result<Option<PersistedAgentRuntimeRecord>, AgentManagerError> {
+    let origin = agent.origin;
+    let quiet = status.ended && !status.failed && attention::disabled(daemon_config);
+    registry
+        .update(id, &|current| {
+            let mut next = current.clone();
+            next.last_status = status.next_status;
+            next.last_error = status
+                .failed
+                .then(|| streaming::failure_message(agent).into_owned());
+            quota_resume::settle(&mut next, agent, status.ended);
+            status.now.clone_into(&mut next.updated_at);
+            next.last_activity_at = Some(status.now.to_owned());
+            next.shared_attention = None;
+            next.requires_attention = status.session_permission || status.ended;
+            next.attention_reason =
+                next.requires_attention
+                    .then_some(if status.session_permission {
+                        domain::agent_runtime::AgentAttentionReason::Permission
+                    } else if status.failed {
+                        domain::agent_runtime::AgentAttentionReason::Error
+                    } else {
+                        domain::agent_runtime::AgentAttentionReason::Finished
+                    });
+            next.attention_timestamp = next.requires_attention.then(|| status.now.to_owned());
+            // Decided from the committed labels, which outlive the live snapshot.
+            next.muted_attention =
+                (quiet && attention::background(origin, current)).then(|| status.now.to_owned());
+            next
+        })
+        .map_err(map_registry)
+}
+
 const fn map_registry(
     _: domain::agent_runtime::registry::AgentRuntimeRegistryError,
 ) -> AgentManagerError {
     AgentManagerError::Registry
+}
+
+const fn map_timeline(error: &AgentManagerError) -> model::ErrorCode {
+    use model::ErrorCode;
+    match error {
+        AgentManagerError::NotFound(_) => ErrorCode::AgentNotFound,
+        AgentManagerError::ProviderUnavailable(_) | AgentManagerError::MissingPersistence(_) => {
+            ErrorCode::UnsupportedCapability
+        }
+        _ => ErrorCode::AgentIo,
+    }
 }
 
 fn map_session(error: AgentSessionError) -> AgentManagerError {

@@ -8,7 +8,9 @@ import { type SheetHeader } from "@/components/adaptive-modal-sheet";
 import { Combobox, ComboboxItem, type ComboboxOption } from "@/components/ui/combobox";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { Shortcut } from "@/components/ui/shortcut";
+import { aitModeDescription } from "@/agent-controls/ait-labels";
 import { formatAgentModeLabel } from "@/agent-controls/labels";
+import { resolveLegacyModeId } from "@/agent-controls/policy";
 import { getAgentControlHintKey } from "@/composer/agent-controls/utils";
 import { useShortcutKeys } from "@/hooks/use-shortcut-keys";
 import { useKeyboardActionHandler } from "@/hooks/use-keyboard-action-handler";
@@ -54,6 +56,8 @@ function ModeComboboxOption({
   return (
     <ComboboxItem
       label={option.label}
+      description={option.description}
+      descriptionBelow
       selected={selected}
       active={active}
       onPress={onPress}
@@ -98,16 +102,22 @@ export function AgentModeControl({
 
   const selectedMode = useMemo(() => {
     if (modeOptions.length === 0) return null;
-    return modeOptions.find((m) => m.id === selectedModeId) ?? modeOptions[0];
-  }, [modeOptions, selectedModeId]);
+    const id = resolveLegacyModeId(provider, selectedModeId ?? "", modeOptions);
+    return modeOptions.find((m) => m.id === id) ?? modeOptions[0];
+  }, [provider, modeOptions, selectedModeId]);
 
   const Icon = getAgentModeIcon(provider, selectedMode?.id ?? "", providerDefinitions);
   const iconColor = theme.colors.foregroundMuted;
   const selectedModeLabel = selectedMode ? formatAgentModeLabel(selectedMode, t) : "";
 
   const allOptions = useMemo<ComboboxOption[]>(
-    () => modeOptions.map((m) => ({ id: m.id, label: formatAgentModeLabel(m, t) })),
-    [modeOptions, t],
+    () =>
+      modeOptions.map((mode) => ({
+        id: mode.id,
+        label: formatAgentModeLabel(mode, t),
+        description: provider === "ait-agent" ? aitModeDescription(mode, t) : undefined,
+      })),
+    [modeOptions, provider, t],
   );
   const options = useMemo<ComboboxOption[]>(() => {
     const q = normalizeSearchQuery(searchQuery);
@@ -141,12 +151,16 @@ export function AgentModeControl({
     (action: KeyboardActionDefinition): boolean => {
       if (action.id !== "message-input.mode-cycle") return false;
       if (disabled || !isActiveComposer) return false;
-      const nextModeId = resolveNextAgentModeId({ modeOptions, selectedMode: selectedModeId });
+      const nextModeId = resolveNextAgentModeId({
+        provider,
+        modeOptions,
+        selectedMode: selectedMode?.id,
+      });
       if (!nextModeId) return false;
       onSelectMode(nextModeId);
       return true;
     },
-    [disabled, isActiveComposer, modeOptions, onSelectMode, selectedModeId],
+    [disabled, isActiveComposer, provider, modeOptions, onSelectMode, selectedMode],
   );
 
   useKeyboardActionHandler({

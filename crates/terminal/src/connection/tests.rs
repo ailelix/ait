@@ -47,7 +47,7 @@ impl Fixture {
         Self {
             state: Shared {
                 runtime,
-                terminals: Some(Arc::new(Mutex::new(service))),
+                terminals: Arc::new(Mutex::new(service)),
             },
             calls,
             terminal,
@@ -63,7 +63,7 @@ impl Fixture {
                 Request {
                     actor: model::share::Actor::Owner,
                     id: "source-request".to_owned(),
-                    method: method.to_owned(),
+                    method: Method::from(method).rest(),
                     params,
                     available,
                 },
@@ -160,8 +160,6 @@ async fn archive_cleanup_waits_for_terminal_capacity() {
         fixture
             .state
             .terminals
-            .as_ref()
-            .unwrap()
             .lock()
             .unwrap()
             .list(&crate::protocol::ListRequest::default())

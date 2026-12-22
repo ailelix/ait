@@ -10,7 +10,7 @@ use uuid::Uuid;
 
 use crate::dispatch::State;
 
-pub(crate) async fn create(mut context: Context<'_>, state: &State) -> Result<(), QueueError> {
+pub(crate) async fn create(mut context: Context, state: &State) -> Result<(), QueueError> {
     if !context.request.params.is_object() {
         return context.respond(Err(ErrorCode::InvalidMessage));
     }
@@ -35,7 +35,7 @@ pub(crate) async fn create(mut context: Context<'_>, state: &State) -> Result<()
         let result = context
             .runtime
             .run(
-                Some(Arc::new(Mutex::new(creations))),
+                Arc::new(Mutex::new(creations)),
                 ErrorCode::RegistryIo,
                 move |creations| creations.observe(Kind::Workspace, &key, outbound),
             )
@@ -50,16 +50,14 @@ pub(crate) async fn create(mut context: Context<'_>, state: &State) -> Result<()
     if let Some(subscription) = &subscription {
         subscription.activate()?;
     }
-    let Some(directory) = state.directory.clone() else {
-        return context.respond(Err(ErrorCode::UnsupportedCapability));
-    };
+    let directory = state.directory.clone();
     let params = std::mem::take(&mut context.request.params);
     // Provisioning can run forge lookups and Git commands. The clone shares every internally
     // synchronized adapter, so the directory lock is held only while copying the handle.
     let result = context
         .runtime
         .run_queued(
-            Some(Arc::new(Mutex::new(directory))),
+            Arc::new(Mutex::new(directory)),
             ErrorCode::RegistryIo,
             move |directory| {
                 let directory = directory.lock().map_err(|_| ErrorCode::RegistryIo)?.clone();

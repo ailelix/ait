@@ -1,5 +1,6 @@
 /** @vitest-environment jsdom */
 import React from "react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { MarkdownRenderer } from "./renderer";
@@ -17,6 +18,7 @@ const env = vi.hoisted(() => ({
   web: false,
   engines: [] as EngineProps[],
   environment: {} as {
+    onOpenWorkspaceFile?: () => void;
     client?: { readFile?: (cwd: string, path: string) => Promise<unknown> };
     workspaceRoot?: string;
     serverId?: string;
@@ -95,6 +97,68 @@ afterEach(() => {
 });
 
 describe("MarkdownRenderer", () => {
+  it("leaves Codex references literal outside assistant messages", () => {
+    const text = '\uE200visualize\uE202{"path":"/repo/example.html"}\uE201';
+    const readFile = vi.fn();
+    render(<MarkdownRenderer text={text} client={{ readFile }} workspaceRoot="/repo" />);
+    expect(engines()).toEqual([text]);
+    expect(readFile).not.toHaveBeenCalled();
+  });
+
+  it("shows the full path when no file opener is available", () => {
+    render(
+      <QueryClientProvider client={new QueryClient()}>
+        <MarkdownRenderer
+          allowVisualizations
+          text={'\uE200visualize\uE202{"path":"/repo/scene.html","title":"Scene"}\uE201'}
+        />
+      </QueryClientProvider>,
+    );
+    expect(screen.getByText("/repo/scene.html")).toBeTruthy();
+    expect(screen.queryByRole("link")).toBeNull();
+  });
+
+  it("uses file links for missing, non-text, oversized and unrelated HTML files", async () => {
+    const onOpenWorkspaceFile = vi.fn();
+    env.environment = { onOpenWorkspaceFile };
+    const readFile = vi
+      .fn()
+      .mockRejectedValueOnce(new Error("File unavailable"))
+      .mockResolvedValueOnce({ kind: "binary", bytes: new Uint8Array(4) })
+      .mockResolvedValueOnce({ kind: "text", size: 1024 * 1024 + 1, bytes: new Uint8Array(4) });
+    const files = [
+      "/repo/missing.html",
+      "/repo/binary.html",
+      "/repo/large.html",
+      "/other/link.html",
+    ];
+    const text = files
+      .map((path) => "\uE200visualize\uE202" + JSON.stringify({ path }) + "\uE201")
+      .join("\n");
+    render(
+      <QueryClientProvider client={new QueryClient()}>
+        <MarkdownRenderer
+          allowVisualizations
+          text={text}
+          client={{ readFile }}
+          workspaceRoot="/repo"
+        />
+      </QueryClientProvider>,
+    );
+    const link = await screen.findByText("missing.html");
+    expect(await screen.findByText("binary.html")).toBeTruthy();
+    expect(await screen.findByText("large.html")).toBeTruthy();
+    expect(screen.getByText("link.html")).toBeTruthy();
+    expect(screen.queryByTestId("assistant-visualization")).toBeNull();
+    expect(readFile).toHaveBeenCalledTimes(3);
+    expect(readFile).toHaveBeenCalledWith("/repo", "/repo/missing.html", undefined, 1024 * 1024);
+    act(() => link.click());
+    expect(onOpenWorkspaceFile).toHaveBeenCalledWith(
+      { raw: "/repo/missing.html", path: "/repo/missing.html" },
+      "preferred",
+    );
+  });
+
   it("renders settled text as one engine pass with recognised links", () => {
     render(<MarkdownRenderer text={"# Title\n\nBody"} />);
 

@@ -7,6 +7,7 @@ import { OnlineServiceHostSection } from "./online-service-host-section";
 import { supportsAccountRelay } from "@/runtime/account-state";
 import { AdaptiveModalSheet, type SheetHeader } from "@/components/adaptive-modal-sheet";
 import { getProviderIcon } from "@/components/provider-icons";
+import { AdaptiveRenameModal } from "@/components/rename-modal";
 import { SettingsTextAreaCard } from "@/components/settings-textarea";
 import { SettingsSection } from "@/components/settings/headings/settings-section";
 import { Button } from "@/components/ui/button";
@@ -31,6 +32,7 @@ import { useDaemonConfig } from "@/hooks/use-daemon-config";
 import { useIsLocalDaemon } from "@/hooks/use-is-local-daemon";
 import { upsertDesktopDaemonConnection } from "@/runtime/daemon-start-service";
 import { UsageSettingsPage } from "@/usage/settings-page";
+import { WorkspaceStorageSettingsPage } from "@/workspace-storage/settings-page";
 import {
   getHostRuntimeStore,
   isHostRuntimeConnected,
@@ -42,6 +44,8 @@ import {
   useHosts,
 } from "@/runtime/host-runtime";
 import { HostAppearanceSection } from "@/screens/settings/host-appearance-section";
+import { useIsCompactFormFactor } from "@/constants/layout";
+import { HostMonitorSettingsSection } from "@/host-monitor/settings-section";
 import { ProvidersSection } from "@/screens/settings/providers-section";
 import {
   ProfileDraft,
@@ -56,7 +60,7 @@ import { confirmDialog } from "@/utils/confirm-dialog";
 import { formatConnectionStatus, getConnectionStatusTone } from "@/utils/daemons";
 import { formatLatency } from "@/utils/latency";
 import { toErrorMessage } from "@/utils/error-messages";
-import type { TerminalProfile } from "@ait/protocol/messages";
+import { GitWorktreeSubcommandSchema, type TerminalProfile } from "@ait/protocol/messages";
 import { DEFAULT_TERMINAL_PROFILES, getTerminalProfileIcon } from "@ait/protocol/terminal-profiles";
 import type { TFunction } from "i18next";
 import {
@@ -304,6 +308,7 @@ export function HostWorkspacesPage({ serverId }: { serverId: string }) {
       {isConnected ? (
         <SettingsSection title={t("settings.hostSections.workspaces")}>
           <AutoArchiveMergedWorkspacesCard serverId={serverId} />
+          <GitWorktreeSubcommandCard key={serverId} serverId={serverId} />
         </SettingsSection>
       ) : (
         <View style={[settingsStyles.panel, styles.emptyCard]}>
@@ -338,6 +343,16 @@ export function HostUsagePage({ serverId }: { serverId: string }) {
   return <UsageSettingsPage serverId={serverId} />;
 }
 
+export function HostStoragePage({ serverId }: { serverId: string }) {
+  const host = useHostProfile(serverId);
+
+  if (!host) {
+    return <HostNotFound />;
+  }
+
+  return <WorkspaceStorageSettingsPage key={serverId} serverId={serverId} />;
+}
+
 export function HostSettingsPage({
   serverId,
   onHostRemoved,
@@ -347,6 +362,8 @@ export function HostSettingsPage({
 }) {
   const host = useHostProfile(serverId);
   const isLocalDaemon = useIsLocalDaemon(serverId);
+  // Desktop reads host status from the status bar; phones read it here.
+  const isCompact = useIsCompactFormFactor();
 
   if (!host) {
     return <HostNotFound />;
@@ -361,6 +378,8 @@ export function HostSettingsPage({
       </View>
 
       <HostStatusBadges serverId={serverId} />
+
+      {isCompact ? <HostMonitorSettingsSection serverId={serverId} /> : null}
 
       <HostAppearanceSection host={host} />
 
@@ -820,11 +839,7 @@ function DaemonConfigSwitchCard({
   hideWhenAbsent = false,
 }: {
   serverId: string;
-  configKey:
-    | "autoArchiveAfterMerge"
-    | "enableTerminalAgentHooks"
-    | "backgroundAgentNotifications"
-    | "promptSuggestions";
+  configKey: "autoArchiveAfterMerge" | "backgroundAgentNotifications" | "promptSuggestions";
   labels: { title: string; hint: string; accessibilityLabel: string; updateFailed: string };
   logLabel: string;
   testID: string;
@@ -860,6 +875,61 @@ function DaemonConfigSwitchCard({
           testID={`${testID}-switch`}
         />
       </View>
+    </View>
+  );
+}
+
+function GitWorktreeSubcommandCard({ serverId }: { serverId: string }) {
+  const { t } = useTranslation();
+  const { config, patchConfig } = useDaemonConfig(serverId);
+  const subcommand = config?.gitWorktreeSubcommand;
+  const [editing, setEditing] = useState<string | null>(null);
+  const open = useCallback(() => setEditing(subcommand ?? null), [subcommand]);
+  const close = useCallback(() => setEditing(null), []);
+  const save = useCallback(
+    async (value: string) => {
+      const name = value.trim();
+      if (!GitWorktreeSubcommandSchema.safeParse(name).success) {
+        throw new Error(t("settings.host.workspaces.worktreeSubcommand.invalid"));
+      }
+      if (name !== subcommand) await patchConfig({ gitWorktreeSubcommand: name });
+    },
+    [patchConfig, subcommand, t],
+  );
+
+  if (subcommand === undefined) return null;
+  const title = t("settings.host.workspaces.worktreeSubcommand.title");
+  return (
+    <View style={settingsStyles.card}>
+      <View style={[settingsStyles.row, settingsStyles.rowBorder]}>
+        <View style={settingsStyles.rowContent}>
+          <Text style={settingsStyles.rowTitle}>{title}</Text>
+          <Text style={settingsStyles.rowHint}>
+            {t("settings.host.workspaces.worktreeSubcommand.hint")}
+          </Text>
+        </View>
+        <Button
+          variant="outline"
+          size="sm"
+          leftIcon={editProfileIcon}
+          onPress={open}
+          testID="host-page-worktree-subcommand-edit"
+        >
+          {`git ${subcommand}`}
+        </Button>
+      </View>
+      {editing !== null ? (
+        <AdaptiveRenameModal
+          visible
+          title={title}
+          initialValue={editing}
+          placeholder="worktree"
+          submitLabel={t("common.actions.save")}
+          onClose={close}
+          onSubmit={save}
+          testID="host-page-worktree-subcommand"
+        />
+      ) : null}
     </View>
   );
 }
@@ -916,24 +986,6 @@ function PromptSuggestionsCard({ serverId }: { serverId: string }) {
       logLabel="prompt suggestions"
       testID="host-page-prompt-suggestions"
       hideWhenAbsent
-    />
-  );
-}
-
-function EnableTerminalAgentHooksCard({ serverId }: { serverId: string }) {
-  const { t } = useTranslation();
-  return (
-    <DaemonConfigSwitchCard
-      serverId={serverId}
-      configKey="enableTerminalAgentHooks"
-      labels={{
-        title: t("settings.host.terminalAgentHooks.title"),
-        hint: t("settings.host.terminalAgentHooks.hint"),
-        accessibilityLabel: t("settings.host.terminalAgentHooks.accessibilityLabel"),
-        updateFailed: t("settings.host.terminalAgentHooks.updateFailed"),
-      }}
-      logLabel="terminal agent hooks"
-      testID="host-page-terminal-agent-hooks"
     />
   );
 }
@@ -1569,7 +1621,6 @@ function TerminalProfilesSection({ serverId }: { serverId: string }) {
 }
 
 export function HostTerminalsPage({ serverId }: { serverId: string }) {
-  const { t } = useTranslation();
   const host = useHostProfile(serverId);
 
   if (!host) {
@@ -1579,9 +1630,6 @@ export function HostTerminalsPage({ serverId }: { serverId: string }) {
   return (
     <View>
       <HostConfigError serverId={serverId} />
-      <SettingsSection title={t("settings.host.terminalAgents.title")}>
-        <EnableTerminalAgentHooksCard serverId={serverId} />
-      </SettingsSection>
       <TerminalProfilesSection serverId={serverId} />
     </View>
   );

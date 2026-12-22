@@ -2,6 +2,7 @@ use super::*;
 use provider_core::ports::agent_session::AgentTurnEvent;
 
 mod environment;
+mod exit;
 mod parity;
 mod suggestions;
 mod worker;
@@ -380,6 +381,7 @@ async fn discovers_creates_streams_resumes_changes_settings_and_reads_history() 
         .resume_session(&handle, &spec, AgentResumePurpose::History)
         .await
         .unwrap();
+    assert!(!history_only.accepts_images());
     assert!(
         history_only
             .start_turn("forbidden", &spec.config)
@@ -721,6 +723,7 @@ async fn rich_input_preserves_images_attachments_identity_and_output_schema_at_n
         "attachments":[{"type":"text","mimeType":"text/plain","text":"Context"}],
         "outputSchema":{"type":"object","properties":{"answer":{"type":"string"}}}}))
     .unwrap();
+    assert!(session.accepts_images());
     assert_eq!(
         session.start_input(&prompt, &spec.config).await.unwrap(),
         identity
@@ -939,4 +942,33 @@ async fn mcp_list_sees_the_servers_a_session_that_keeps_one_would_load() {
             serde_json::json!({"name":"local","url":null,"type":"stdio","product":null}),
         ]
     );
+}
+
+#[tokio::test]
+async fn long_history_does_not_gate_a_resumed_turn() {
+    use std::io::Write;
+    let (_root, client, spec) = fixture();
+    let mut session = client.create_session(&spec).await.unwrap();
+    session.start_turn("initial", &spec.config).await.unwrap();
+    finish(session.as_mut()).await;
+    let handle = session.persistence().unwrap();
+    session.close().await.unwrap();
+    let path = crate::history::project_dir(&client, &spec.cwd)
+        .unwrap()
+        .join(format!("{}.jsonl", handle.session_id));
+    let mut file = std::fs::OpenOptions::new()
+        .append(true)
+        .open(&path)
+        .unwrap();
+    file.write_all(b"{}\n".repeat(65537).as_slice()).unwrap();
+    writeln!(file, "{{broken").unwrap();
+    drop(file);
+    assert!(client.history_page(&handle, &spec.cwd, None).await.is_err());
+    let mut resumed = client
+        .resume_session(&handle, &spec, AgentResumePurpose::Interactive)
+        .await
+        .unwrap();
+    resumed.start_turn("again", &spec.config).await.unwrap();
+    assert_eq!(finish(resumed.as_mut()).await, "Claude: again");
+    resumed.close().await.unwrap();
 }

@@ -1,4 +1,6 @@
 export const schedules = {
+  openInWorkspace: "워크스페이스에서 보기",
+  openTargetSession: "대상 세션 열기",
   pageDescription: "정해진 시간에 에이전트를 자동으로 실행합니다.",
   activeToggle: "활성: {{title}}",
   templates: {
@@ -103,6 +105,10 @@ export const schedules = {
     },
   },
   history: "실행 기록",
+  runDetails: {
+    duration: "소요 시간: {{duration}}",
+    scheduledFor: "예정 시각: {{time}}",
+  },
   noRuns: "이 일정은 아직 실행되지 않았습니다.",
   back: "일정으로 돌아가기",
   running: "실행 중",
@@ -206,7 +212,8 @@ export const schedules = {
     noWorkspaces: "활성 워크스페이스가 없습니다",
     workspaceHint: "작업과 모든 에이전트가 이 워크스페이스에서 실행됩니다.",
     executionAgent: "실행 에이전트",
-    newAgent: "실행할 때마다 새 에이전트",
+    newAgent: "새 에이전트",
+    tempAgent: "임시 에이전트",
     searchAgents: "에이전트 검색...",
     noMatchingAgents: "일치하는 에이전트가 없습니다",
     executionAgentHint:

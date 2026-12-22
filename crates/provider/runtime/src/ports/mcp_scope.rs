@@ -1,7 +1,6 @@
 //! Scoped Ait MCP credentials chosen when a native session opens.
 //!
-//! The registry is owned by the Bot domain; Provider only asks for a decision and revokes the
-//! credential when the session it was issued for ends.
+//! The Host supplies single-Agent grants independently of the Bot credential registry.
 
 use std::collections::BTreeMap;
 
@@ -24,8 +23,9 @@ pub struct McpSubject<'a> {
 /// Credential decision for one native session opening.
 #[derive(Debug)]
 pub enum McpAccess {
-    /// Existing shared Agent MCP token and precedence rules.
-    Shared,
+    /// No scoped credential: the Agent's own token (ADR-1080) under the precedence rules of
+    /// ADR-202.
+    Unscoped,
     /// Scoped credential; `bot_session` sessions ignore `injectIntoAgents`.
     Scoped {
         /// Bearer credential, valid only in daemon memory until released or superseded.
@@ -38,6 +38,18 @@ pub enum McpAccess {
     },
     /// Inject no `ait` server and remove any configured `ait` entry.
     Denied,
+}
+
+/// Current Host grants for guest input to owner Agents.
+pub trait AgentShares: std::fmt::Debug + Send + Sync {
+    /// Whether the initial persistent grants are available for session and input decisions.
+    fn loaded(&self) -> bool;
+
+    /// Whether the authenticated author can still send as a whole-Host operator.
+    fn allows_host_input(&self, author: &model::share::GuestAuthor) -> bool;
+
+    /// Check one authenticated grant, or whether any writer exists at session launch.
+    fn writable(&self, agent: &str, grant: Option<model::share::VisitorGrant>) -> bool;
 }
 
 /// Issues and revokes scoped Ait MCP credentials for native sessions.

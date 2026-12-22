@@ -49,6 +49,7 @@ pub(super) struct Stream {
     session: String,
     turn: Option<String>,
     current: Option<(String, String)>,
+    streaming: Option<Streaming>,
     counts: BTreeMap<String, usize>,
     /// Calls awaiting their result, by native call id.
     tools: BTreeMap<String, Tool>,
@@ -66,6 +67,17 @@ pub(super) struct Stream {
     compactions: Compactions,
     /// The first child each running `task` call started, by call id (D16).
     cards: BTreeMap<String, Card>,
+}
+
+/// The assistant message OMP is streaming, as its `message_start` described it. A delta-only
+/// `message_update` (`set_event_filter` with `messageUpdates: "delta"`) carries the message's
+/// role alone, so the update's row and time come from here.
+#[derive(Debug)]
+struct Streaming {
+    /// Key anchor of the message (`native:omp:<session>:assistant:<timestamp>`).
+    anchor: String,
+    /// The message's creation time in RFC 3339.
+    timestamp: String,
 }
 
 /// The child that names a running `task` card, as Paseo's subagent card tracker keeps it.
@@ -197,6 +209,7 @@ impl Stream {
             session,
             turn: None,
             current: None,
+            streaming: None,
             counts: BTreeMap::new(),
             tools: BTreeMap::new(),
             call_uses: BTreeMap::new(),
@@ -211,6 +224,12 @@ impl Stream {
             compactions: Compactions::default(),
             cards: BTreeMap::new(),
         }
+    }
+
+    /// Seed timestamp ordinals contributed by records before this display window.
+    pub(super) fn with_counts(mut self, counts: BTreeMap<String, usize>) -> Self {
+        self.counts = counts;
+        self
     }
 
     /// Hold each live user message that arrives without a native entry id until the owner
@@ -401,7 +420,7 @@ impl Stream {
             }
             self.events.push_back(AgentTurnEvent::Timeline(NativeItem {
                 key,
-                turn_id: None,
+                turn_id: self.turn.clone(),
                 timestamp: Utc::now().to_rfc3339(),
                 item,
             }));
@@ -430,7 +449,7 @@ impl Stream {
             for item in items {
                 self.events.push_back(AgentTurnEvent::Timeline(NativeItem {
                     key: self.row_key(&identity, &item),
-                    turn_id: None,
+                    turn_id: self.turn.clone(),
                     timestamp: timestamp.clone(),
                     item,
                 }));
@@ -479,29 +498,46 @@ impl Stream {
         Ok(format!("native:omp:{}:{role}:{timestamp}", self.session))
     }
 
-    fn start(&mut self, message: &Value) -> Result<String, Error> {
+    /// Open the next row of `message`; an assistant message also becomes the one whose
+    /// delta-only updates follow.
+    fn start(&mut self, message: &Value) -> Result<(), Error> {
         let anchor = self.anchor(message)?;
+        if message["role"] == "assistant" {
+            self.streaming = Some(Streaming {
+                anchor: anchor.clone(),
+                timestamp: message_time(message)?,
+            });
+        }
+        self.open(anchor);
+        Ok(())
+    }
+
+    /// Open the next row anchored at `anchor` and return its key.
+    fn open(&mut self, anchor: String) -> String {
         let count = self.counts.entry(anchor.clone()).or_default();
         let key = format!("{anchor}:{}", *count);
         *count += 1;
         self.current = Some((anchor, key.clone()));
-        Ok(key)
+        key
     }
 
     fn message_key(&mut self, message: &Value) -> Result<String, Error> {
         let anchor = self.anchor(message)?;
-        if let Some((current, key)) = &self.current
-            && current == &anchor
-        {
-            return Ok(key.clone());
-        }
-        self.start(message)
+        Ok(self.row(anchor))
     }
 
-    fn item(key: String, message: &Value, item: Value) -> Result<NativeItem, Error> {
+    /// The key of the open row anchored at `anchor`, opening one when another row is open.
+    fn row(&mut self, anchor: String) -> String {
+        match &self.current {
+            Some((current, key)) if *current == anchor => key.clone(),
+            _ => self.open(anchor),
+        }
+    }
+
+    fn item(&self, key: String, message: &Value, item: Value) -> Result<NativeItem, Error> {
         Ok(NativeItem {
             key,
-            turn_id: None,
+            turn_id: self.turn.clone(),
             timestamp: message_time(message)?,
             item,
         })
@@ -546,7 +582,10 @@ impl Stream {
             "custom" if message["display"] == false => return Ok(()),
             "custom" => self.custom_message(message),
             "user" => self.user_message(message, native),
-            "assistant" => self.assistant_message(message),
+            "assistant" => {
+                self.streaming = None;
+                self.assistant_message(message)
+            }
             "toolResult" => self.tool_result(message),
             "bashExecution" => self.bash_execution(message),
             "system" | "pythonExecution" | "hookMessage" | "branchSummary"
@@ -585,7 +624,7 @@ impl Stream {
         };
         let item = json!({"type":"tool_call","callId":call,"name":"bash","status":status,
             "detail":detail,"error":null});
-        let entry = Self::item(self.tool_key(&call), message, item)?;
+        let entry = self.item(self.tool_key(&call), message, item)?;
         self.events.push_back(AgentTurnEvent::Timeline(entry));
         Ok(())
     }
@@ -616,7 +655,7 @@ impl Stream {
             let identity = call["id"].as_str().unwrap_or(id);
             self.events.push_back(AgentTurnEvent::Timeline(NativeItem {
                 key: self.tool_key(identity),
-                turn_id: None,
+                turn_id: self.turn.clone(),
                 timestamp: timestamp.clone(),
                 item,
             }));
@@ -637,7 +676,7 @@ impl Stream {
             );
         self.events.push_back(AgentTurnEvent::Timeline(NativeItem {
             key: format!("native:omp:{}:compaction:{id}", self.session),
-            turn_id: None,
+            turn_id: self.turn.clone(),
             timestamp,
             item: events::compaction_entry(entry),
         }));
@@ -703,7 +742,7 @@ impl Stream {
         self.task_card(call, &mut item, None);
         self.progress(NativeItem {
             key,
-            turn_id: None,
+            turn_id: self.turn.clone(),
             timestamp: Utc::now().to_rfc3339(),
             item,
         });
@@ -747,7 +786,7 @@ impl Stream {
         let key = self.message_key(message)?;
         let display = self.text(&message["content"])?;
         let item = self.user_item(&key, native.unwrap_or(&key), &display);
-        let entry = Self::item(key, message, item)?;
+        let entry = self.item(key, message, item)?;
         self.identities.shown.insert(shown);
         match native {
             Some(id) => {
@@ -788,7 +827,7 @@ impl Stream {
         // The row's key is deterministic, so live output and replay share its call id.
         let item = events::custom(message, &text, &key);
         self.events
-            .push_back(AgentTurnEvent::Timeline(Self::item(key, message, item)?));
+            .push_back(AgentTurnEvent::Timeline(self.item(key, message, item)?));
         Ok(())
     }
 
@@ -802,7 +841,7 @@ impl Stream {
         }
         let key = self.message_key(message)?;
         let item = self.user_item(&key, &key, text);
-        let entry = Self::item(key, message, item)?;
+        let entry = self.item(key, message, item)?;
         self.identities.shown.insert(shown);
         self.events.push_back(AgentTurnEvent::Timeline(entry));
         Ok(())
@@ -832,7 +871,7 @@ impl Stream {
                     let key = format!("{key}:{index}");
                     let item = json!({"type":if thinking{"reasoning"}else{"assistant_message"},"messageId":key,"text":preview(text)});
                     self.events
-                        .push_back(AgentTurnEvent::Timeline(Self::item(key, message, item)?));
+                        .push_back(AgentTurnEvent::Timeline(self.item(key, message, item)?));
                 }
                 Some("toolCall") => self.track_call(block, &anchor)?,
                 Some("image") => {
@@ -840,7 +879,7 @@ impl Stream {
                     let image = self.display_image(block)?;
                     let item = json!({"type":"assistant_message","messageId":key,"text":image});
                     self.events
-                        .push_back(AgentTurnEvent::Timeline(Self::item(key, message, item)?));
+                        .push_back(AgentTurnEvent::Timeline(self.item(key, message, item)?));
                 }
                 _ => {}
             }
@@ -931,7 +970,7 @@ impl Stream {
             if index == 0 {
                 self.task_card(id, &mut item, Some(report));
             }
-            let entry = Self::item(self.row_key(identity, &item), message, item)?;
+            let entry = self.item(self.row_key(identity, &item), message, item)?;
             self.events.push_back(AgentTurnEvent::Timeline(entry));
         }
         Ok(())
@@ -995,7 +1034,7 @@ impl Stream {
         for item in items {
             self.progress(NativeItem {
                 key: self.row_key(&identity, &item),
-                turn_id: None,
+                turn_id: self.turn.clone(),
                 timestamp: Utc::now().to_rfc3339(),
                 item,
             });
@@ -1019,7 +1058,7 @@ impl Stream {
         self.todos.recorded = Some(item.clone());
         self.todos.shown = Some(item.clone());
         let key = format!("native:omp:{}:todo:{id}", self.session);
-        let entry = Self::item(key, message, item)?;
+        let entry = self.item(key, message, item)?;
         self.events.push_back(AgentTurnEvent::Timeline(entry));
         Ok(())
     }
@@ -1126,24 +1165,7 @@ impl Stream {
                 self.start(&event["message"])?;
             }
             Some("message_end") => self.message(&event["message"])?,
-            Some("message_update") => {
-                let update = &event["assistantMessageEvent"];
-                if matches!(
-                    update["type"].as_str(),
-                    Some("text_delta" | "thinking_delta")
-                ) {
-                    let message = &event["message"];
-                    let base = self.message_key(message)?;
-                    let index = update["contentIndex"]
-                        .as_u64()
-                        .ok_or(Error::Field("assistantMessageEvent.contentIndex"))?;
-                    let key = format!("{base}:{index}");
-                    let item = json!({"type":if update["type"]=="thinking_delta"{"reasoning"}else{"assistant_message"},
-                        "messageId":key,"text":preview(update["delta"].as_str().ok_or(Error::Field("assistantMessageEvent.delta"))?)});
-                    let entry = Self::item(key, message, item)?;
-                    self.progress(entry);
-                }
-            }
+            Some("message_update") => self.message_update(event)?,
             Some("tool_execution_start" | "tool_execution_update" | "tool_execution_end") => {
                 self.tool_execution(event)?;
             }
@@ -1151,6 +1173,46 @@ impl Stream {
             // AgentSession owns the settled/abort lifecycle; an agent_end may precede retry.
             _ => self.telemetry(event),
         }
+        Ok(())
+    }
+
+    /// Show a streamed text or thinking delta as progress on its message's row.
+    ///
+    /// A full `message_update` repeats its message, which names the row. A delta-only one
+    /// carries the role alone, so it belongs to the assistant message being streamed; OMP
+    /// numbers its `messageId` by the innermost open message, which another message announced
+    /// meanwhile can take, so the id is not compared. Without a streamed message the delta is
+    /// not shown: `message_end` still carries the whole text.
+    fn message_update(&mut self, event: &Value) -> Result<(), Error> {
+        let update = &event["assistantMessageEvent"];
+        let kind = match update["type"].as_str() {
+            Some("text_delta") => "assistant_message",
+            Some("thinking_delta") => "reasoning",
+            _ => return Ok(()),
+        };
+        let message = &event["message"];
+        let (base, timestamp) = if message.get("timestamp").is_some() {
+            (self.message_key(message)?, message_time(message)?)
+        } else if let Some(streaming) = &self.streaming {
+            let (anchor, timestamp) = (streaming.anchor.clone(), streaming.timestamp.clone());
+            (self.row(anchor), timestamp)
+        } else {
+            return Ok(());
+        };
+        let index = update["contentIndex"]
+            .as_u64()
+            .ok_or(Error::Field("assistantMessageEvent.contentIndex"))?;
+        let delta = update["delta"]
+            .as_str()
+            .ok_or(Error::Field("assistantMessageEvent.delta"))?;
+        let key = format!("{base}:{index}");
+        let item = json!({"type":kind,"messageId":key,"text":preview(delta)});
+        self.progress(NativeItem {
+            key,
+            turn_id: self.turn.clone(),
+            timestamp,
+            item,
+        });
         Ok(())
     }
 

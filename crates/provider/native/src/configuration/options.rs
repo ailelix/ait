@@ -59,11 +59,27 @@ pub(super) fn validate(
         "claude" => CLAUDE,
         _ => return Err(AgentSessionError::Rejected),
     };
-    if options.iter().all(|(key, value)| field(fields, key, value)) {
+    if options
+        .iter()
+        .all(|(key, value)| field(fields, key, value) || provider_base_url(provider, key, value))
+    {
         Ok(())
     } else {
         Err(AgentSessionError::Rejected)
     }
+}
+
+/// A dotted `model_providers.<id>.base_url` override for Codex: Codex applies the runtime
+/// config layer key by key, so this replaces only where the user's own provider sends requests
+/// (a host routing one session through a local recording proxy) and keeps its name, auth and
+/// wire settings from `config.toml`.
+fn provider_base_url(provider: &str, key: &str, value: &Value) -> bool {
+    provider == "codex"
+        && key
+            .strip_prefix("model_providers.")
+            .and_then(|rest| rest.strip_suffix(".base_url"))
+            .is_some_and(|id| super::identifier(id) && !id.contains('.'))
+        && Rule::Text.accepts(value)
 }
 
 const CODEX: &[(&str, Rule)] = &[
@@ -103,6 +119,11 @@ const CODEX: &[(&str, Rule)] = &[
         "web_search",
         Rule::Choice(&["disabled", "cached", "indexed", "live"]),
     ),
+    // Where the built-in OpenAI provider sends inference, as `openai_base_url` in Codex's
+    // runtime config layer: the per-session counterpart of `ANTHROPIC_BASE_URL` for Claude, for
+    // a host that routes one session through a local recording proxy. Codex no longer reads
+    // `OPENAI_BASE_URL` from the environment.
+    ("openai_base_url", Rule::Text),
     (
         "plugins",
         Rule::Map(&Rule::Object(&[(
@@ -205,6 +226,11 @@ const CLAUDE: &[(&str, Rule)] = &[
                 ]),
             ),
             ("sandbox", Rule::Object(CLAUDE_SANDBOX)),
+            // Environment for this one session, as the `env` of Claude Code's `--settings`
+            // document: unlike the process environment it outranks the user's own
+            // `~/.claude/settings.json`, so a host can point one session's `ANTHROPIC_BASE_URL`
+            // at a local recording proxy even where the user's settings set it too.
+            ("env", Rule::Map(&Rule::Text)),
         ]),
     ),
 ];

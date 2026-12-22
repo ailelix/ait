@@ -288,6 +288,46 @@ export const AGENT_PROVIDER_DEFINITIONS: AgentProviderDefinition[] = [
     },
   },
   {
+    id: "ait-agent",
+    label: "AIT Agent",
+    description: "Built-in coding agent with configurable file and Bash permissions",
+    defaultModeId: "review",
+    modes: [
+      {
+        id: "review",
+        label: "Review edits and commands",
+        description: "Approve each file change and Bash command on the host.",
+        icon: "Shield",
+        colorTier: "safe",
+      },
+      {
+        id: "plan",
+        label: "Plan Mode",
+        description:
+          "Answer questions or propose a plan without editing files or running commands.",
+        icon: "ShieldEllipsis",
+        colorTier: "planning",
+      },
+      {
+        id: "acceptEdits",
+        label: "Auto-edit files",
+        description:
+          "Create and edit project files automatically. Approve each Bash command on the host.",
+        icon: "ShieldPlus",
+        colorTier: "moderate",
+      },
+      {
+        id: "yolo",
+        label: "YOLO",
+        description:
+          "Skip approval for edits and Bash in this session. Commands run as the host user with access outside the project and to the network.",
+        icon: "ShieldOff",
+        colorTier: "dangerous",
+        isUnattended: true,
+      },
+    ],
+  },
+  {
     id: "pi",
     label: "Pi",
     description: "Minimal terminal-based coding agent with multi-provider LLM support",

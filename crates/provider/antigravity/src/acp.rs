@@ -3,6 +3,7 @@
 
 mod child_events;
 mod config;
+mod daemons;
 pub(super) mod history;
 mod projection;
 mod questions;
@@ -78,6 +79,7 @@ pub(super) struct Session {
     completion_fixes: bool,
     warned_resume: bool,
     transport: Option<Transport>,
+    daemons: daemons::Daemons,
     diagnostics: Diagnostics,
     running: Option<turn::Running>,
     active: Option<String>,
@@ -217,6 +219,7 @@ async fn open_with_selection(
         warned_resume: false,
         diagnostics: transport.diagnostics.clone(),
         transport: Some(transport),
+        daemons: daemons::Daemons::default(),
         running: None,
         active: None,
         events: VecDeque::new(),
@@ -226,7 +229,7 @@ async fn open_with_selection(
         harness: None,
         account: account.filter(|identity| Some(identity) == observed_account.as_ref()),
     };
-    session.connect_harness(harness, &initialized).await;
+    session.connect_harness(harness).await;
     Ok(session)
 }
 
@@ -248,16 +251,14 @@ fn validate_handle(handle: &AgentPersistenceHandle, cwd: &str) -> Result<(), Age
 }
 
 impl Session {
-    async fn connect_harness(
-        &mut self,
-        prepared: Option<super::harness::Prepared>,
-        initialized: &Value,
-    ) {
-        let Some(prepared) = prepared else { return };
-        let version = initialized["agentInfo"]["version"]
-            .as_str()
-            .unwrap_or_default();
-        let Ok(client) = prepared.bind(&self.id, version, &self.client.program).await else {
+    async fn connect_harness(&mut self, prepared: Option<super::harness::Prepared>) {
+        let Some(prepared) = prepared else {
+            tracing::warn!(
+                "Antigravity harness log is missing; private harness features are unavailable"
+            );
+            return;
+        };
+        let Ok(client) = prepared.bind(&self.id).await else {
             return;
         };
         let history_source = self
@@ -273,12 +274,16 @@ impl Session {
             history_source,
         )
         .await
+        .inspect_err(|error| tracing::warn!(reason = %error, "Antigravity harness stream failed"))
         .ok();
     }
 
     async fn reap(&mut self) -> Result<(), AgentSessionError> {
-        if let Some(running) = self.running.take() {
-            self.transport = running.finish().await?;
+        if let Some(running) = self.running.take()
+            && let Some((transport, daemons)) = running.finish().await?
+        {
+            self.transport = Some(transport);
+            self.daemons = daemons;
         }
         Ok(())
     }
@@ -382,9 +387,7 @@ impl Session {
         let blocks = prompt.blocks().inspect_err(|_| {
             self.input_error = Some("AGY input is empty, invalid or too large.");
         })?;
-        if blocks.iter().any(|block| block["type"] == "image")
-            && self.capabilities["promptCapabilities"]["image"] != true
-        {
+        if !prompt.images.is_empty() && !self.accepts_images() {
             self.input_error = Some(
                 "This AGY version does not support image input over ACP. Upgrade agy to 1.5.15 or newer and reopen the session, or send text without images.",
             );
@@ -431,6 +434,7 @@ impl Session {
             (&self.id, &turn, &rpc),
             self.client.images.clone(),
             self.completion_fixes,
+            std::mem::take(&mut self.daemons),
         ));
         self.active = Some(turn.clone());
         Ok(turn)
@@ -494,6 +498,24 @@ impl Session {
 
 #[async_trait::async_trait]
 impl AgentSession for Session {
+    async fn service_realtime(&mut self) -> Result<(), AgentSessionError> {
+        if self.active.is_none() && !self.closed {
+            self.reap().await?;
+            if let Some(transport) = &mut self.transport
+                && self
+                    .daemons
+                    .poll_idle(transport, &self.id, &mut self.events)
+                    .is_err()
+            {
+                // No active prompt can fail here. Reconnect on the next explicit input.
+                self.harness.take();
+                self.transport = None;
+                self.daemons = daemons::Daemons::default();
+            }
+        }
+        Ok(())
+    }
+
     fn supports_descendant_controls(&self) -> bool {
         self.harness
             .as_ref()
@@ -513,7 +535,44 @@ impl AgentSession for Session {
             .is_some_and(super::harness::bridge::Bridge::connected);
         settings["capabilities"]["supportsChildGuide"] = json!(connected);
         settings["capabilities"]["supportsChildStop"] = json!(connected);
+        settings["capabilities"]["supportsSteer"] = json!(connected);
         Some(settings)
+    }
+    async fn steer_turn(&mut self, turn_id: &str, text: &str) -> Result<(), AgentSessionError> {
+        self.steer_input(turn_id, &AgentPrompt::text(text)).await
+    }
+    async fn steer_input(
+        &mut self,
+        turn_id: &str,
+        prompt: &AgentPrompt,
+    ) -> Result<(), AgentSessionError> {
+        prompt.validate()?;
+        if self.active.as_deref() != Some(turn_id) || self.closed {
+            return Err(AgentSessionError::Busy);
+        }
+        if !prompt.images.is_empty() || !prompt.attachments.is_empty() {
+            return Err(AgentSessionError::Busy);
+        }
+        let Some(harness) = self.harness.as_ref().filter(|bridge| bridge.connected()) else {
+            return Err(AgentSessionError::Busy);
+        };
+        let Some(running) = &self.running else {
+            return Err(AgentSessionError::Busy);
+        };
+        running.push_pending_steer(prompt.client_message_id.clone(), &prompt.text);
+        match harness
+            .steer_root(&prompt.text, prompt.client_message_id.as_deref())
+            .await
+        {
+            Ok(()) => Ok(()),
+            Err(AgentSessionError::Busy | AgentSessionError::Rejected) => {
+                if let Some(running) = &self.running {
+                    running.remove_pending_steer(prompt.client_message_id.as_deref(), &prompt.text);
+                }
+                Err(AgentSessionError::Busy)
+            }
+            Err(error) => Err(error),
+        }
     }
     fn begin_child_guide(
         &mut self,
@@ -632,6 +691,10 @@ impl AgentSession for Session {
     ) -> Result<String, AgentSessionError> {
         self.start(&AgentPrompt::text(text), config).await
     }
+    fn accepts_images(&self) -> bool {
+        !self.closed && self.capabilities["promptCapabilities"]["image"] == true
+    }
+
     async fn start_input(
         &mut self,
         prompt: &AgentPrompt,

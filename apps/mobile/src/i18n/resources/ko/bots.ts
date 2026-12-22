@@ -3,43 +3,77 @@ import { bots as enBots } from "../en/bots";
 export const bots = {
   modeCapWarning:
     "에이전트가 명령을 실행할 수 있는 모드는 이 컴퓨터의 Ait 자격 증명을 읽고 Bot의 Ait 제한을 우회하는 것도 허용합니다. 에이전트가 무인으로 처리해도 되는 작업에만 허용하세요.",
-  commandReachWarning:
-    "Bot은 직접 시작한 에이전트를 포함해 이 워크스페이스의 모든 에이전트에 프롬프트를 보내고 설정을 변경할 수 있습니다. 이러한 에이전트는 각자의 권한을 유지하므로 Bot의 프롬프트가 Bot 자체의 제한을 넘는 기능에 닿을 수 있습니다.",
   terminalsWarning:
     "터미널은 이 컴퓨터에서 명령을 실행하므로 이 컴퓨터의 Ait 자격 증명을 읽고 Bot의 Ait 제한을 우회할 수 있습니다. 에이전트가 무인으로 처리해도 되는 작업에만 사용하세요.",
-  noteInstructionsInInput:
-    "이 프로바이더는 업데이트 가능한 시스템 프롬프트를 지원하지 않으므로 Bot의 기본 지침과 메모리가 대화 입력에 추가됩니다.",
-  noteNoReadOnlyMode:
-    "이 프로바이더에는 읽기 전용 모드가 없어 Bot이 기본 모드로 실행됩니다. 승인이 필요한 쓰기는 자동으로 거부되지만 프로바이더가 승인 없이 허용하는 작업은 차단되지 않으며, 여기에는 이 컴퓨터의 Ait 자격 증명을 읽고 Bot의 Ait 제한을 우회하는 것도 포함됩니다.",
-  noteToolsNeedApproval:
-    "이 프로바이더는 Ait 도구를 사전 승인할 수 없으므로 승인이 필요한 Ait 도구 호출은 자동으로 거부됩니다. Bot은 대화만 가능하고 에이전트를 시작하거나 관리하지 못할 수 있습니다.",
   noteNoAitTools: "이 프로바이더는 Ait 도구 연결을 지원하지 않으므로 Bot은 대화만 할 수 있습니다.",
   permissions: "권한",
   permissionsHint: "권한 변경은 Bot의 다음 턴부터 적용됩니다.",
-  groupObserve: "관찰(항상 켜짐): 에이전트, 활동, 프로바이더 보기",
-  groupAgents: "에이전트: 에이전트 생성, 프롬프트 전송 및 설정 변경",
-  groupCreateAgents: "에이전트 생성: 작업용 새 에이전트 시작",
-  groupManageAgents: "에이전트 관리: 프롬프트 전송 및 설정 변경",
-  groupCreateWorkspaces: "워크스페이스 생성: 이 프로젝트에 새 worktree 워크스페이스",
-  createWorkspacesHint:
-    "Bot은 별도 작업이나 병렬 작업에 전용 브랜치와 체크아웃을 만들고 그곳에서 에이전트를 시작할 수 있습니다. 다른 프로젝트에는 워크스페이스를 만들 수 없습니다.",
+  groupObserve: "Agent, 예약 작업, 프로바이더 보기 및 메모장 편집",
+  sectionAutomation: "워크스페이스와 자동화",
+  modeCap: "Bot이 시작할 수 있는 Agent",
+  agentEmpty: "목록이 비어 있습니다. Bot이 Agent를 시작하려면 세션 설정을 추가하세요.",
+  agentAdd: "Agent 추가",
+  agentEdit: "편집",
+  agentRemove: "삭제",
+  agentDuplicate: "이미 추가한 설정입니다.",
+  agentUnavailable: "모델 또는 권한 모드를 사용할 수 없습니다.",
+  agentUpgrade: "Agent별로 설정하려면 Host를 업데이트하세요.",
+  agentLegacy:
+    "기존 권한으로는 아래 제공자의 모든 모델을 사용할 수 있습니다. 첫 설정을 추가하면 아래 권한이 모두 대체됩니다.",
+  agentClearLegacy: "기존 권한 지우기",
+  modeNotAllowed: "사용 안 함",
+  levelTitle: "Bot이 할 수 있는 일",
+  level: {
+    observe: "보기만",
+    assistant: "어시스턴트",
+    manager: "매니저",
+    custom: "사용자 지정",
+  },
+  levelSummary: {
+    observe: "Agent와 예약 작업 상태에 답하기만 하고 아무것도 바꾸지 않습니다.",
+    assistant:
+      "Agent를 시작하고 중지하며, 자신이 시작한 Agent에 지시하고 예약 작업을 관리합니다. 워크트리 생성, 스크립트, 터미널은 사용할 수 없습니다.",
+    manager:
+      "직접 시작한 Agent에도 지시하고, 이 프로젝트에 워크트리를 만들고 워크스페이스 스크립트를 실행합니다. 터미널은 꺼진 상태로 둡니다.",
+    custom: "아래에서 항목별로 선택하세요.",
+  },
+  channelAccess: {
+    title: "권한",
+    option: {
+      same: "Ait와 동일",
+      observe: "보기만",
+      chat: "대화만",
+    },
+    summary: {
+      same: "이 계정에 메시지를 보낼 수 있는 사람은 Ait에서 Bot에게 허용된 모든 것을 사용합니다.",
+      observe: "에이전트, 일정, 티켓 상태를 물어볼 수 있지만 Bot은 아무것도 바꾸지 않습니다.",
+      chat: "Bot과 대화만 할 수 있고, Ait 도구는 사용하지 않습니다.",
+    },
+  },
+  manageScope: {
+    off: "끔",
+    bot: "Bot이 시작한 Agent만",
+    all: "모든 Agent",
+  },
+  alwaysAllowed: "항상 허용",
+  highRisk: "고위험",
+  commandRiskHint:
+    "이 컴퓨터에서 명령을 실행하므로 Ait 자격 증명을 읽고 Bot의 제한을 우회할 수 있습니다.",
+  commandReachHint: "직접 시작한 Agent에도 적용됩니다. 그 Agent들은 각자의 권한을 유지합니다.",
+  unattendedModeHint: "확인 없이 명령을 실행하므로 Agent가 Bot의 제한을 우회할 수 있습니다.",
+  agentModeFor: "{{provider}} Agent 모드",
+  providerUnavailableHint: "사용할 수 없습니다. '사용 안 함'을 선택하면 제거됩니다.",
+  noProviders: "아직 준비된 프로바이더가 없습니다.",
+  groupAgents: "Agent 생성, 지시 및 설정",
+  groupCreateAgents: "Agent 생성",
+  groupManageAgents: "Agent 지시 및 설정 변경",
+  groupCreateWorkspaces: "이 프로젝트에 워크트리 생성",
   sectionAgents: "에이전트",
-  sectionWorkspaces: "워크스페이스",
-  sectionAutomation: "자동화",
-  groupStop: "중지: 에이전트 취소 및 중지",
-  groupSchedules: "일정: 일정 생성 및 관리",
-  groupScripts: "스크립트: 워크스페이스 스크립트 실행",
-  groupTerminals: "터미널: 터미널 생성 및 입력",
-  permissionRiskHint: "명령을 실행할 수 있습니다.",
-  modeCap: "기본 에이전트 모드",
-  modeNotAllowed: "허용 안 함",
-  modeCapHint:
-    "Bot이 각 제공자에서 시작하는 에이전트의 모드를 선택하세요. Bot은 이 모드만 사용할 수 있습니다. 제공자를 사용하지 못하게 하려면 허용 안 함을 선택하세요.",
-  providerUnavailable: "{{provider}} (사용할 수 없음)",
-  readOnlyHint:
-    "Bot은 프로바이더가 제공하는 가장 엄격한 모드로 실행되며(Claude는 기본 모드이고 직접 설정한 허용 규칙은 계속 적용됩니다) 변경은 Bot이 시작한 에이전트에 맡깁니다.",
+  groupStop: "Agent 취소 및 중지",
+  groupSchedules: "일정 생성 및 관리",
+  groupScripts: "작업 공간 스크립트 실행",
+  groupTerminals: "터미널 생성 및 입력",
   title: "Bot",
-  chat: "채팅",
   settings: "설정",
   provider: "제공자",
   model: "모델",
@@ -47,8 +81,7 @@ export const bots = {
   thinking: "추론",
   defaultOption: "제공자 기본값",
   save: "저장",
-  setupTitle: "워크스페이스 Bot 설정",
-  setupHint: "Bot은 이 워크스페이스를 관리하며 이 탭을 닫아도 계속 실행됩니다.",
+  enable: "Bot 활성화",
   setup: "Bot 설정",
   clearMemory: "저장된 메모리 지우기",
   notConfigured: "이 워크스페이스에는 아직 Bot이 없습니다. 호스트 소유자만 설정할 수 있습니다.",
@@ -61,8 +94,6 @@ export const bots = {
   conversation: "대화",
   conversationOwner: "Ait (나)",
   conversationOtherChannel: "기타 채널",
-  conversationReadOnly:
-    "읽기 전용: 이 대화는 {{channel}}에서 진행됩니다. 여기서는 Ait 대화에서만 메시지를 보낼 수 있습니다.",
   session: "Bot 세션",
   reset: "Reset conversation",
   resetSharedConfirm:
@@ -71,21 +102,23 @@ export const bots = {
     "Reset this conversation? Existing messages will be kept and the latest Bot settings will take effect.",
   configurationHint: "Model changes take effect after you reset the Bot conversation.",
   memory: "메모리",
-  memoryHint: "PR 제목 언어나 답변 스타일처럼 Bot이 매 답변 전에 읽는 기본 설정입니다.",
   saveMemory: "메모리 저장",
   memoryConflict: "메모리가 다른 곳에서 변경되었습니다. 다시 저장하기 전에 새로 불러오세요.",
   resumeToEdit: "변경하려면 Bot을 다시 시작하세요.",
   reload: "새로고침",
-  pause: "일시 중지",
   remove: "Bot 제거",
   removeConfirm:
     "이 Bot을 제거할까요? 대화 기록은 더 이상 표시되지 않고, 메모리는 유지되며, Telegram 및 Feishu 연결은 해제됩니다.",
   paused: "일시 중지됨",
-  resume: "다시 시작",
   directoryMissing:
     "워크스페이스 디렉터리가 없어 Bot이 일시 중지되었습니다. 디렉터리를 복원한 뒤 다시 시작하세요.",
   requestFailed: "요청 실패",
   tooLong: "메시지는 16 KiB 이하여야 합니다.",
+  tooManyPictures:
+    "메시지 하나에는 이미지를 최대 8개까지 첨부할 수 있습니다. 일부를 제거한 뒤 다시 보내세요.",
+  picturesTooLarge:
+    "이미지는 하나당 10 MiB 및 8,000만 화소, 모두 합쳐 40 MiB 이하여야 합니다. 더 작은 이미지를 보내거나 개수를 줄이세요.",
+  picturesOnly: "Bot은 이미지만 받을 수 있습니다.",
   memoryTooLong: "메모리는 32 KiB 이하여야 합니다.",
   channels: "채널",
   githubChannel: enBots.githubChannel,
@@ -104,7 +137,6 @@ export const bots = {
   receptionMentions: "Mentions only",
   receptionAll: "All messages",
   receptionDirect: "On",
-  chatDisabledHint: "Messages from this chat are ignored.",
   chatReception: "Chat reception",
   chatReceptionHint:
     "Each chat has its own reception settings. Chats connected to this Bot share its conversation.",
@@ -113,7 +145,6 @@ export const bots = {
   directChat: "Direct message",
   listenAllPermissions:
     "Requires {{platform}} permission to receive group messages from users and bots.",
-  mentionsOnly: "Only messages that mention the Bot are processed.",
   noReplyNeeded: "No reply needed.",
   channelEnabled: "사용",
   channelConnected: "연결됨",
@@ -256,7 +287,7 @@ export const bots = {
     wakeScopeOwn: "자신의 작업만(기본값)",
     wakeScopeAll: "이 워크스페이스의 모든 알림",
     wakeScopeHint:
-      "자신의 작업은 Bot이 시작한 에이전트와 일정입니다. 모두를 선택하면 이 워크스페이스의 다른 에이전트, 일정, 터미널 이벤트도 Bot 턴을 시작하므로 모델 호출이 늘어납니다.",
+      "기본값은 Bot이 시작한 Agent와 일정입니다. 모든 알림을 선택하면 모델 사용량이 늘어날 수 있습니다.",
     recent: "최근 알림",
     empty: "아직 알림이 없습니다.",
     state: {
@@ -383,11 +414,13 @@ export const bots = {
     cancelled: "취소됨",
   },
   directory: {
+    openChat: "Bot 채팅 열기",
+    openSettings: "Bot 설정",
     pageDescription:
       "채팅 메시지를 에이전트에게 맡깁니다. 각 Bot은 하나의 워크스페이스에 속하고 하나의 모델을 사용합니다.",
     title: "Bot",
     empty: "아직 Bot이 없습니다",
-    emptyDescription: "워크스페이스를 열고 Bot 탭을 추가해 설정하세요.",
+    emptyDescription: "워크스페이스 설정에서 Bot을 활성화하세요.",
     active: "활성",
     directoryMissing: "디렉터리 없음",
     open: "{{workspace}}의 Bot 열기",

@@ -6,6 +6,7 @@
 members = [
   "bins/*",
   "crates/*",
+  "crates/provider/ait",
   "crates/provider/antigravity",
   "crates/provider/builtin",
   "crates/provider/claude",
@@ -23,14 +24,16 @@ exclude = ["crates/provider"]
 resolver = "3"
 
 [workspace.package]
-version = "0.3.17"
+version = "0.3.25"
 edition = "2024"
 publish = false
 
 [workspace.dependencies]
 async-trait = "0.1.89"
+criterion = { version = "0.8.2", default-features = false, features = ["cargo_bench_support"] }
 host-link = { path = "crates/host-link" }
 api = { path = "crates/api" }
+authz = { path = "crates/authz" }
 bot = { path = "crates/bot" }
 browser = { path = "crates/browser" }
 domain = { path = "crates/domain" }
@@ -40,6 +43,7 @@ metadata = { path = "crates/metadata" }
 model = { path = "crates/model" }
 persistence = { path = "crates/persistence" }
 provider = { path = "crates/provider/runtime" }
+provider-ait = { path = "crates/provider/ait" }
 provider-antigravity = { path = "crates/provider/antigravity" }
 provider-builtin = { path = "crates/provider/builtin" }
 provider-claude = { path = "crates/provider/claude" }

@@ -1,4 +1,6 @@
-use domain::bot::permissions::{BotPermissions, ToolGroup};
+use std::collections::BTreeSet;
+
+use domain::bot::permissions::{BotPermissions, ManageScope, ToolGroup};
 
 use super::{SILENT_REPLY, compose, prefix, review, wake_input};
 
@@ -66,6 +68,7 @@ fn compose_reports_modes_and_follows_the_granted_groups() {
     let mut permissions = BotPermissions::default();
     permissions.groups.remove(&ToolGroup::Schedules);
     permissions.groups.insert(ToolGroup::Terminals);
+    permissions.agent_configs = None;
     permissions.modes.insert(
         "codex".to_owned(),
         vec!["auto".to_owned(), "read-only".to_owned()],
@@ -261,4 +264,61 @@ fn compose_follows_agent_and_workspace_creation() {
     let text = compose("", &permissions);
     assert!(text.contains("Starting agents is turned off"));
     assert!(text.contains("workspace_create"));
+}
+
+#[test]
+fn compose_states_the_management_scope() {
+    let own_only = "prompt and reconfigure only agents started by you";
+    assert!(compose("", &BotPermissions::default()).contains(own_only));
+    let all = BotPermissions {
+        manage_scope: ManageScope::All,
+        ..BotPermissions::default()
+    };
+    assert!(!compose("", &all).contains(own_only));
+    let no_management = BotPermissions {
+        groups: BTreeSet::from([ToolGroup::Observe]),
+        ..BotPermissions::default()
+    };
+    assert!(!compose("", &no_management).contains(own_only));
+}
+
+#[test]
+fn compose_explains_narrowed_channel_access() {
+    let text = compose("", &BotPermissions::default());
+    assert!(text.contains("access observe"));
+    assert!(text.contains("access chat"));
+}
+
+#[test]
+fn compose_shows_the_exact_settings_to_pass_to_agent_create() {
+    let permissions =
+        serde_json::from_value(serde_json::json!({"groups":["create_agents"],"modes":{},
+        "agentConfigs":[{"provider":"codex","model":"vendor/model","modeId":"auto",
+        "thinkingOptionId":"high","featureValues":{"fast_mode":false}}]}))
+        .unwrap();
+    let instructions = compose("", &permissions);
+    for part in [
+        "codex/vendor/model",
+        r#""modeId":"auto""#,
+        r#""thinkingOptionId":"high""#,
+        r#""features":{"fast_mode":false}"#,
+    ] {
+        assert!(instructions.contains(part), "{part}");
+    }
+    assert!(!instructions.contains("No provider may start agents"));
+}
+
+#[test]
+fn compose_tells_the_bot_how_pictures_arrive_and_how_to_send_one() {
+    let text = compose("", &BotPermissions::default());
+    for phrase in [
+        "lists them under images as file paths on this host",
+        "open its path with a tool that reads images if you have one",
+        "otherwise say that you cannot view it instead of guessing",
+        "put the picture's path in its prompt",
+        "![description](source)",
+        "Telegram, Feishu, Lark and QQ deliver it as a real picture",
+    ] {
+        assert!(text.contains(phrase), "missing: {phrase}");
+    }
 }

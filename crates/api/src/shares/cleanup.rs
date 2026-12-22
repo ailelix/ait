@@ -66,10 +66,8 @@ impl Owners {
         {
             tracing::error!("revoked guest terminals could not be closed");
         }
-        if let Some(execution) = &provider.agent_execution {
-            for revoked in &revoked {
-                cancel_agents(execution, revoked.grant).await;
-            }
+        for revoked in &revoked {
+            cancel_agents(&provider.agent_execution, revoked.grant).await;
         }
     }
 }
@@ -124,14 +122,13 @@ impl Owners {
         let Some(state) = self.terminal.upgrade() else {
             return Vec::new();
         };
-        let Some(terminals) = state.terminals.clone() else {
-            return Vec::new();
-        };
         match state
             .runtime
-            .run_queued(Some(terminals), model::ErrorCode::TerminalIo, |service| {
-                Ok(service.guest_terminals())
-            })
+            .run_queued(
+                state.terminals.clone(),
+                model::ErrorCode::TerminalIo,
+                |service| Ok(service.guest_terminals()),
+            )
             .await
         {
             Ok(entries) => entries,
@@ -148,9 +145,7 @@ impl Owners {
         let Some(provider) = self.provider.upgrade() else {
             return Vec::new();
         };
-        let Some(execution) = &provider.agent_execution else {
-            return Vec::new();
-        };
+        let execution = &provider.agent_execution;
         let mut grants = Vec::new();
         let mut cursor: Option<String> = None;
         for _ in 0..MAX_PAGES {

@@ -36,9 +36,9 @@ use metadata::worktrees::service::worktrees::Worktrees;
 use metadata::worktrees::service::worktrees::provisioning::WorkspaceWorktrees;
 use model::server::{Lifecycle, Limits, ServerInfo, VERSION};
 use model::{LifecycleIntent, Runtime};
-use provider::service::agent_execution::AgentExecution;
+use provider::service::agent_mcp::tokens::AgentTokens;
 use schedule::service::Schedules;
-use secrecy::{ExposeSecret, SecretString};
+use secrecy::SecretString;
 use terminal::service::Terminals;
 use tokio::sync::Semaphore;
 use tower_http::timeout::TimeoutLayer;
@@ -47,7 +47,6 @@ use voice::service::Speech;
 
 pub use auth::validate_token;
 pub use browser_auth::validate_browser_origin;
-use capabilities::installed_capabilities;
 pub use listener::LocalAddress;
 use listener::allowed_authorities;
 
@@ -85,7 +84,7 @@ struct Shared {
     managed_status: Arc<Mutex<serde_json::Value>>,
     runtime: Arc<Runtime>,
     token: SecretString,
-    agent_mcp_token: Option<SecretString>,
+    agent_tokens: Option<Arc<AgentTokens>>,
     browser_auth: browser_auth::BrowserAuth,
     authorities: Vec<String>,
     wildcard_listener: bool,
@@ -117,26 +116,25 @@ impl std::ops::Deref for Shared {
     }
 }
 
-/// Complete functional services installed independently at crate granularity.
-/// Each present service supplies every method owned by its crate; API connection methods are built in.
-#[derive(Debug, Default)]
+/// The complete functional services, one per crate; API connection methods are built in.
+#[derive(Debug)]
 pub struct Services {
     /// Workspace Bots, owned channels and private conversations.
-    pub bot: Option<bot::service::Bots>,
+    pub bot: bot::service::Bots,
     /// Project and Workspace metadata, configuration, labels, and automation.
-    pub metadata: Option<metadata::Service>,
+    pub metadata: metadata::Service,
     /// File, Git, Forge, worktree, recovery, and skill operations.
-    pub filesystem: Option<filesystem::Service>,
+    pub filesystem: filesystem::Service,
     /// Agent runtime metadata, native execution, and history.
-    pub provider: Option<provider::Service>,
+    pub provider: provider::Service,
     /// Persistent timed Agent executions.
-    pub schedule: Option<Schedules>,
+    pub schedule: Schedules,
     /// Connection-owned browser automation.
-    pub browser: Option<Broker>,
+    pub browser: Broker,
     /// Local terminal lifecycle and streaming.
-    pub terminal: Option<Terminals>,
+    pub terminal: Terminals,
     /// Voice conversations and dictation.
-    pub voice: Option<Speech>,
+    pub voice: Speech,
     /// Receives what waiting Agents read of the Agents they wait on, so a notice about a state
     /// the waiter already read is not delivered.
     pub wait_observer: Option<Arc<dyn model::agent_wait::WaitObserver>>,
@@ -182,16 +180,10 @@ impl Shared {
     }
 
     fn start_draining(&self) {
-        if let Some(bots) = &self.bot.bots {
-            bots.stop();
-        }
+        self.bot.bots.stop();
         self.relay.begin_shutdown();
-        if let Some(schedules) = &self.schedule.schedules {
-            schedules.stop();
-        }
-        if let Some(generator) = &self.filesystem.summary_source {
-            generator.shutdown();
-        }
+        self.schedule.schedules.stop();
+        self.filesystem.summary_source.shutdown();
         if let Some(names) = &self.workspace_names {
             names.shutdown();
         }
@@ -211,8 +203,10 @@ fn runtime_info(
     instance_id: String,
     services: &Services,
 ) -> Arc<Runtime> {
-    let implemented_capabilities = installed_capabilities(services);
-    let capabilities = registered_capabilities();
+    let implemented_capabilities: Vec<String> = capabilities::implemented_methods()
+        .map(|method| method.name.to_owned())
+        .collect();
+    let capabilities = registered_capabilities(&implemented_capabilities);
     Arc::new(Runtime::new(ServerInfo {
         server_id,
         version: Some(model::BUILD_VERSION.to_owned()),
@@ -233,12 +227,10 @@ fn serve_link(
     address: SocketAddr,
     server_id: &str,
     instance_id: &str,
-    bots: Option<&bot::service::Bots>,
+    bots: &bot::service::Bots,
 ) -> relay::Connector {
     let relay = relay::Connector::new(address, server_id.to_owned(), instance_id.to_owned());
-    if let Some(bots) = bots {
-        bots.attach_center(Arc::new(relay.hub().clone()));
-    }
+    bots.attach_center(Arc::new(relay.hub().clone()));
     relay
 }
 
@@ -251,15 +243,15 @@ fn validate_listener(address: SocketAddr, token: &SecretString) -> Result<(), Co
 }
 
 impl Api {
-    /// Accept a private host credential on the Agent MCP route only.
-    /// Configure before sharing or serving this API; the credential is never returned to clients.
+    /// Accept the per-Agent tokens of `tokens` on the Agent MCP route only, each acting as the
+    /// Agent it names (ADR-1080).
+    /// Configure before sharing or serving this API; a token is never returned to clients.
     /// # Errors
-    /// Returns invalid credential or shared-configuration errors.
-    pub fn with_agent_mcp_token(mut self, token: SecretString) -> Result<Self, ConfigError> {
-        validate_token(token.expose_secret())?;
+    /// Returns a shared-configuration error once the API is shared or serving.
+    pub fn with_agent_tokens(mut self, tokens: Arc<AgentTokens>) -> Result<Self, ConfigError> {
         Arc::get_mut(&mut self.shared)
             .ok_or(ConfigError::SharedConfiguration)?
-            .agent_mcp_token = Some(token);
+            .agent_tokens = Some(tokens);
         Ok(self)
     }
 
@@ -286,17 +278,10 @@ impl Api {
         Ok(self)
     }
 
-    /// Observe the Workspace Bots the Ait center may reach, for the daemon's publication;
-    /// `None` without the Bot service.
+    /// Observe the Workspace Bots the Ait center may reach, for the daemon's publication.
     #[must_use]
-    pub fn webhook_bots(
-        &self,
-    ) -> Option<tokio::sync::watch::Receiver<Vec<bot::service::WebhookBot>>> {
-        self.shared
-            .bot
-            .bots
-            .as_ref()
-            .map(bot::service::Bots::webhooks)
+    pub fn webhook_bots(&self) -> tokio::sync::watch::Receiver<Vec<bot::service::WebhookBot>> {
+        self.shared.bot.bots.webhooks()
     }
 
     /// Restore guest grants from the labels of Agents guests created before a restart.
@@ -332,9 +317,10 @@ impl Api {
             .metadata
             .creations
             .set_publisher(publisher.clone());
-        if let Some(execution) = &self.shared.provider.agent_execution {
-            execution.set_timeline_publisher(publisher);
-        }
+        self.shared
+            .provider
+            .agent_execution
+            .set_timeline_publisher(publisher);
     }
 
     /// Claim exclusive Relay control before sharing or serving the API.
@@ -392,58 +378,49 @@ impl Api {
         services: Services,
     ) -> Result<Self, ConfigError> {
         validate_listener(address, &token)?;
-        let relay = serve_link(address, &server_id, &instance_id, services.bot.as_ref());
+        let relay = serve_link(address, &server_id, &instance_id, &services.bot);
         let runtime = runtime_info(address, server_id, instance_id, &services);
         let services = composition::Parts::from(services);
-        let session_events = services
-            .agent_execution
-            .as_ref()
-            .map(AgentExecution::events)
-            .unwrap_or_default();
-        compose_automation_events(services.workspace_automation.as_ref(), &session_events)?;
-        let creations = creation_receipts(&services);
-        let (directory, has_git_fetch) = compose_directory(
+        let session_events = services.agent_execution.events();
+        compose_automation_events(&services.workspace_automation, &session_events)?;
+        let creations = services.agent_execution.creations();
+        let directory = compose_directory(
             services.directory,
-            services.worktrees.as_ref(),
+            &services.worktrees,
             services.git_fetch,
             &runtime,
             &session_events,
-            services.workspace_automation.is_some(),
         );
-        let directory_changes = directory.as_ref().and_then(Directory::changes);
+        let directory_changes = directory.changes();
         let metadata = Arc::new(metadata::dispatch::State {
-            push_tokens: services.push_tokens.map(shared_service),
+            push_tokens: shared_service(services.push_tokens),
             runtime: runtime.clone(),
-            daemon: services.daemon.map(Arc::new),
-            directory: directory.map(shared_service),
-            workspace_labels: services.workspace_labels.map(shared_service),
-            workspace_notepads: services.workspace_notepads.map(shared_service),
+            daemon: Arc::new(services.daemon),
+            directory: shared_service(directory),
+            workspace_labels: shared_service(services.workspace_labels),
+            workspace_notepads: shared_service(services.workspace_notepads),
             workspace_automation: services.workspace_automation,
-            workspace_state: services.workspace_state.map(shared_service),
+            workspace_state: shared_service(services.workspace_state),
             worktrees: services.worktrees,
-            workspace_recovery: services.workspace_recovery.map(shared_service),
-            github_projects: services.github_projects.map(shared_service),
+            workspace_recovery: shared_service(services.workspace_recovery),
+            workspace_storage: Arc::new(services.workspace_storage),
+            github_projects: shared_service(services.github_projects),
             session_events,
             creations,
-            has_agent_execution: services.agent_execution.is_some(),
-            has_terminals: services.terminals.is_some(),
-            has_git_fetch,
         });
         let filesystem = Arc::new(filesystem::dispatch::State {
             summary_source: services.summary_source.clone(),
             runtime: runtime.clone(),
-            checkout: services.checkout.map(shared_service),
-            forge: services.forge.map(shared_service),
-            files: services.files.map(shared_service),
+            checkout: shared_service(services.checkout),
+            forge: shared_service(services.forge),
+            files: shared_service(services.files),
         });
         let provider = Arc::new(provider::dispatch::State {
             runtime: runtime.clone(),
-            skills: services.skills.map(shared_service),
-            agent_runtime: None,
+            skills: shared_service(services.skills),
             agent_execution: services.agent_execution,
-            summary_source: services.summary_source.clone(),
+            summary_source: services.summary_source,
             directory_changes,
-            has_terminals: services.terminals.is_some(),
         });
         let terminal = terminal_activity::compose(
             &runtime,
@@ -462,7 +439,9 @@ impl Api {
                 schedule: schedule::dispatch::State {
                     schedules: services.schedules,
                 },
-                bot: services.bots,
+                bot: bot::dispatch::State {
+                    bots: services.bots,
+                },
                 wait_observer: services.wait_observer,
                 browser: browser::dispatch::State {
                     broker: services.browser,
@@ -471,7 +450,7 @@ impl Api {
                     runtime: runtime.clone(),
                     speech: services.speech,
                 }),
-                workspace_names: services.workspace_names,
+                workspace_names: Some(services.workspace_names),
                 shares: Arc::new(shares::Shares::new(&terminal, &provider)),
                 automation: Arc::default(),
                 peer_acceptance: peer_acceptance::PeerAcceptance::start(&metadata)?,
@@ -482,7 +461,7 @@ impl Api {
                 provider,
                 terminal,
                 token,
-                agent_mcp_token: None,
+                agent_tokens: None,
                 browser_auth: browser_auth::BrowserAuth::default(),
                 authorities: allowed_authorities(address),
                 wildcard_listener: address.ip().is_unspecified(),
@@ -493,6 +472,15 @@ impl Api {
     }
 
     fn start_runtime_services(self) -> Result<Self, ConfigError> {
+        let book: Arc<dyn provider::ports::mcp_scope::AgentShares> = self.shared.shares.clone();
+        if !self
+            .shared
+            .provider
+            .agent_execution
+            .attach_shares(Arc::downgrade(&book))
+        {
+            return Err(ConfigError::SharedConfiguration);
+        }
         workspace_cleanup::configure(&self.shared)?;
         terminal::connection::maintain(&self.shared.terminal);
         Ok(self)
@@ -582,30 +570,30 @@ impl Api {
         if let Some(names) = &self.shared.workspace_names {
             names.wait_closed().await;
         }
-        if let Some(schedules) = &self.shared.schedule.schedules
-            && schedules.shutdown().await.is_err()
-        {
+        if self.shared.schedule.schedules.shutdown().await.is_err() {
             tracing::error!("schedule shutdown failed");
         }
-        if let Some(bots) = &self.shared.bot.bots
-            && bots.shutdown().await.is_err()
-        {
+        if self.shared.bot.bots.shutdown().await.is_err() {
             tracing::error!("Bot shutdown failed");
         }
-        if let Some(terminals) = self.shared.terminal.terminals.clone() {
-            let result = tokio::task::spawn_blocking(move || {
-                terminals
-                    .lock()
-                    .map_err(|_| terminal::Error::Io)?
-                    .shutdown()
-            })
-            .await;
-            if !matches!(result, Ok(Ok(()))) {
-                tracing::error!("terminal shutdown failed");
-            }
+        let terminals = self.shared.terminal.terminals.clone();
+        let result = tokio::task::spawn_blocking(move || {
+            terminals
+                .lock()
+                .map_err(|_| terminal::Error::Io)?
+                .shutdown()
+        })
+        .await;
+        if !matches!(result, Ok(Ok(()))) {
+            tracing::error!("terminal shutdown failed");
         }
-        if let Some(execution) = &self.shared.provider.agent_execution
-            && execution.shutdown().await.is_err()
+        if self
+            .shared
+            .provider
+            .agent_execution
+            .shutdown()
+            .await
+            .is_err()
         {
             tracing::error!("native Provider shutdown failed");
         }
@@ -617,13 +605,11 @@ impl Api {
     }
 }
 
-fn registered_capabilities() -> Vec<String> {
-    capabilities::implemented_methods()
-        .map(|method| method.name.to_owned())
-        .chain(std::iter::once(
-            model::server::single::CAPABILITY.to_owned(),
-        ))
-        .collect()
+fn registered_capabilities(implemented: &[String]) -> Vec<String> {
+    let mut capabilities = Vec::with_capacity(implemented.len() + 1);
+    capabilities.extend_from_slice(implemented);
+    capabilities.push(model::server::single::CAPABILITY.to_owned());
+    capabilities
 }
 
 #[derive(Debug)]
@@ -856,26 +842,30 @@ async fn upgrade(
         }))
 }
 
+// The integration tests' dev edge to this package, for `test-support`, reaches unit tests too.
+#[cfg(test)]
+use api as _;
 #[cfg(test)]
 mod test_support;
+#[cfg(any(test, feature = "test-support"))]
+pub mod testing;
 #[cfg(test)]
 mod tests;
 
 fn compose_directory(
-    directory: Option<Directory>,
-    worktrees: Option<&Arc<Mutex<Worktrees>>>,
-    git_fetch: Option<filesystem::git::service::git_fetch::GitFetch>,
+    directory: Directory,
+    worktrees: &Arc<Mutex<Worktrees>>,
+    git_fetch: filesystem::git::service::git_fetch::GitFetch,
     runtime: &Arc<Runtime>,
     events: &model::session::SessionEvents,
-    has_automation: bool,
-) -> (Option<Directory>, bool) {
-    let has_git_fetch = directory.is_some() && git_fetch.is_some();
-    let directory = directory.map(|directory| {
-        let project_events = events.clone();
-        let directory = directory.with_project_updates(Arc::new(move |mutation| {
-            use domain::workspace::registry::MutationKind;
-            use domain::session::protocol::SessionEventKind;
+) -> Directory {
+    use domain::session::protocol::SessionEventKind;
+    use domain::workspace::registry::MutationKind;
 
+    let project_events = events.clone();
+    let setup_events = events.clone();
+    directory
+        .with_project_updates(Arc::new(move |mutation| {
             let payload = if mutation.kind == MutationKind::Upsert {
                 mutation.project.as_ref().map(|project| {
                     serde_json::json!({
@@ -892,69 +882,48 @@ fn compose_directory(
             if let Some(payload) = payload {
                 project_events.publish(SessionEventKind::ProjectUpdate, &payload);
             }
-        }));
-        let directory = if has_automation {
-            let setup_events = events.clone();
-            directory.with_workspace_updates(Arc::new(move |mutation| {
-                use domain::workspace::registry::MutationKind;
-                use domain::session::protocol::SessionEventKind;
-
-                if mutation.kind != MutationKind::Upsert {
-                    return;
-                }
-                let Some(workspace) = &mutation.workspace else {
-                    return;
-                };
-                let Some(source) = &workspace.untrusted_source else {
-                    return;
-                };
-                setup_events.publish(
-                    SessionEventKind::WorkspaceSetupProgress,
-                    &serde_json::json!({
-                        "workspaceId": workspace.workspace_id,
-                        "status": "blocked",
-                        "detail": {
-                            "type": "worktree_setup",
-                            "worktreePath": workspace.worktree_root.as_ref().unwrap_or(&workspace.cwd),
-                            "branchName": workspace.branch.as_deref().unwrap_or_default(),
-                            "log": "",
-                            "commands": [],
-                        },
-                        "error": null,
-                        "blockedSource": source,
-                    }),
-                );
-                setup_events.publish(SessionEventKind::WorkspaceSetupStatus, &serde_json::json!({
-                    "workspaceId":workspace.workspace_id,"status":"blocked","hasCommands":false,
-                }));
-            }))
-        } else {
-            directory
-        };
-        let directory = if let Some(worktrees) = worktrees {
-            directory.with_worktrees(Arc::new(WorkspaceWorktrees::new(worktrees.clone())))
-        } else {
-            directory
-        };
-        if let Some(fetch) = git_fetch {
-            directory.with_git_observer(fetch.start(runtime, events.clone()))
-        } else {
-            directory
-        }
-    });
-    (directory, has_git_fetch)
+        }))
+        .with_workspace_updates(Arc::new(move |mutation| {
+            if mutation.kind != MutationKind::Upsert {
+                return;
+            }
+            let Some(workspace) = &mutation.workspace else {
+                return;
+            };
+            let Some(source) = &workspace.untrusted_source else {
+                return;
+            };
+            setup_events.publish(
+                SessionEventKind::WorkspaceSetupProgress,
+                &serde_json::json!({
+                    "workspaceId": workspace.workspace_id,
+                    "status": "blocked",
+                    "detail": {
+                        "type": "worktree_setup",
+                        "worktreePath": workspace.worktree_root.as_ref().unwrap_or(&workspace.cwd),
+                        "branchName": workspace.branch.as_deref().unwrap_or_default(),
+                        "log": "",
+                        "commands": [],
+                    },
+                    "error": null,
+                    "blockedSource": source,
+                }),
+            );
+            setup_events.publish(SessionEventKind::WorkspaceSetupStatus, &serde_json::json!({
+                "workspaceId":workspace.workspace_id,"status":"blocked","hasCommands":false,
+            }));
+        }))
+        .with_worktrees(Arc::new(WorkspaceWorktrees::new(worktrees.clone())))
+        .with_git_observer(git_fetch.start(runtime, events.clone()))
 }
 
 fn compose_automation_events(
-    automation: Option<&Arc<Mutex<WorkspaceAutomation>>>,
+    automation: &Arc<Mutex<WorkspaceAutomation>>,
     events: &model::session::SessionEvents,
 ) -> Result<(), ConfigError> {
     use domain::session::protocol::SessionEventKind;
     use metadata::automation::ports::AutomationEvent;
 
-    let Some(automation) = automation else {
-        return Ok(());
-    };
     let events = events.clone();
     let summaries = Mutex::new(std::collections::BTreeMap::new());
     automation
@@ -1041,13 +1010,4 @@ fn record_setup_summary<S: PartialEq>(
 
 fn shared_service<S>(service: S) -> Arc<Mutex<S>> {
     Arc::new(Mutex::new(service))
-}
-
-fn creation_receipts(services: &composition::Parts) -> model::creation::Creations {
-    services
-        .agent_execution
-        .as_ref()
-        .map(AgentExecution::creations)
-        .or_else(|| services.directory.as_ref().map(Directory::creations))
-        .unwrap_or_default()
 }

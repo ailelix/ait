@@ -1,7 +1,10 @@
 import { classifyAssistantFileLink } from "@/assistant-file-links";
 import { ASSISTANT_FILE_EXTENSIONS } from "@/assistant-file-links/extensions";
-import { normalizeCjkEmphasis } from "./cjk-emphasis";
+import { findLinks } from "@/utils/text-links";
+import { normalizeCjkEmphasis, touchesWord } from "./cjk-emphasis";
 import { normalizeMarkdownHtml } from "./html";
+import { mathSpans, normalizeLatexDelimiters } from "./latex";
+import { markdownLiteralRanges } from "./literal-ranges";
 import { gfmTable } from "micromark-extension-gfm-table";
 import { gfmTableFromMarkdown } from "mdast-util-gfm-table";
 import type { AssistantFileLinkSource } from "@/assistant-file-links";
@@ -11,9 +14,14 @@ import type { Link, Nodes, Paragraph, PhrasingContent, Root } from "mdast";
 
 // Keep this regex in the syntax shared by JavaScript, ICU and java.util.regex.
 // The Unicode flag makes Metro expand it to escapes rejected by native engines.
-const PATH_CHARACTER = String.raw`[a-zA-Z0-9\u0080-\uFFFF_@.%+-]`;
+// Full-width and CJK punctuation ends a bare URL or path, so "见 https://a.com/1。下一句"
+// links `https://a.com/1`. Other non-ASCII text, such as Chinese names, stays inside.
+const CJK_PUNCTUATION = String.raw`\u00B7\u2014\u2015\u2018\u2019\u201C\u201D\u2026\u3000-\u303F\u30FB\uFE10-\uFE1F\uFE30-\uFE6F\uFF00-\uFFEF`;
+const NON_ASCII_WORD = String.raw`[^\x00-\x7F${CJK_PUNCTUATION}]`;
+const BARE_URL = String.raw`https?://[^\s<>${CJK_PUNCTUATION}]+`;
+const PATH_CHARACTER = String.raw`(?:[a-zA-Z0-9_@.%+-]|${NON_ASCII_WORD})`;
 const PATH_LETTER = String.raw`[a-zA-Z]`;
-const PATH_SEGMENT = String.raw`${PATH_CHARACTER}*[a-zA-Z0-9\u0080-\uFFFF_@%+-]`;
+const PATH_SEGMENT = String.raw`${PATH_CHARACTER}*(?:[a-zA-Z0-9_@%+-]|${NON_ASCII_WORD})`;
 const LINE_SUFFIX = String.raw`(?::\d+(?::\d+)?(?:-\d+(?::\d+)?)?)?`;
 const FILE_EXTENSIONS = [...ASSISTANT_FILE_EXTENSIONS]
   .map((extension) => extension.replace(/[a-z]/g, (letter) => `[${letter}${letter.toUpperCase()}]`))
@@ -28,7 +36,7 @@ const PROSE_PATH = String.raw`(?:${PATH_PREFIX}${HAS_PATH_LETTER}${SEPARATED_PAT
 function createFilePattern(path: string): RegExp {
   // The native adapter mistakes a literal + in lookbehind for a quantifier; use its hex escape.
   return new RegExp(
-    String.raw`(?:https?://[^\s<>]+|(?<![a-zA-Z0-9\u0080-\uFFFF_@.%\x2b~:/\\-])(?:${path}|${FILE_NAME})${LINE_SUFFIX}(?![a-zA-Z0-9\u0080-\uFFFF_@%+:/\\-]|\.${PATH_CHARACTER}))`,
+    String.raw`(?:${BARE_URL}|(?<!(?:[a-zA-Z0-9_@.%\x2b~:/\\-]|${NON_ASCII_WORD}))(?:${path}|${FILE_NAME})${LINE_SUFFIX}(?![a-zA-Z0-9_@%+:/\\-]|${NON_ASCII_WORD}|\.${PATH_CHARACTER}))`,
     "g",
   );
 }
@@ -44,7 +52,7 @@ function linkMetadata(inlineCodePaths: ReadonlySet<string>) {
     linkRecognition: {
       text: FILE_PATTERN,
       inlineCode: new RegExp(
-        String.raw`^(?:https?://[^\s<>]+${alternatives.length ? `|${alternatives.join("|")}` : ""})$`,
+        String.raw`^(?:${BARE_URL}${alternatives.length ? `|${alternatives.join("|")}` : ""})$`,
       ),
     },
     linkSource: markdownLinkSource,
@@ -103,6 +111,37 @@ function workspaceHoverTitle(link: Link, markup: string, workspaceRoot?: string)
   return link.url.slice(workspaceRoot.length + 1);
 }
 
+// MD4C can consume parts of a URL as math, emphasis or strikethrough before
+// link recognition runs. Give those URLs Markdown autolink boundaries first.
+function protectBareUrls(source: string): string {
+  if (!source.includes("://")) return source;
+  // findLinks is ASCII-only. Leave Unicode paths to the renderer instead of
+  // making their ASCII prefix a separate link.
+  const urls = findLinks(source).filter(
+    ({ start, end }) =>
+      !touchesWord(source, end, "after") && /[$*_~]/.test(source.slice(start, end)),
+  );
+  if (!urls.length) return source;
+  const literals = markdownLiteralRanges(source, { skipLinks: true });
+  const formulas = mathSpans(source, literals, urls).filter((span) => span.kind !== "literal");
+  const protectedRanges = [...literals, ...formulas].sort((a, b) => a.start - b.start);
+  let index = 0;
+  let cursor = 0;
+  let result = "";
+  for (const { start, end } of urls) {
+    while (index < protectedRanges.length && protectedRanges[index].end <= start) index++;
+    if (protectedRanges[index]?.start < end) continue;
+    // findLinks trims trailing stars but allows underscores and tildes in paths.
+    const wrapper = ["__", "_", "~~"].find(
+      (mark) => source.endsWith(mark, start) && source.endsWith(mark, end),
+    );
+    const linkEnd = end - (wrapper?.length ?? 0);
+    result += source.slice(cursor, start) + `<${source.slice(start, linkEnd)}>`;
+    cursor = linkEnd;
+  }
+  return result + source.slice(cursor);
+}
+
 /** Preserve source spelling; adapt workspace images, spoiler delimiters, and entity text. */
 export function prepareMarkdownSource(
   source: string,
@@ -110,6 +149,8 @@ export function prepareMarkdownSource(
   options: { supportsSvg?: boolean } = {},
 ) {
   source = normalizeMarkdownHtml(source);
+  source = protectBareUrls(source);
+  source = normalizeLatexDelimiters(source);
   // Reorders characters without changing length; offsets below index this source.
   source = normalizeCjkEmphasis(source);
   const images: MarkdownImage[] = [];
@@ -205,6 +246,9 @@ export function prepareMarkdownSource(
     if (start !== undefined && end !== undefined) {
       if (node.type === "paragraph") splitStandaloneImages(node, start, end);
       if (node.type === "link") {
+        // An autolink's label is the destination itself. Escaping prose entities
+        // inside <...> would put literal backslashes into the URL.
+        if (source[start] === "<") return;
         const title = workspaceHoverTitle(node, source.slice(start, end), workspaceRoot);
         if (title !== null)
           edits.push({ start: end - 1, end: end - 1, text: ` ${JSON.stringify(title)}` });

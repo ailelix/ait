@@ -1,6 +1,7 @@
 import { displayAppVersion } from "../app-version.js";
 import { app, BrowserWindow, safeStorage, type IpcMainInvokeEvent } from "electron";
 import { randomUUID } from "node:crypto";
+import { desktopDeviceSigner } from "./device-key.js";
 import { WebSocket } from "ws";
 import { HubLink, formatDiagnosticFields } from "@ait/client/internal/hub";
 import log from "electron-log/main";
@@ -68,38 +69,39 @@ export function createAccountIpc(
 ) {
   const file = path.join(app.getPath("userData"), "account-node.json");
   let installationId: string = randomUUID();
+  let installationKey = false;
   let saved: SavedAccount | null = null;
-  // Ciphertext this launch could not decrypt; a locked keychain must not become a sign-out.
-  let undecryptedAccount: string | null = null;
+  // Retain the last ciphertext even after decrypting. The keychain can lock again
+  // before a background renewal, and preference writes must preserve the login.
+  let encryptedAccount: string | null = null;
   let syncBuiltInDaemon = true;
   let savedEntry: SavedAccountEntry | undefined;
   try {
     const stored = JSON.parse(readFileSync(file, "utf8")) as {
       installationId?: string;
+      installationKey?: boolean;
       account?: string;
       syncBuiltInDaemon?: boolean;
       entry?: unknown;
     };
     if (typeof stored.installationId === "string" && /^[0-9a-f-]{36}$/i.test(stored.installationId))
       installationId = stored.installationId;
+    installationKey = stored.installationKey === true;
     if (typeof stored.syncBuiltInDaemon === "boolean") syncBuiltInDaemon = stored.syncBuiltInDaemon;
     savedEntry = readSavedAccountEntry(stored.entry);
-    undecryptedAccount = stored.account ?? null;
+    encryptedAccount = stored.account ?? null;
     if (stored.account && canRemember()) {
       saved = JSON.parse(
         safeStorage.decryptString(Buffer.from(stored.account, "base64")),
       ) as SavedAccount;
-      undecryptedAccount = null;
     }
   } catch {
     /* First run, unavailable keychain or invalid stored state: require login. */
   }
   let saveTail = Promise.resolve();
   const persist = (): Promise<void> => {
-    const encoded =
-      saved && canRemember()
-        ? safeStorage.encryptString(JSON.stringify(saved)).toString("base64")
-        : undecryptedAccount;
+    const encoded = encryptedAccount;
+    const device = { installationId, installationKey };
     const syncPreference = syncBuiltInDaemon;
     const entry = savedEntry;
     const next = saveTail.then(async () => {
@@ -107,7 +109,7 @@ export function createAccountIpc(
       await writeFile(
         `${file}.tmp`,
         JSON.stringify({
-          installationId,
+          ...device,
           account: encoded,
           syncBuiltInDaemon: syncPreference,
           entry,
@@ -121,19 +123,20 @@ export function createAccountIpc(
     saveTail = next.catch(() => undefined);
     return next;
   };
-  // A login or sign-out supersedes any credential this launch could not read.
   const save = async (value: SavedAccount | null): Promise<void> => {
-    const previous = saved;
-    const previousCiphertext = undecryptedAccount;
-    saved = value;
-    undecryptedAccount = null;
+    const previous = encryptedAccount;
+    const encoded =
+      value && canRemember()
+        ? safeStorage.encryptString(JSON.stringify(value)).toString("base64")
+        : null;
+    // A new login can be memory-only, but only sign-out may erase a saved one.
+    if (value && previous && !encoded)
+      throw new Error("Account credential storage is unavailable.");
+    encryptedAccount = encoded;
     try {
       await persist();
     } catch (error) {
-      if (saved === value) {
-        saved = previous;
-        undecryptedAccount = previousCiphertext;
-      }
+      if (encryptedAccount === encoded) encryptedAccount = previous;
       throw error;
     }
   };
@@ -149,6 +152,25 @@ export function createAccountIpc(
   };
   const manager = new AccountSessionManager({
     installationId,
+    // Keep the original key path until this installation actually rotates.
+    deviceSigner: desktopDeviceSigner(
+      path.dirname(file),
+      installationKey ? installationId : undefined,
+    ),
+    replaceDevice: async (id) => {
+      const signer = desktopDeviceSigner(path.dirname(file), id);
+      if (!signer) throw new Error("Device signing is unavailable.");
+      const previous = { installationId, installationKey };
+      installationId = id;
+      installationKey = true;
+      try {
+        await persist();
+      } catch (error) {
+        ({ installationId, installationKey } = previous);
+        throw error;
+      }
+      return signer;
+    },
     appVersion: displayAppVersion(),
     browserLogin: desktopBrowserLogin(openExternalUrl),
     openUrl: openExternalUrl,
@@ -233,6 +255,15 @@ export function createAccountIpc(
           return snapshot();
         case "account_info":
           return manager.getAccountInfo();
+        case "account_devices":
+          return manager.listDevices();
+        case "account_device_revoke":
+          if (typeof args.id !== "string") throw new Error("Invalid device.");
+          return manager.revokeDevice(args.id);
+        case "account_share_recipient":
+          if (typeof args.center !== "string" || typeof args.shareId !== "string")
+            throw new Error("Invalid share recipient request.");
+          return manager.soleShareRecipient(args.center, args.shareId);
         case "account_share_invite":
           if (
             typeof args.center !== "string" ||

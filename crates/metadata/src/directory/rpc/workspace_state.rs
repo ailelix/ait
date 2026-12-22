@@ -2,11 +2,11 @@
 
 /// Client methods implemented by this component; consumed by capability discovery.
 pub const METHODS: &[MethodSpec] = &[
-    MethodSpec::request("workspace.clear_attention.request"),
-    MethodSpec::request("workspace.mark_unread.request"),
+    MethodSpec::request("workspace.clear_attention.request").read(GuestTarget::Workspace),
+    MethodSpec::request("workspace.mark_unread.request").read(GuestTarget::Workspace),
 ];
 
-use model::methods::MethodSpec;
+use model::methods::{GuestTarget, Method, MethodSpec};
 use serde::Serialize;
 use serde_json::Value;
 
@@ -25,12 +25,15 @@ use model::rpc::{decode, encode};
 /// Returns stable business failures for invalid or unsuccessful requests.
 pub(crate) fn execute(
     workspace_state: &mut WorkspaceState,
-    method: &str,
+    method: &Method,
     params: Value,
 ) -> Result<Value, ErrorCode> {
-    match method {
-        "workspace.clear_attention.request" => clear_attention(workspace_state, decode(params)?),
-        "workspace.mark_unread.request" => mark_unread(workspace_state, decode(params)?),
+    let ("workspace", path) = method.split() else {
+        return Err(ErrorCode::MethodNotFound);
+    };
+    match path {
+        "clear_attention" => clear_attention(workspace_state, decode(params)?),
+        "mark_unread" => mark_unread(workspace_state, decode(params)?),
         _ => Err(ErrorCode::MethodNotFound),
     }
 }

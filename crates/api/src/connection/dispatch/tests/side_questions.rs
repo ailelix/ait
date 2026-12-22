@@ -48,11 +48,16 @@ async fn installed_btw_methods_reach_execution_through_the_complete_request_chai
 async fn dispatch_rpc(api: &Api, method: &str, params: Value) -> Value {
     let (outbound, mut receiver) = Outbound::new();
     let mut subscriptions = ConnectionSubscriptions::default();
-    let mut context = context(method, &api.shared, &outbound);
+    let mut context = context(&api.shared, &outbound);
     context.request.params = params;
-    request(context, &api.shared, &mut subscriptions)
-        .await
-        .unwrap();
+    request(
+        Method::from(method),
+        context,
+        &api.shared,
+        &mut subscriptions,
+    )
+    .await
+    .unwrap();
     let queued = tokio::time::timeout(std::time::Duration::from_secs(3), receiver.recv())
         .await
         .expect("admitted BTW requests must deliver their response")
@@ -98,17 +103,15 @@ fn installed_execution() -> (Api, AgentExecution, tempfile::TempDir) {
         workspace_automation: None,
     })
     .unwrap();
-    let mut api = api();
+    let (_offline, mut api) = api();
     let shared = Arc::get_mut(&mut api.shared).unwrap();
     let previous = &shared.provider;
     shared.provider = Arc::new(provider::dispatch::State {
         runtime: previous.runtime.clone(),
         skills: previous.skills.clone(),
-        agent_runtime: previous.agent_runtime.clone(),
-        agent_execution: Some(execution.clone()),
+        agent_execution: execution.clone(),
         summary_source: previous.summary_source.clone(),
         directory_changes: previous.directory_changes.clone(),
-        has_terminals: previous.has_terminals,
     });
     (api, execution, root)
 }

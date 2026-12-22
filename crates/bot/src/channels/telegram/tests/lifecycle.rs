@@ -241,10 +241,12 @@ async fn telegram_accumulates_multiple_assistant_messages_in_one_reply() {
     let bots = fixture.bots();
     let channel = registered_channel(&fixture, &bots).await;
     bots.accept(Incoming {
+        images: Vec::new(),
         channel_id: channel.id,
         peer: "-100".into(),
         sender: "1".into(),
         thread: Some("3".into()),
+        root: None,
         message_id: "update-1".into(),
         text: "hello".into(),
         reply_to: Some("42".into()),
@@ -323,10 +325,12 @@ async fn telegram_sends_markdown_images_with_native_photo_api() {
     let bots = fixture.bots();
     let channel = registered_channel(&fixture, &bots).await;
     bots.accept(Incoming {
+        images: Vec::new(),
         channel_id: channel.id,
         peer: "-100".into(),
         sender: "1".into(),
         thread: Some("3".into()),
+        root: None,
         message_id: "update-1".into(),
         text: "hello".into(),
         reply_to: Some("42".into()),

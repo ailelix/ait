@@ -426,7 +426,11 @@ function createMockTransport() {
   return {
     transport,
     sent,
-    triggerOpen: (options?: { preserveSent?: boolean; features?: Record<string, boolean> }) => {
+    triggerOpen: (options?: {
+      preserveSent?: boolean;
+      features?: Record<string, boolean>;
+      version?: string;
+    }) => {
       onOpen();
       if (!options?.preserveSent) {
         // Ignore HELLO handshake payloads in assertions.
@@ -441,7 +445,7 @@ function createMockTransport() {
               status: "server_info",
               serverId: `srv_test_${serverInfoOrdinal++}`,
               hostname: null,
-              version: null,
+              version: options?.version ?? null,
               features: options?.features ?? { ownedSubscriptions: true },
             },
           },
@@ -4145,6 +4149,36 @@ test("one transport failure reported as error then close schedules a single retr
   expect(client.getConnectionState().status).toBe("connecting");
 });
 
+test("a connection listener reads each handshake's server info when it reports connected", async () => {
+  useHeartbeatClock();
+  const first = createMockTransport();
+  const second = createMockTransport();
+  const factory = vi.fn().mockReturnValueOnce(first.transport).mockReturnValue(second.transport);
+  const client = new DaemonClient({
+    url: "ws://server.test/v1/ws",
+    clientId: "restarted-daemon",
+    logger: noopLogger,
+    reconnect: { enabled: true, baseDelayMs: 1_000, maxDelayMs: 10_000 },
+    transportFactory: factory,
+  });
+  clients.push(client);
+  const seen: Array<string | null | undefined> = [];
+  client.subscribeConnectionStatus(({ status }) => {
+    if (status === "connected") seen.push(client.getLastServerInfoMessage()?.version);
+  });
+  const connected = client.connect();
+  first.triggerOpen({ version: "0.3.23" });
+  await connected;
+
+  // The daemon restarts on a newer build behind the same address.
+  first.triggerClose({ code: 1006, reason: "daemon restarted" });
+  expect(client.getLastServerInfoMessage()).toBeNull();
+  await vi.advanceTimersByTimeAsync(1_000);
+  second.triggerOpen({ version: "0.3.24" });
+
+  expect(seen).toEqual(["0.3.23", "0.3.24"]);
+});
+
 test("close rejects a connect that is still waiting for the handshake", async () => {
   const mock = createMockTransport();
   const client = new DaemonClient({
@@ -4908,6 +4942,88 @@ test("records a checkout base branch via RPC", async () => {
   // A checkout that is not a workspace sends no workspace identity.
   void client.checkoutSetBase("/tmp/project", "develop", null, "req-plain").catch(() => undefined);
   expect("workspaceId" in parseSentFrame(mock.sent[1])).toBe(false);
+});
+
+test("only opts into a cached PR observation on request", async () => {
+  const mock = createMockTransport();
+  const client = new DaemonClient({
+    url: "ws://test",
+    clientId: "clsk_unit_test",
+    logger: createMockLogger(),
+    reconnect: { enabled: false },
+    transportFactory: () => mock.transport,
+  });
+  clients.push(client);
+  const connected = client.connect();
+  mock.triggerOpen();
+  await connected;
+
+  for (const requestId of ["initial", "refresh"]) {
+    const cwd = "/repo";
+    const pending =
+      requestId === "initial"
+        ? client.checkoutPrStatus(cwd, requestId, { preferCached: true })
+        : client.checkoutPrStatus(cwd, requestId);
+    const frame = parseSentFrame(mock.sent.at(-1)!);
+    expect(frame).toMatchObject({ type: "checkout.pr.status.request", cwd, requestId });
+    expect(frame.preferCached).toBe(requestId === "initial" ? true : undefined);
+    const payload = {
+      cwd,
+      requestId,
+      status: null,
+      githubFeaturesEnabled: true,
+      authState: "authenticated",
+      forge: "github",
+      error: null,
+    };
+    mock.triggerMessage(
+      JSON.stringify({
+        type: "session",
+        message: { type: "checkout.pr.status.response", payload },
+      }),
+    );
+    await expect(pending).resolves.toEqual(payload);
+  }
+});
+
+test("binds checkout PR updates and merges to the displayed URL", async () => {
+  const mock = createMockTransport();
+  const client = new DaemonClient({
+    url: "ws://test",
+    clientId: "clsk_unit_test",
+    logger: createMockLogger(),
+    reconnect: { enabled: false },
+    transportFactory: () => mock.transport,
+  });
+  clients.push(client);
+  const connected = client.connect();
+  mock.triggerOpen();
+  await connected;
+
+  const cwd = "/repo";
+  const expectedUrl = "https://github.com/acme/app/pull/7";
+  for (const action of ["ready", "close", "merge"] as const) {
+    const method = action === "merge" ? "merge" : "update";
+    const pending =
+      action === "merge"
+        ? client.checkoutPrMerge(cwd, { method: "squash", expectedUrl }, action)
+        : client.checkoutPrUpdate(cwd, { action, expectedUrl }, action);
+    expect(parseSentFrame(mock.sent.at(-1)!)).toMatchObject({
+      type: `checkout.pr.${method}.request`,
+      cwd,
+      expectedUrl,
+      requestId: action,
+      ...(action === "merge" ? { mergeMethod: "squash" } : { action }),
+    });
+    const payload = { cwd, requestId: action, success: true, error: null };
+    mock.triggerMessage(
+      JSON.stringify({
+        type: "session",
+        message: { type: `checkout.pr.${method}.response`, payload },
+      }),
+    );
+    await expect(pending).resolves.toEqual(payload);
+  }
 });
 
 test("requests checkout rebase via RPC", async () => {
@@ -8288,6 +8404,66 @@ test("workspace notepad reads and writes correlate their typed results", async (
   await expect(writing).resolves.toMatchObject({ accepted: false, revision: "r2" });
 });
 
+test("workspace storage starts a scan and reads its progress", async () => {
+  const mock = createMockTransport();
+  const client = new DaemonClient({
+    url: "ws://test",
+    clientId: "storage",
+    logger: createMockLogger(),
+    reconnect: { enabled: false },
+    transportFactory: () => mock.transport,
+  });
+  clients.push(client);
+  const connected = client.connect();
+  mock.triggerOpen();
+  await connected;
+
+  const entry = {
+    workspaceId: "wks_1",
+    path: "/home/me/.ait/worktrees/abc/blue-fox",
+    reclaimPath: "/home/me/.ait/worktrees/abc/blue-fox",
+    status: "pending" as const,
+    bytes: null,
+    truncated: false,
+  };
+  const scanning = client.scanWorkspaceStorage();
+  const scan = parseSentFrame(mock.sent[0]);
+  expect(scan).toMatchObject({ type: "workspace.storage.scan.request" });
+  mock.triggerMessage(
+    wrapSessionMessage({
+      type: "workspace.storage.scan.response",
+      payload: {
+        requestId: scan.requestId,
+        state: "scanning",
+        startedAt: "2026-12-22T10:00:00.000Z",
+        completedAt: null,
+        entries: [entry],
+      },
+    }),
+  );
+  await expect(scanning).resolves.toMatchObject({ state: "scanning", entries: [entry] });
+
+  const reading = client.getWorkspaceStorage();
+  const get = parseSentFrame(mock.sent[1]);
+  expect(get).toMatchObject({ type: "workspace.storage.get.request" });
+  mock.triggerMessage(
+    wrapSessionMessage({
+      type: "workspace.storage.get.response",
+      payload: {
+        requestId: get.requestId,
+        state: "complete",
+        startedAt: "2026-12-22T10:00:00.000Z",
+        completedAt: "2026-12-22T10:00:09.000Z",
+        entries: [{ ...entry, status: "measured", bytes: 4096 }],
+      },
+    }),
+  );
+  await expect(reading).resolves.toMatchObject({
+    state: "complete",
+    entries: [{ workspaceId: "wks_1", status: "measured", bytes: 4096 }],
+  });
+});
+
 test("host resource statistics gate old hosts and correlate a typed snapshot", async () => {
   for (const supported of [false, true]) {
     const mock = createMockTransport();
@@ -8497,4 +8673,153 @@ test("never trusts ownership completeness on a failed v2 catalog", async () => {
     }),
   );
   expect((await pending).ownershipComplete).toBe(false);
+});
+
+test("supports placement send, keepQueue cancel, and host-owned queue updates", async () => {
+  const mock = createMockTransport();
+  const client = new DaemonClient({
+    url: "ws://test",
+    clientId: "queue-client",
+    logger: createMockLogger(),
+    reconnect: { enabled: false },
+    transportFactory: () => mock.transport,
+  });
+  clients.push(client);
+  const connected = client.connect();
+  mock.triggerOpen({ features: { agentInputQueue: true } });
+  await connected;
+  expect(client.supportsAgentInputQueue()).toBe(true);
+
+  const sendPromise = client.sendAgentMessageWithPlacement("agent-1", "queued", {
+    messageId: "m-1",
+    activeTurnBehavior: "queue",
+  });
+  const sendReq = parseSentFrame(mock.sent[0]);
+  mock.triggerMessage(
+    wrapSessionMessage({
+      type: "agent.message.send.response",
+      payload: {
+        requestId: sendReq.requestId,
+        agentId: "agent-1",
+        accepted: true,
+        error: null,
+        messageId: "m-1",
+        placement: "queued",
+      },
+    }),
+  );
+  await expect(sendPromise).resolves.toEqual({ messageId: "m-1", placement: "queued" });
+
+  const updatePromise = client.updateAgentQueue("agent-1", {
+    messageId: "m-1",
+    action: "edit",
+    text: "edited",
+  });
+  const updateReq = parseSentFrame(mock.sent[1]);
+  expect(updateReq).toMatchObject({
+    type: "agent.queue.update.request",
+    agentId: "agent-1",
+    messageId: "m-1",
+    action: "edit",
+    text: "edited",
+  });
+  mock.triggerMessage(
+    wrapSessionMessage({
+      type: "agent.queue.update.response",
+      payload: {
+        requestId: updateReq.requestId,
+        agentId: "agent-1",
+        accepted: true,
+        error: null,
+        queue: {
+          nextTurn: [
+            {
+              messageId: "m-1",
+              text: "edited",
+              imageCount: 0,
+              attachmentCount: 0,
+              createdAt: "2026-12-21T00:00:00Z",
+            },
+          ],
+          nextStep: [],
+        },
+      },
+    }),
+  );
+  await expect(updatePromise).resolves.toMatchObject({ accepted: true });
+
+  const cancelPromise = client.cancelAgent("agent-1", { keepQueue: true });
+  const cancelReq = parseSentFrame(mock.sent[2]);
+  expect(cancelReq).toMatchObject({
+    type: "agent.cancel.request",
+    agentId: "agent-1",
+    keepQueue: true,
+  });
+  mock.triggerMessage(
+    wrapSessionMessage({
+      type: "agent.cancel.response",
+      payload: {
+        requestId: cancelReq.requestId,
+        agentId: "agent-1",
+        agent: null,
+        error: null,
+      },
+    }),
+  );
+  await expect(cancelPromise).resolves.toBeUndefined();
+});
+
+test.each([true, false])("Agent statistics respect host support %s", async (supported) => {
+  const mock = createMockTransport();
+  const client = new DaemonClient({
+    url: "ws://test",
+    clientId: "statistics",
+    transportFactory: () => mock.transport,
+    reconnect: { enabled: false },
+    logger: createMockLogger(),
+  });
+  clients.push(client);
+  const connected = client.connect();
+  mock.triggerOpen({ features: { agentStatistics: supported } });
+  await connected;
+  const options = {
+    agentId: "agent-1",
+    requestId: "stats",
+  } as const;
+  const result = client.getAgentStatistics(options);
+  if (!supported) {
+    await expect(result).rejects.toMatchObject({ code: "unsupported_capability" });
+    expect(mock.sent).toHaveLength(0);
+    return;
+  }
+  expect(parseSentFrame(mock.sent[0])).toEqual({
+    type: "agent.statistics.get.request",
+    ...options,
+  });
+  const payload = {
+    requestId: "stats",
+    turnId: "turn-1",
+    turnRequests: 1,
+    turnOutputTokens: 61,
+    running: false,
+    calls: 1,
+    partial: false,
+    requests: 1,
+    inputTokens: 1,
+    cacheReadTokens: 4,
+    cacheWriteTokens: 0,
+    cacheWrite1hTokens: null,
+    childTokens: 12,
+    childPartial: true,
+    outputTokens: 61,
+    reasoningTokens: null,
+    reportedCostUsd: null,
+    durationMs: 2300,
+    firstTextMs: 300,
+    firstTokenMs: 300,
+    requestDurationMs: 2300,
+    generation: { tokens: 60, elapsedMs: 2000, contentOnly: false, requests: 1 },
+  };
+  mock.triggerMessage(wrapSessionMessage({ type: "agent.statistics.get.response", payload }));
+  await expect(result).resolves.toEqual(payload);
 });

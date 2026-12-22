@@ -15,6 +15,7 @@ import {
 } from "@/assistant-file-links";
 import { createAssistantImageOccurrenceKey } from "@/assistant-image/acquisition-cache";
 import { AssistantSelectionCopySurface } from "@/assistant-selection-copy/surface";
+import { ChatQuoteSurface } from "@/chat-quote/surface";
 import {
   AssistantMessage,
   CompactionMarker,
@@ -42,6 +43,10 @@ import { resolveContentMaxWidth, useSettings } from "@/hooks/use-settings";
 import { useStableEvent } from "@/hooks/use-stable-event";
 import { getHostRuntimeStore } from "@/runtime/host-runtime";
 import { navigateToWorkspace } from "@/stores/navigation-active-workspace-store";
+import { duplicateNames, shouldShowAuthor } from "@/sharing/author";
+import { useAccountState } from "@/runtime/account-state";
+import { AuthorLine } from "@/components/sharing/author-line";
+import { useHubServices } from "@/runtime/hub-service-store";
 import { useSessionStore } from "@/stores/session-store";
 import { planTimelineTailFetch } from "@/timeline/timeline-sync-plan";
 import type { TurnPresentation } from "@/timeline/turn-liveness";
@@ -54,7 +59,6 @@ import { buildWorkspaceTabPersistenceKey } from "@/workspace-tabs/model";
 import { openWorkspaceTargetAtLocation } from "@/workspace-tabs/open-beside";
 import {
   createWorkspaceFileTabTarget,
-  resolveWorkspaceFilePaths,
   normalizeWorkspaceFileLocation,
   type OpenFileDisposition,
   type WorkspaceFileOpenRequest,
@@ -106,6 +110,14 @@ import {
   type TurnFileChange,
 } from "./turn-changes/model";
 import { useStreamHistoryWindow } from "./use-stream-history-window";
+
+const NO_DUPLICATE_NAMES: ReadonlySet<string> = new Set();
+
+function* guestAuthors(items: readonly StreamItem[]) {
+  for (const item of items) {
+    if (item.kind === "user_message" && item.author?.kind === "guest") yield item.author;
+  }
+}
 
 function renderLiveAuxiliaryNode(input: {
   pendingPermissions: ReactNode;
@@ -380,6 +392,13 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
     const resolvedServerId = serverId ?? context.serverId ?? "";
 
     const client = useSessionStore((state) => state.sessions[resolvedServerId]?.client ?? null);
+    const guestView = resolvedServerId.startsWith("shared:");
+    const centerUserId = useAccountState((state) => (guestView ? state.centerUserId : undefined));
+    const sharingGrant = useHubServices((state) =>
+      guestView
+        ? state.snapshot?.shares?.find((share) => share.shareId === resolvedServerId.slice(7))
+        : undefined,
+    );
     const sessionStreamHead = useSessionStore((state) =>
       state.sessions[resolvedServerId]?.agentStreamHead?.get(agentId),
     );
@@ -506,18 +525,12 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
 
     const handleOpenTurnChangedFile = useStableEvent(
       ({ filePath, anchorCallId }: TurnFileChange) => {
-        const focusPath = resolveWorkspaceFilePaths({
-          path: filePath,
-          workspaceRoot,
-        })?.relativePath;
-        // A provided stream (e.g. a provider subagent) is not in this agent's session timeline.
-        if (!context.workspaceId || (!focusPath && providedStreamHead !== undefined)) {
+        // A provided subagent stream cannot be looked up in the parent session store.
+        if (!context.workspaceId || providedStreamHead !== undefined) {
           handleToolCallOpenFile(filePath);
           return;
         }
-        const target = focusPath
-          ? { kind: "working_diff" as const, focusPath, focusRequestId: Date.now() }
-          : { kind: "turn_file_diff" as const, path: filePath, agentId, anchorCallId };
+        const target = { kind: "turn_file_diff" as const, path: filePath, agentId, anchorCallId };
         if (isMobile) {
           navigateToWorkspace({
             serverId: resolvedServerId,
@@ -740,10 +753,31 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
       });
     }, []);
 
+    // Keep the history renderer stable while unrelated stream entries arrive.
+    const duplicateKey = useMemo(() => {
+      const names = duplicateNames(guestAuthors(effectiveStreamItems));
+      return names.size ? JSON.stringify([...names].sort()) : "";
+    }, [effectiveStreamItems]);
+    const duplicates = useMemo(
+      () =>
+        duplicateKey ? new Set<string>(JSON.parse(duplicateKey) as string[]) : NO_DUPLICATE_NAMES,
+      [duplicateKey],
+    );
     const renderUserMessageItem = useCallback(
       (layoutItem: StreamLayoutItem, item: Extract<StreamItem, { kind: "user_message" }>) => {
         return (
           <UserMessage
+            guest={item.author?.kind === "guest"}
+            attribution={
+              shouldShowAuthor(item.author, guestView, centerUserId) ? (
+                <AuthorLine
+                  author={item.author}
+                  owner={sharingGrant?.owner}
+                  ownerHost={sharingGrant?.hostName}
+                  duplicates={duplicates}
+                />
+              ) : null
+            }
             serverId={resolvedServerId}
             agentId={agentId}
             messageId={item.messageId}
@@ -765,7 +799,17 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
           />
         );
       },
-      [context.capabilities, agentId, client, pendingClientMessageIds, resolvedServerId],
+      [
+        context.capabilities,
+        agentId,
+        client,
+        pendingClientMessageIds,
+        resolvedServerId,
+        sharingGrant,
+        guestView,
+        centerUserId,
+        duplicates,
+      ],
     );
 
     const renderAssistantMessageItem = useCallback(
@@ -1233,63 +1277,68 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
       >
         <ToolCallSheetProvider>
           <TurnChangesProvider value={turnChangesActions}>
-            <AssistantSelectionCopySurface style={stylesheet.container}>
-              <MessageOuterSpacingProvider disableOuterSpacing>
-                {streamRenderStrategy.render({
-                  agentId,
-                  segments: renderModel.segments,
-                  historyRowRevision,
-                  liveHeadRowRevision: expandedToolCallGroupIds,
-                  boundary,
-                  renderers,
-                  listEmptyComponent,
-                  viewportRef,
-                  routeBottomAnchorRequest,
-                  isAuthoritativeHistoryReady,
-                  onNearBottomChange: setIsNearBottom,
-                  onReadingPositionChange: handleReadingPositionChange,
-                  onNearHistoryStart: loadOlder,
-                  isLoadingOlderHistory: isLoadingOlder,
-                  hasOlderHistory: hasOlder,
-                  olderHistoryProgressKey: progressKey,
-                  listStyle: stylesheet.list,
-                  baseListContentContainerStyle: stylesheet.listContentContainer,
-                  contentMaxWidth,
-                  imageContext: { serverId: resolvedServerId, workspaceRoot },
-                })}
-              </MessageOuterSpacingProvider>
-              {bottomOverlayTailClearance > 0 ? (
-                // Rows dissolve into the surface under the floating pills and button instead of
-                // running straight beneath them. It ends where the resting tail ends, so it never
-                // touches text at the bottom of the timeline.
-                <EdgeFade
-                  edge="bottom"
-                  solidFraction={0.7}
-                  backdrop="surface0"
-                  style={[stylesheet.bottomOverlayFade, { height: bottomOverlayTailClearance }]}
+            <ChatQuoteSurface>
+              <AssistantSelectionCopySurface style={stylesheet.container}>
+                <MessageOuterSpacingProvider disableOuterSpacing>
+                  {streamRenderStrategy.render({
+                    agentId,
+                    segments: renderModel.segments,
+                    historyRowRevision,
+                    liveHeadRowRevision: expandedToolCallGroupIds,
+                    boundary,
+                    renderers,
+                    listEmptyComponent,
+                    viewportRef,
+                    routeBottomAnchorRequest,
+                    isAuthoritativeHistoryReady,
+                    onNearBottomChange: setIsNearBottom,
+                    onReadingPositionChange: handleReadingPositionChange,
+                    onNearHistoryStart: loadOlder,
+                    isLoadingOlderHistory: isLoadingOlder,
+                    hasOlderHistory: hasOlder,
+                    olderHistoryProgressKey: progressKey,
+                    listStyle: stylesheet.list,
+                    baseListContentContainerStyle: stylesheet.listContentContainer,
+                    contentMaxWidth,
+                    imageContext: { serverId: resolvedServerId, workspaceRoot },
+                  })}
+                </MessageOuterSpacingProvider>
+                {bottomOverlayTailClearance > 0 ? (
+                  // Rows dissolve into the surface under the floating pills and button instead of
+                  // running straight beneath them. It ends where the resting tail ends, so it never
+                  // touches text at the bottom of the timeline.
+                  <EdgeFade
+                    edge="bottom"
+                    solidFraction={0.7}
+                    backdrop="surface0"
+                    style={[stylesheet.bottomOverlayFade, { height: bottomOverlayTailClearance }]}
+                  />
+                ) : null}
+                <ChatOutlineRail
+                  prompts={chatOutline.prompts}
+                  activePrompt={chatOutline.activePrompt}
+                  onJumpToPrompt={chatOutline.jumpToPrompt}
                 />
-              ) : null}
-              <ChatOutlineRail
-                prompts={chatOutline.prompts}
-                activePrompt={chatOutline.activePrompt}
-                onJumpToPrompt={chatOutline.jumpToPrompt}
-              />
-              {(!isNearBottom || isTimelineDetached) && (
-                <View style={scrollToBottomContainerStyle} pointerEvents="box-none">
-                  <Animated.View entering={scrollIndicatorFadeIn} exiting={scrollIndicatorFadeOut}>
-                    <Pressable
-                      style={stylesheet.scrollToBottomButton}
-                      onPress={scrollToBottom}
-                      accessibilityRole="button"
-                      accessibilityLabel={t("agentStream.scrollToBottom")}
-                      testID="scroll-to-bottom-button"
+                {(!isNearBottom || isTimelineDetached) && (
+                  <View style={scrollToBottomContainerStyle} pointerEvents="box-none">
+                    <Animated.View
+                      entering={scrollIndicatorFadeIn}
+                      exiting={scrollIndicatorFadeOut}
                     >
-                      <ChevronDown size={24} color={stylesheet.scrollToBottomIcon.color} />
-                    </Pressable>
-                  </Animated.View>
-                </View>
-              )}
-            </AssistantSelectionCopySurface>
+                      <Pressable
+                        style={stylesheet.scrollToBottomButton}
+                        onPress={scrollToBottom}
+                        accessibilityRole="button"
+                        accessibilityLabel={t("agentStream.scrollToBottom")}
+                        testID="scroll-to-bottom-button"
+                      >
+                        <ChevronDown size={24} color={stylesheet.scrollToBottomIcon.color} />
+                      </Pressable>
+                    </Animated.View>
+                  </View>
+                )}
+              </AssistantSelectionCopySurface>
+            </ChatQuoteSurface>
           </TurnChangesProvider>
         </ToolCallSheetProvider>
       </ChatFind>

@@ -2,15 +2,15 @@
 
 /// Client methods implemented by this component; consumed by capability discovery.
 pub const METHODS: &[MethodSpec] = &[
-    MethodSpec::request("workspace.github.search_repositories.request"),
-    MethodSpec::request("project.github.clone.request"),
+    MethodSpec::request("workspace.github.search_repositories.request").read(GuestTarget::Legacy),
+    MethodSpec::request("project.github.clone.request").write(GuestTarget::Legacy),
 ];
 
 /// Connection event emitted for each requested GitHub clone progress observation.
 pub(crate) const PROGRESS_EVENT: &str = "project.github.clone.progress";
 
 use domain::workspace::protocol::projection::project_descriptor;
-use model::methods::MethodSpec;
+use model::methods::{GuestTarget, MethodSpec};
 use serde_json::Value;
 
 use domain::workspace::provisioning::{
@@ -27,6 +27,7 @@ use crate::directory::protocol::github_projects::{
 use crate::directory::service::github_projects::GithubProjects;
 use crate::support::error::ErrorCode;
 use crate::support::time::now_timestamp;
+use model::methods::{Method, split};
 use model::rpc::{decode, encode};
 
 /// Execute a GitHub repository search or clone request.
@@ -35,7 +36,7 @@ use model::rpc::{decode, encode};
 /// Rejects unknown methods, invalid parameters, or result encoding failures.
 pub(crate) fn execute(
     directory: &GithubProjects,
-    method: &str,
+    method: &Method,
     params: Value,
 ) -> Result<Value, ErrorCode> {
     execute_with_progress(directory, method, params, &mut |_, _| {})
@@ -47,15 +48,16 @@ pub(crate) fn execute(
 /// Rejects unknown methods, invalid parameters, or result encoding failures.
 pub(crate) fn execute_with_progress(
     directory: &GithubProjects,
-    method: &str,
+    method: &Method,
     params: Value,
     progress: &mut dyn FnMut(&str, GithubCloneProgress),
 ) -> Result<Value, ErrorCode> {
-    match method {
-        "project.github.clone.request" => {
+    let (root, path) = method.split();
+    match (root, split(path)) {
+        ("project", ("github", "clone")) => {
             project_github_clone(directory, &decode(params)?, progress)
         }
-        "workspace.github.search_repositories.request" => {
+        ("workspace", ("github", "search_repositories")) => {
             github_repository_search(directory, &decode(params)?)
         }
         _ => Err(ErrorCode::MethodNotFound),

@@ -16,14 +16,17 @@ import { toErrorMessage } from "@/utils/error-messages";
 import type { JsonValue as PluginTimelineData } from "@ait/protocol/agent-types";
 import {
   AgentStatusSchema,
+  MessageAuthorSchema,
   AgentTimelineItemPayloadSchema,
   CompactionTimelineItemPayloadSchema,
   WorkspaceGitHubRuntimePayloadSchema,
+  WorkspaceSandboxSchema,
   UserMessageOriginSchema,
   VoiceTranscriptSchema,
   VoiceTimelineItemSchema,
 } from "@ait/protocol/messages";
 import { AgentProviderSchema } from "@ait/protocol/provider-manifest";
+import { SuperWorkspaceSchema } from "@ait/protocol/super-workspace";
 import { z } from "zod";
 import {
   REPLICA_SINGLETON_ROW_ID,
@@ -145,6 +148,7 @@ const StoredTimelineItemSchema = z.discriminatedUnion("kind", [
   z.strictObject({
     ...TimelineItemBaseShape,
     kind: z.literal("user_message"),
+    author: MessageAuthorSchema.optional(),
     voiceTranscript: VoiceTranscriptSchema.optional(),
     origin: UserMessageOriginSchema.optional(),
     clientMessageId: z.string().optional(),
@@ -342,9 +346,9 @@ const WorkspaceGitRuntimeSchema = z
   .nullable()
   .optional();
 
-// Refetch older workspace rows and their directory cursor after removing proxy URL fields.
-// Agent, project and timeline rows retain their current formats.
-const WORKSPACE_PROJECTION_VERSION = 2;
+// Older rows dropped both isolation flags. Refetch them and their cursor so a
+// restricted workspace cannot appear unrestricted after a cache restore.
+const WORKSPACE_PROJECTION_VERSION = 3;
 const StoredWorkspaceSchema = z.strictObject({
   projectionVersion: z.literal(WORKSPACE_PROJECTION_VERSION),
   id: z.string(),
@@ -358,6 +362,9 @@ const StoredWorkspaceSchema = z.strictObject({
   initialBranch: z.string().optional(),
   projectKind: z.enum(["git", "non_git", "directory"]),
   workspaceKind: z.enum(["directory", "local_checkout", "checkout", "worktree"]),
+  sandbox: WorkspaceSandboxSchema.optional(),
+  readOnly: z.boolean().optional(),
+  superWorkspace: SuperWorkspaceSchema.optional(),
   name: z.string(),
   title: z.string().nullable(),
   pinnedAt: z.string().nullable(),
@@ -390,7 +397,8 @@ const StoredProjectSchema = z.strictObject({
 // Older projections may have appended a fetched snapshot to display-only cached text.
 // Refetch timeline rows once; directory state and daemon history remain authoritative.
 // Version 2 also drops copies persisted by repeated painted-cache preparation.
-const TIMELINE_PROJECTION_VERSION = 2;
+// Version 3 refetches rows that claimed complete coverage but omitted the sender.
+const TIMELINE_PROJECTION_VERSION = 3;
 const StoredTimelineSchema = z.strictObject({
   projectionVersion: z.literal(TIMELINE_PROJECTION_VERSION),
   agentId: z.string(),
@@ -504,6 +512,7 @@ function serializeTimelineItem(item: StreamItem): StoredTimelineItem | null {
       return {
         ...base,
         kind: item.kind,
+        ...(item.author ? { author: item.author } : {}),
         ...(item.clientMessageId ? { clientMessageId: item.clientMessageId } : {}),
         ...(item.messageId ? { messageId: item.messageId } : {}),
         text: item.text,
@@ -601,6 +610,7 @@ function deserializeBuiltinTimelineItem(
       return {
         ...base,
         kind: item.kind,
+        ...(item.author ? { author: item.author } : {}),
         ...(item.clientMessageId ? { clientMessageId: item.clientMessageId } : {}),
         ...(item.messageId ? { messageId: item.messageId } : {}),
         text: item.text,
@@ -784,6 +794,9 @@ function serializeWorkspace(workspace: WorkspaceDescriptor): StoredWorkspace {
     initialBranch: workspace.initialBranch,
     projectKind: workspace.projectKind,
     workspaceKind: workspace.workspaceKind,
+    sandbox: workspace.sandbox,
+    readOnly: workspace.readOnly,
+    superWorkspace: workspace.superWorkspace,
     name: workspace.name,
     title: workspace.title ?? null,
     pinnedAt: workspace.pinnedAt ?? null,

@@ -36,10 +36,39 @@ export const LEGACY_BOT_TOOL_GROUPS = [
 ] as const;
 // `agents` and `workspaces` are retired but may still appear in profiles from older hosts.
 export const BotToolGroupSchema = z.enum([...BOT_TOOL_GROUPS, "agents", "workspaces"]);
-export const BotPermissionsSchema = z.strictObject({
-  groups: z.array(BotToolGroupSchema).max(10),
-  modes: z.record(z.string().min(1), z.array(z.string().min(1)).min(1).max(16)),
+/**
+ * Which Agents `manage_agents` may prompt and reconfigure: only those the Bot started, or every
+ * Agent in its Workspaces. Absent means `all`; hosts announce it with `workspaceBotManageScope`.
+ */
+export const BotManageScopeSchema = z.enum(["bot", "all"]);
+const configId = z
+  .string()
+  .min(1)
+  .max(128)
+  .refine(
+    (id) => id === id.trim() && !/[\p{Cc}]/u.test(id) && new TextEncoder().encode(id).length <= 128,
+  );
+/** An owner-approved session configuration. Task input and workspace placement are per call. */
+export const BotAgentConfigSchema = z.strictObject({
+  provider: configId.refine((id) => !id.includes("/")),
+  model: configId,
+  modeId: configId,
+  thinkingOptionId: configId.nullable(),
+  featureValues: z
+    .record(configId, z.union([z.boolean(), configId]))
+    .refine((values) => Object.keys(values).length <= 64),
 });
+export type BotAgentConfig = z.infer<typeof BotAgentConfigSchema>;
+export const BotPermissionsSchema = z
+  .strictObject({
+    groups: z.array(BotToolGroupSchema).max(10),
+    modes: z.record(z.string().min(1), z.array(z.string().min(1)).min(1).max(16)),
+    manageScope: BotManageScopeSchema.optional(),
+    agentConfigs: z.array(BotAgentConfigSchema).max(64).optional(),
+  })
+  .refine(
+    ({ agentConfigs, modes }) => agentConfigs === undefined || Object.keys(modes).length === 0,
+  );
 /** Which Workspace notifications wake the Bot: its own work only, or the whole Workspace. */
 export const BotWakeScopeSchema = z.enum(["own", "all"]);
 export const BOT_NOTIFICATION_KINDS = [
@@ -278,12 +307,15 @@ export const BotChannelConfigSchema = z.discriminatedUnion("kind", [
     statusLanguage: z.enum(["en", "zh-cn"]).optional(),
   }),
 ]);
+// How much of the Bot's permissions a Channel's turns may use (ADR-1076); absent means "same".
+export const BotChannelAccessSchema = z.enum(["same", "observe", "chat"]);
 export const BotChannelSchema = z.object({
   id: z.guid(),
   config: BotChannelConfigSchema,
   enabled: z.boolean(),
   cursor: z.number().nullable(),
   deleted: z.boolean().default(false),
+  access: BotChannelAccessSchema.optional(),
 });
 export const BotConversationSchema = z.object({
   id: z.guid(),
@@ -306,6 +338,10 @@ export const BotTurnMessageSchema = z.object({
   text: z.string(),
   status: z.enum(["streaming", "completed"]),
 });
+/** How many pictures one Bot input can carry. */
+export const MAX_BOT_INPUT_IMAGES = 8;
+/** A picture attached to a Bot input, as an absolute path on the host. */
+export const BotTurnImageSchema = z.object({ path: z.string(), mimeType: z.string() });
 export const BotTurnSchema = z.object({
   id: z.guid(),
   conversationId: z.guid(),
@@ -313,6 +349,8 @@ export const BotTurnSchema = z.object({
   sequence: z.number().int().nonnegative(),
   generation: z.number().int().nonnegative(),
   text: z.string(),
+  // Absent for turns without pictures and on hosts that predate Bot pictures.
+  images: z.array(BotTurnImageSchema).default([]),
   replyTo: z.string().nullable(),
   reply: z.string().nullable(),
   messages: z.array(BotTurnMessageSchema).default([]),
@@ -342,9 +380,11 @@ export const BotTurnSchema = z.object({
 
 export type BotToolGroup = z.infer<typeof BotToolGroupSchema>;
 export type BotPermissions = z.infer<typeof BotPermissionsSchema>;
+export type BotManageScope = z.infer<typeof BotManageScopeSchema>;
 export type BotView = z.infer<typeof BotViewSchema>;
 export type BotExecution = z.infer<typeof BotExecutionSchema>;
 export type BotChannel = z.infer<typeof BotChannelSchema>;
+export type BotChannelAccess = z.infer<typeof BotChannelAccessSchema>;
 export type BotChannelConfig = z.infer<typeof BotChannelConfigSchema>;
 export type BotConversation = z.infer<typeof BotConversationSchema>;
 export type BotTurnMessage = z.infer<typeof BotTurnMessageSchema>;

@@ -44,25 +44,33 @@ impl ExecutionState {
                 agent_id,
                 message_id,
                 text,
+                images,
                 output_schema,
             } => {
-                self.send_bot(
-                    existing.is_some(),
-                    agent_id,
-                    message_id,
+                let prompt = AgentPrompt {
                     text,
+                    images,
+                    client_message_id: Some(message_id),
                     output_schema,
-                )
-                .await
+                    ..AgentPrompt::default()
+                };
+                self.send_bot(existing.is_some(), agent_id, prompt).await
             }
             Action::Poll { agent_id, after } => {
                 if existing.is_none() {
                     return Err(ErrorCode::AgentNotFound);
                 }
                 let mut status = self.wait_result(&agent_id)?;
-                let messages = self.manager.bot_messages(&agent_id, &after)?;
+                let output = self.manager.bot_messages(&agent_id, &after)?;
                 status["messages"] =
-                    serde_json::to_value(messages).map_err(|_| ErrorCode::AgentIo)?;
+                    serde_json::to_value(output.messages).map_err(|_| ErrorCode::AgentIo)?;
+                if let Some(cursor) = output.cursor {
+                    status["cursor"] =
+                        serde_json::to_value(cursor).map_err(|_| ErrorCode::AgentIo)?;
+                }
+                if output.replaced {
+                    status["messagesReplaced"] = json!(true);
+                }
                 Ok(status)
             }
             Action::Status { agent_id } => self.wait_result(&agent_id),
@@ -253,45 +261,41 @@ impl ExecutionState {
         Ok(())
     }
 
+    /// Admit one Bot input as its own turn and return the cursor its output follows.
+    ///
+    /// Pictures stay in `prompt` only when the session takes them inline: an adapter that
+    /// cannot would reject the whole input, and the Bot has already named them in the text.
     async fn send_bot(
         &mut self,
         exists: bool,
         agent_id: String,
-        message_id: String,
-        text: String,
-        output_schema: Option<Value>,
+        mut prompt: AgentPrompt,
     ) -> Result<Value, ErrorCode> {
         if !exists {
             return Err(ErrorCode::AgentNotFound);
         }
-        // Hydrate and reconcile the durable timeline before capturing the cursor. A resumed
-        // session may replace its timeline generation while native history is being restored;
-        // capturing the cursor first would make the following poll look stale and strand the
-        // Bot turn as uncertain.
+        if !prompt.images.is_empty() && !self.manager.accepts_images(&agent_id).await {
+            prompt.images.clear();
+        }
+        // Finish any required replacement before capturing the Bot's polling cursor.
         if self.manager.timeline().is_some() {
-            self.manager.load_timeline(&agent_id).await?;
+            self.manager.prepare_input_timeline(&agent_id).await?;
         }
         let cursor = self
             .manager
             .timeline()
             .map(|timeline| {
-                timeline
-                    .read(&agent_id)
-                    .map(|(epoch, rows)| TimelineCursor {
-                        epoch,
-                        seq: rows.last().map_or(0, |row| row.seq),
-                    })
+                timeline.tip(&agent_id).map(|(epoch, seq)| TimelineCursor {
+                    epoch,
+                    seq,
+                    client_message_id: prompt.client_message_id.clone(),
+                })
             })
             .transpose()?;
         self.manager
             .deliver(
                 &agent_id,
-                &AgentPrompt {
-                    text,
-                    client_message_id: Some(message_id),
-                    output_schema,
-                    ..AgentPrompt::default()
-                },
+                &prompt,
                 // A Bot input runs as its own turn: steering would merge it into another turn and
                 // drop its output schema, and interrupting would discard work still in flight.
                 ActiveTurnBehavior::Queue,

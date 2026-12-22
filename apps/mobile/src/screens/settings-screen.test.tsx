@@ -404,6 +404,7 @@ vi.mock("@/screens/settings/host-page", () => ({
   HostConnectionsPage: page("connections"),
   HostProvidersPage: page("providers"),
   HostSettingsPage: page("host"),
+  HostStoragePage: page("storage"),
   HostTerminalsPage: page("terminals"),
   HostUsagePage: page("usage"),
   HostWorkspacesPage: page("workspaces"),
@@ -478,9 +479,16 @@ function host(serverId: string, label: string, shareId?: string): HostProfile {
     appearance: {} as HostProfile["appearance"],
     lifecycle: {},
     connections: shareId
-      ? ([
-          { type: "accountRelay", id: shareId, shareId, center: "c", hostId: serverId },
-        ] as unknown as HostProfile["connections"])
+      ? [
+          {
+            type: "accountRelay",
+            id: shareId,
+            shareId,
+            center: "c",
+            hostId: serverId,
+            sharePermission: "operate",
+          },
+        ]
       : [],
     preferredConnectionId: null,
     createdAt: "2026-01-01T00:00:00.000Z",
@@ -954,6 +962,7 @@ describe("SettingsScreen host sections", () => {
     ["agents", "Agents"],
     ["metadata", "Metadata"],
     ["workspaces", "Workspaces"],
+    ["storage", "Storage"],
     ["providers", "Providers"],
     ["usage", "Usage"],
     ["terminals", "Terminals"],

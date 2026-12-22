@@ -13,15 +13,15 @@ use chrono::DateTime;
 use domain::workspace::protocol::workspace::{
     CheckStatus, ChecksStatus, Mergeable, ReviewDecision,
 };
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use crate::forge::ports::{
     ChangeRequestDiffStat, CheckAnnotation, CheckDetails, CheckFailedJob, CheckOutput,
     ForgeAuthState, ForgeFailureKind, ForgeRuntime, ForgeRuntimeError, ForgeSearch,
-    ForgeSearchItem, ForgeSearchKind, ForgeSearchStates, PullRequestCheck, PullRequestCreated,
-    PullRequestMergeMethod, PullRequestStatus, PullRequestStatusRead, PullRequestTimeline,
-    PullRequestTimelineItem, TimelineCommentLocation, TimelineError, TimelineErrorKind,
-    TimelineReviewState,
+    ForgeSearchItem, ForgeSearchKind, ForgeSearchStates, PullRequestAction, PullRequestCheck,
+    PullRequestCreated, PullRequestMergeMethod, PullRequestStatus, PullRequestStatusRead,
+    PullRequestTimeline, PullRequestTimelineItem, TimelineCommentLocation, TimelineError,
+    TimelineErrorKind, TimelineReviewState,
 };
 use crate::support::checkout_base;
 use crate::support::process::{self, Bounds, RunError, StderrTap};
@@ -42,8 +42,18 @@ const CHECK_ANNOTATION_LIMIT: usize = 20;
 const CHECK_JOB_LIMIT: usize = 100;
 const FAILED_JOB_LIMIT: usize = 5;
 const ISSUE_SEARCH_FIELDS: &str = "number,title,url,state,body,labels,updatedAt,author";
-const CHANGE_REQUEST_SEARCH_FIELDS: &str = "number,title,url,state,body,labels,baseRefName,headRefName,updatedAt,author,additions,deletions,changedFiles";
-const STATUS_FIELDS: &str = "number,url,title,state,isDraft,baseRefName,headRefName,headRefOid,createdAt,mergedAt,reviewDecision,mergeable,statusCheckRollup";
+const CHANGE_REQUEST_SEARCH_FIELDS: &str = "number,title,url,state,body,labels,baseRefName,headRefName,updatedAt,author,additions,deletions,changedFiles,isDraft";
+const STATUS_FIELDS: &str = concat!(
+    "number,url,title,state,isDraft,baseRefName,headRefName,headRefOid,createdAt,mergedAt,",
+    "reviewDecision,mergeable,mergeStateStatus,autoMergeRequest,statusCheckRollup"
+);
+
+const MERGE_METHODS_QUERY: &str = r"
+query MergeMethods($owner: String!, $name: String!) {
+  repository(owner: $owner, name: $name) {
+    mergeCommitAllowed squashMergeAllowed rebaseMergeAllowed
+  }
+}";
 
 const TIMELINE_QUERY: &str = r"
 query PullRequestTimeline($owner: String!, $name: String!, $number: Int!) {
@@ -131,6 +141,38 @@ impl LocalForge {
             .env("GH_PROMPT_DISABLED", "1");
         command.env("GH_HOST", &context.host).env_remove("GH_REPO");
         run_command(command, timeout, CommandFamily::Forge).map(|output| output.stdout)
+    }
+
+    fn github_merge_methods(
+        &self,
+        cwd: &Path,
+        context: &ForgeContext,
+        owner: &str,
+        name: &str,
+    ) -> Option<Value> {
+        // Cache only repository settings across worktrees. PR readiness changes on each push.
+        let arguments = [
+            "api".to_owned(),
+            "graphql".to_owned(),
+            "--cache".to_owned(),
+            "1m".to_owned(),
+            "-f".to_owned(),
+            format!("query={MERGE_METHODS_QUERY}"),
+            "-f".to_owned(),
+            format!("owner={owner}"),
+            "-f".to_owned(),
+            format!("name={name}"),
+        ];
+        let output = self
+            .gh(cwd, context, &arguments, Duration::from_secs(5))
+            .ok()?;
+        let value = parse_json(&output).ok()?;
+        let repository = value.pointer("/data/repository")?;
+        Some(json!({
+            "mergeCommitAllowed": repository["mergeCommitAllowed"].as_bool()?,
+            "squashMergeAllowed": repository["squashMergeAllowed"].as_bool()?,
+            "rebaseMergeAllowed": repository["rebaseMergeAllowed"].as_bool()?,
+        }))
     }
 
     fn status_with_context(
@@ -373,36 +415,50 @@ impl ForgeRuntime for LocalForge {
             }
             Err(error) => return Err(error),
         };
-        self.status_with_context(&cwd, &context)
+        let mut read = self.status_with_context(&cwd, &context)?;
+        if let Some(status) = &mut read.status
+            && let Some(facts) = &mut status.github
+        {
+            // A fork's PR uses the target repository's policy, which may differ from origin.
+            if let (Some(owner), Some(name)) = (&status.repo_owner, &status.repo_name)
+                && let Some(methods) = self.github_merge_methods(&cwd, &context, owner, name)
+            {
+                facts["repository"] = methods;
+            }
+            let mut tagged = facts.clone();
+            tagged["forge"] = Value::from("github");
+            status.forge_specific = Some(tagged);
+        }
+        Ok(read)
     }
 
-    fn merge_current_pull_request(
+    fn update_current_pull_request(
         &self,
         cwd: &str,
-        merge_method: PullRequestMergeMethod,
+        expected_url: Option<&str>,
+        action: PullRequestAction,
     ) -> Result<(), ForgeRuntimeError> {
         let cwd = require_git_directory(cwd)?;
         let context = self.forge_context(&cwd)?;
-        let status = self.status_with_context(&cwd, &context)?;
-        if context.kind == ForgeKind::Gitlab {
-            return gitlab::merge(self, &cwd, &context, &status, merge_method);
+        let read = self.status_with_context(&cwd, &context)?;
+        let target = pull_request_target(&read, expected_url, action)?;
+        match context.kind {
+            ForgeKind::Gitlab => gitlab::update(self, &cwd, &context, target, action),
+            ForgeKind::Cnb => cnb::update(self, &cwd, &context, target, action),
+            ForgeKind::Github => {
+                // gh resolves the target repository from the URL, including for fork PRs.
+                let url = &target.status.url;
+                let arguments = match action {
+                    PullRequestAction::Ready => strings(&["pr", "ready", url]),
+                    PullRequestAction::Close => strings(&["pr", "close", url]),
+                    PullRequestAction::Merge(method) => {
+                        strings(&["pr", "merge", url, merge_method_flag(method)])
+                    }
+                };
+                self.gh(&cwd, &context, &arguments, WRITE_TIMEOUT)?;
+                Ok(())
+            }
         }
-        if context.kind == ForgeKind::Cnb {
-            return cnb::merge(self, &cwd, &context, &status, merge_method);
-        }
-        let number = current_number(&status, "merge")?;
-        self.gh(
-            &cwd,
-            &context,
-            &strings(&[
-                "pr",
-                "merge",
-                &number.to_string(),
-                merge_method_flag(merge_method),
-            ]),
-            WRITE_TIMEOUT,
-        )?;
-        Ok(())
     }
 
     fn set_current_pull_request_auto_merge(
@@ -1050,6 +1106,7 @@ fn parse_search_items(
                 author: author_field(item, "login"),
                 author_avatar_url: search_author_avatar_url(item, context),
                 diff_stat: search_diff_stat(item),
+                is_draft: item.get("isDraft").and_then(Value::as_bool),
             })
         })
         .collect()
@@ -1106,6 +1163,19 @@ fn predates_reset(
     })
 }
 
+fn github_merge_facts(value: &Value) -> Option<Value> {
+    let merge_state = value["mergeStateStatus"].as_str()?;
+    // gh includes the proposed commit message and a full actor in the auto-merge request.
+    let auto_merge = value["autoMergeRequest"].as_object().map(|request| {
+        json!({
+            "enabledAt": request.get("enabledAt").and_then(Value::as_str),
+            "enabledBy": request.get("enabledBy").and_then(|actor| actor["login"].as_str()),
+            "mergeMethod": request.get("mergeMethod").and_then(Value::as_str),
+        })
+    });
+    Some(json!({"mergeStateStatus": merge_state, "autoMergeRequest": auto_merge}))
+}
+
 fn parse_status(
     value: &Value,
     fallback_head: &str,
@@ -1139,6 +1209,11 @@ fn parse_status(
     };
     let (repo_owner, repo_name) = parse_repo_from_pull_url(&url)
         .map_or((None, None), |(owner, name)| (Some(owner), Some(name)));
+    let github = if state == "open" {
+        github_merge_facts(value)
+    } else {
+        None
+    };
     Some(PullRequestStatus {
         forge: "github".to_owned(),
         project_path: Some(context.project_path.clone()),
@@ -1173,7 +1248,7 @@ fn parse_status(
             }),
         repo_owner,
         repo_name,
-        github: None,
+        github,
         forge_specific: None,
     })
 }
@@ -1489,6 +1564,53 @@ fn parse_failed_jobs(value: &Value) -> Result<(Vec<CheckFailedJob>, bool), Forge
         })
         .collect::<Result<Vec<_>, ForgeRuntimeError>>()?;
     Ok((jobs, truncated))
+}
+
+/// A freshly resolved, open request with a known identity.
+#[derive(Debug, Clone, Copy)]
+struct PullRequestTarget<'a> {
+    number: u64,
+    status: &'a PullRequestStatus,
+}
+
+fn pull_request_target<'a>(
+    read: &'a PullRequestStatusRead,
+    expected_url: Option<&str>,
+    action: PullRequestAction,
+) -> Result<PullRequestTarget<'a>, ForgeRuntimeError> {
+    let status = read
+        .status
+        .as_ref()
+        .filter(|pull| {
+            !pull.is_merged
+                && pull.state == "open"
+                && match expected_url {
+                    Some(url) => url == pull.url,
+                    None => matches!(action, PullRequestAction::Merge(_)),
+                }
+        })
+        .ok_or_else(|| {
+            forge_error(
+                ForgeFailureKind::Invalid,
+                "The current pull request changed or is no longer open. Refresh and try again.",
+            )
+        })?;
+    if action == PullRequestAction::Ready && !status.is_draft {
+        return Err(forge_error(
+            ForgeFailureKind::Invalid,
+            "The pull request is not a draft",
+        ));
+    }
+    if matches!(action, PullRequestAction::Merge(_)) && status.is_draft {
+        return Err(forge_error(
+            ForgeFailureKind::Invalid,
+            "A draft cannot be merged",
+        ));
+    }
+    Ok(PullRequestTarget {
+        status,
+        number: current_number(read, "update")?,
+    })
 }
 
 fn current_number(

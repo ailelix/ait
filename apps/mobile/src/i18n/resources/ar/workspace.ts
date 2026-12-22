@@ -1,4 +1,45 @@
 export const workspace = {
+  open: {
+    action: "فتح مساحة العمل",
+    unavailable: "مساحة العمل غير متاحة",
+  },
+  settings: {
+    guestTools: "لا يتاح AIT MCP لوكلاء الضيوف",
+    title: "إعدادات مساحة العمل",
+    isolation: "مستوى العزل",
+    writes: "كتابة الملفات بواسطة الوكيل",
+    worktree: "شجرة العمل",
+    policy: {
+      local: "إعدادات المضيف والوكيل",
+      worktree: "لا قيود إضافية خارج شجرة العمل",
+      sandboxedWorktree: "شجرة العمل وبيانات Git المسموحة والملفات المؤقتة وحالة المزوّد",
+      readOnly: "الملفات المؤقتة وحالة المزوّد فقط",
+    },
+    tools: "أدوات MCP",
+    sandboxTools: "هذا المضيف فقط",
+    readOnlyTools: "الاستعلام والتعاون وإدارة وكلاء مساحة العمل هذه",
+    sharing: "حالة المشاركة",
+    manage: "مشاركة مساحة العمل…",
+    private: "غير مشتركة",
+    direct: "دعوة مباشرة",
+    operate: "يمكنه التشغيل",
+    members: "الأعضاء المحددون · {{total}}",
+    missing: "أعضاء بلا وصول · {{total}}",
+    rejected: "رُفضت المشاركة",
+    permissions: "الأذونات",
+    owner: "دورك · مالك المضيف",
+    ownerHint: "إدارة مساحة العمل وكل الوكلاء والطرفيات والمشاركة",
+    guest: "دورك · ضيف",
+    scopedGuest: "ضيوف مساحة العمل والمشروع",
+    scopedGuestHint:
+      "تحرير الملفات ضمن النطاق والتحكم فقط في الوكلاء والطرفيات المنشأة عبر هذه المشاركة",
+    projectGuest: "أذونات إضافية لضيوف المشروع",
+    projectGuestHint: "إنشاء مساحات العمل وإعادة تسميتها وأرشفتها",
+    nodeGuest: "ضيوف المضيف بالكامل",
+    nodeGuestHint: "كل مساحات العمل والوكلاء والطرفيات. الروبوتات والجداول للقراءة فقط",
+    terminal: "الطرفيات المستقلة",
+    terminalHint: "تعمل بحساب مستخدم المضيف خارج عزل الوكيل",
+  },
   computerUse: {
     label: "التحكم بسطح المكتب",
     hint: "عرض التطبيقات على {{host}} والتحكم بها.",
@@ -521,6 +562,8 @@ export const workspace = {
         deletedLines: "{{count}} أسطر محذوفة",
         unpushedCommit: "{{count}} التزام لم يُدفع",
         unpushedCommits: "{{count}} التزامات لم تُدفع",
+        superWorkspace:
+          "ستُحذف أشجار العمل لهذه المشاريع من القرص مع أي تغييرات غير ملتزم بها: {{projects}}\n\nتبقى الالتزامات الموجودة على فروعها في كل مستودع.",
       },
     },
     diff: {
@@ -578,6 +621,12 @@ export const workspace = {
     },
     pr: {
       actions: {
+        ready: "جاهز للمراجعة",
+        close: "إغلاق {{noun}}",
+        confirmClose: "هل تريد إغلاق {{ref}} دون دمج؟",
+        confirmMerge: "هل تريد دمج {{ref}}؟",
+        readySuccess: "{{ref}} جاهز للمراجعة",
+        closeSuccess: "تم إغلاق {{ref}}",
         viewPullRequest: "عرض",
         openOn: "فتح على {{brand}}",
         addAllToChat: "إضافة الكل إلى الدردشة",
@@ -610,6 +659,7 @@ export const workspace = {
         threadActions: "إجراءات سلسلة المناقشة",
       },
       states: {
+        draft: "مسودة",
         open: "مفتوح",
         merged: "تم الدمج",
         closed: "مغلق",
@@ -620,6 +670,7 @@ export const workspace = {
         outdated: "قديم",
       },
       errors: {
+        updateFailed: "تعذّر تحديث الطلب",
         statusLoadFailed: "غير قادر على تحميل حالة طلب السحب",
         activityLoadFailed: "غير قادر على تحميل نشاط طلب السحب",
       },

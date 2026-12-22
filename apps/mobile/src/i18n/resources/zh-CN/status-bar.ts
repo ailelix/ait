@@ -14,7 +14,6 @@ export const statusBar = {
       sync: "领先与落后",
       diff: "改动行数",
       pr: "拉取请求",
-      sessionCost: "会话费用",
       tasks: "任务",
       appVersion: "应用版本",
     },
@@ -32,6 +31,7 @@ export const statusBar = {
   },
   memory: {
     headline: "内存已用 {{value}}",
+    pressureHeadline: "内存压力 {{value}}",
   },
   disk: {
     headline: "系统盘已用 {{value}}",

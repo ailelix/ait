@@ -3,44 +3,82 @@ import { bots as enBots } from "../en/bots";
 export const bots = {
   modeCapWarning:
     "Os modos que permitem aos agentes executar comandos também permitem que eles leiam as credenciais do Ait deste computador e contornem os limites do Ait do Bot. Permita-os apenas para trabalho que você deixaria um agente fazer sem supervisão.",
-  commandReachWarning:
-    "O Bot pode enviar prompts a todos os agentes deste workspace, inclusive os que você iniciou, e alterar as configurações deles. Esses agentes mantêm as próprias permissões, então um prompt do Bot pode alcançar recursos além dos limites do próprio Bot.",
   terminalsWarning:
     "Os terminais executam comandos neste computador, então podem ler as credenciais do Ait dele e contornar os limites do Ait do Bot. Ative-os apenas para trabalho que você deixaria um agente fazer sem supervisão.",
-  noteInstructionsInInput:
-    "Este provedor não oferece suporte a um prompt de sistema atualizável, então as instruções integradas e a memória do Bot são adicionadas à entrada da conversa.",
-  noteNoReadOnlyMode:
-    "Este provedor não tem modo somente leitura, então o Bot é executado no modo padrão. Gravações que exigem aprovação são negadas automaticamente, mas ações que o provedor permite sem aprovação não são bloqueadas, incluindo ler as credenciais do Ait deste computador e contornar os limites do Ait do Bot.",
-  noteToolsNeedApproval:
-    "Este provedor não pode pré-aprovar ferramentas do Ait, então chamadas de ferramentas do Ait que exigem aprovação são negadas automaticamente. O Bot pode conseguir apenas conversar, sem iniciar nem gerenciar agentes.",
   noteNoAitTools:
     "Este provedor não oferece suporte à conexão com ferramentas do Ait, então o Bot só pode conversar.",
   permissions: "Permissões",
   permissionsHint: "As alterações de permissões entram em vigor no próximo turno do Bot.",
-  groupObserve: "Observar (sempre ativo): ver agentes, atividade e provedores",
-  groupAgents: "Agentes: criar agentes, enviar prompts e reconfigurá-los",
-  groupCreateAgents: "Criar agentes: iniciar novos agentes para as tarefas",
-  groupManageAgents: "Gerenciar agentes: enviar prompts e reconfigurá-los",
-  groupCreateWorkspaces: "Criar espaços de trabalho: novos worktrees neste projeto",
-  createWorkspacesHint:
-    "O Bot pode dar a um trabalho separado ou paralelo seu próprio branch e checkout e então iniciar agentes nele. Ele não pode criar espaços de trabalho em outros projetos.",
+  groupObserve: "Ver agentes, agendamentos e provedores, e editar o bloco de notas",
+  sectionAutomation: "Workspaces e automação",
+  modeCap: "Agentes que o Bot pode iniciar",
+  agentEmpty:
+    "A lista está vazia. Adicione uma configuração de sessão para o Bot poder iniciar um agente.",
+  agentAdd: "Adicionar agente",
+  agentEdit: "Editar",
+  agentRemove: "Remover",
+  agentDuplicate: "Esta configuração já está na lista.",
+  agentUnavailable: "O modelo ou modo de permissão está indisponível.",
+  agentUpgrade: "Atualize o Host para configurar cada agente.",
+  agentLegacy:
+    "As permissões antigas permitem qualquer modelo destes provedores. A primeira configuração substitui todas as permissões abaixo.",
+  agentClearLegacy: "Limpar permissões antigas",
+  modeNotAllowed: "Não usar",
+  levelTitle: "O que o Bot pode fazer",
+  level: {
+    observe: "Observar",
+    assistant: "Assistente",
+    manager: "Gestor",
+    custom: "Personalizado",
+  },
+  levelSummary: {
+    observe: "Responde sobre agentes e agendamentos. Não altera nada.",
+    assistant:
+      "Inicia e para agentes, instrui os que iniciou e gerencia agendamentos. Não cria worktrees, não executa scripts nem usa terminais.",
+    manager:
+      "Também instrui agentes que você iniciou, cria worktrees neste projeto e executa scripts do workspace. Terminais continuam desligados.",
+    custom: "Escolha cada permissão abaixo.",
+  },
+  channelAccess: {
+    title: "Permissões",
+    option: {
+      same: "Igual ao Ait",
+      observe: "Só visualizar",
+      chat: "Só conversa",
+    },
+    summary: {
+      same: "Quem pode enviar mensagens a esta conta recebe tudo o que o Bot pode fazer no Ait.",
+      observe:
+        "Podem perguntar sobre agentes, agendamentos e tickets; o Bot não altera nada por eles.",
+      chat: "Só podem conversar com o Bot; ele não usa ferramentas do Ait para eles.",
+    },
+  },
+  manageScope: {
+    off: "Desligado",
+    bot: "Só agentes iniciados pelo Bot",
+    all: "Todos os agentes",
+  },
+  alwaysAllowed: "Sempre ativo",
+  highRisk: "Alto risco",
+  commandRiskHint:
+    "Executa comandos neste computador, o que permite ler credenciais do Ait e contornar os limites do Bot.",
+  commandReachHint:
+    "Também alcança agentes que você mesmo iniciou. Eles mantêm as próprias permissões.",
+  unattendedModeHint:
+    "Executa comandos sem perguntar, então esses agentes podem contornar os limites do Bot.",
+  agentModeFor: "Modo dos agentes de {{provider}}",
+  providerUnavailableHint: "Indisponível. Escolha Não usar para removê-lo.",
+  noProviders: "Nenhum provedor está pronto ainda.",
+  groupAgents: "Criar, orientar e configurar agentes",
+  groupCreateAgents: "Criar agentes",
+  groupManageAgents: "Orientar e configurar agentes",
+  groupCreateWorkspaces: "Criar worktrees neste projeto",
   sectionAgents: "Agentes",
-  sectionWorkspaces: "Espaços de trabalho",
-  sectionAutomation: "Automação",
-  groupStop: "Parar: cancelar e parar agentes",
-  groupSchedules: "Agendamentos: criar e gerenciar agendamentos",
-  groupScripts: "Scripts: executar scripts do workspace",
-  groupTerminals: "Terminais: criar terminais e digitar neles",
-  permissionRiskHint: "Pode executar comandos.",
-  modeCap: "Modo padrão do agente",
-  modeNotAllowed: "Não permitido",
-  modeCapHint:
-    "Escolha o modo dos agentes que o Bot inicia para cada provedor. O Bot só pode usar este modo; escolha Não permitido para impedir que ele use um provedor.",
-  providerUnavailable: "{{provider}} (indisponível)",
-  readOnlyHint:
-    "O Bot é executado no modo mais restrito que o provedor oferece (no Claude, o modo padrão, em que suas próprias regras de permissão continuam valendo) e deixa as alterações para os agentes que ele inicia.",
+  groupStop: "Cancelar e parar agentes",
+  groupSchedules: "Criar e gerenciar agendamentos",
+  groupScripts: "Executar scripts do espaço",
+  groupTerminals: "Criar terminais e digitar neles",
   title: "Bot",
-  chat: "Chat",
   settings: "Configurações",
   provider: "Provedor",
   model: "Modelo",
@@ -48,9 +86,7 @@ export const bots = {
   thinking: "Raciocínio",
   defaultOption: "Padrão do provedor",
   save: "Salvar",
-  setupTitle: "Configurar o Bot do espaço de trabalho",
-  setupHint:
-    "O Bot gerencia este espaço de trabalho e continua em execução depois que você fecha esta aba.",
+  enable: "Ativar Bot",
   setup: "Configurar Bot",
   clearMemory: "Limpar memória salva",
   notConfigured:
@@ -64,8 +100,6 @@ export const bots = {
   conversation: "Conversa",
   conversationOwner: "Ait (você)",
   conversationOtherChannel: "Outro canal",
-  conversationReadOnly:
-    "Somente leitura: esta conversa acontece em {{channel}}. Aqui, só a sua conversa do Ait aceita mensagens.",
   session: "Sessão do Bot",
   reset: "Reset conversation",
   resetSharedConfirm:
@@ -74,22 +108,22 @@ export const bots = {
     "Reset this conversation? Existing messages will be kept and the latest Bot settings will take effect.",
   configurationHint: "Model changes take effect after you reset the Bot conversation.",
   memory: "Memória",
-  memoryHint:
-    "Preferências que o Bot lê antes de cada resposta, como o idioma do título de PRs ou o estilo de resposta.",
   saveMemory: "Salvar memória",
   memoryConflict: "A memória foi alterada em outro lugar. Recarregue-a antes de salvar novamente.",
   resumeToEdit: "Retome o Bot para fazer alterações.",
   reload: "Recarregar",
-  pause: "Pausar",
   remove: "Remover Bot",
   removeConfirm:
     "Remover este Bot? O histórico de conversas não ficará mais visível, a memória é mantida e as conexões do Telegram e do Feishu serão desconectadas.",
   paused: "Pausado",
-  resume: "Retomar",
   directoryMissing:
     "O diretório do espaço de trabalho não foi encontrado, então o Bot está pausado. Restaure o diretório e retome.",
   requestFailed: "Falha na solicitação",
   tooLong: "As mensagens devem ter no máximo 16 KiB.",
+  tooManyPictures: "Uma mensagem pode ter no máximo 8 imagens. Remova algumas e envie novamente.",
+  picturesTooLarge:
+    "Cada imagem deve ter no máximo 10 MiB e 80 megapixels, e todas juntas, 40 MiB. Envie imagens menores ou em menor quantidade.",
+  picturesOnly: "Os Bots aceitam apenas imagens.",
   memoryTooLong: "A memória deve ter no máximo 32 KiB.",
   channels: "Canais",
   githubChannel: enBots.githubChannel,
@@ -108,7 +142,6 @@ export const bots = {
   receptionMentions: "Mentions only",
   receptionAll: "All messages",
   receptionDirect: "On",
-  chatDisabledHint: "Messages from this chat are ignored.",
   chatReception: "Chat reception",
   chatReceptionHint:
     "Each chat has its own reception settings. Chats connected to this Bot share its conversation.",
@@ -117,7 +150,6 @@ export const bots = {
   directChat: "Direct message",
   listenAllPermissions:
     "Requires {{platform}} permission to receive group messages from users and bots.",
-  mentionsOnly: "Only messages that mention the Bot are processed.",
   noReplyNeeded: "No reply needed.",
   channelEnabled: "Ativado",
   channelConnected: "Conectado",
@@ -263,7 +295,7 @@ export const bots = {
     wakeScopeOwn: "Apenas o próprio trabalho (padrão)",
     wakeScopeAll: "Tudo neste espaço de trabalho",
     wakeScopeHint:
-      "O próprio trabalho abrange os agentes e agendamentos que o Bot iniciou. Com Tudo, qualquer outro evento de agente, agendamento ou terminal deste espaço de trabalho também inicia um turno do Bot, o que usa mais chamadas ao modelo.",
+      "Por padrão, apenas agentes e agendamentos do Bot o ativam. Todas as notificações podem aumentar o uso do modelo.",
     recent: "Notificações recentes",
     empty: "Nenhuma notificação ainda.",
     state: {
@@ -391,11 +423,13 @@ export const bots = {
     cancelled: "Cancelado",
   },
   directory: {
+    openChat: "Abrir chat do Bot",
+    openSettings: "Configurações do Bot",
     pageDescription:
       "Encaminhe mensagens de chat para um agente. Cada Bot pertence a um workspace e usa um modelo.",
     title: "Bots",
     empty: "Ainda não há Bots",
-    emptyDescription: "Abra um workspace e adicione uma aba de Bot para configurar um.",
+    emptyDescription: "Ative o Bot nas configurações do espaço de trabalho.",
     active: "Ativo",
     directoryMissing: "Diretório ausente",
     open: "Abrir o Bot de {{workspace}}",

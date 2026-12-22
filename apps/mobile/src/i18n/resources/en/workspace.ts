@@ -1,4 +1,45 @@
 export const workspace = {
+  open: {
+    action: "Open workspace",
+    unavailable: "Workspace not available",
+  },
+  settings: {
+    guestTools: "No AIT MCP for guest agents",
+    title: "Workspace settings",
+    isolation: "Isolation level",
+    writes: "Agent file access",
+    worktree: "Worktree",
+    policy: {
+      local: "Host and agent defaults",
+      worktree: "No extra restrictions outside the worktree",
+      sandboxedWorktree: "Worktree, permitted Git data, temp files and provider state",
+      readOnly: "Temp files and provider state only",
+    },
+    tools: "MCP tools",
+    sandboxTools: "This host only",
+    readOnlyTools: "Queries, collaboration and local workspace agent management",
+    sharing: "Sharing status",
+    manage: "Share workspace…",
+    private: "Not shared",
+    direct: "Direct invitation",
+    operate: "Can operate",
+    members: "Selected members · {{total}}",
+    missing: "Members without access · {{total}}",
+    rejected: "Share rejected",
+    permissions: "Permissions",
+    owner: "Your role · Host owner",
+    ownerHint: "Manage workspace, all agents, terminals and sharing",
+    guest: "Your role · Guest",
+    scopedGuest: "Workspace and project guests",
+    scopedGuestHint:
+      "Edit files in scope. Control only agents and terminals created through this share.",
+    projectGuest: "Additional project access",
+    projectGuestHint: "Create, rename and archive workspaces",
+    nodeGuest: "Whole-host guests",
+    nodeGuestHint: "All workspaces, agents and terminals. Read-only bots and schedules.",
+    terminal: "Standalone terminals",
+    terminalHint: "Runs as the host user outside agent isolation",
+  },
   computerUse: {
     label: "Desktop control",
     hint: "View and operate apps on {{host}}.",
@@ -519,6 +560,8 @@ export const workspace = {
         deletedLines: "{{count}} deleted lines",
         unpushedCommit: "{{count}} unpushed commit",
         unpushedCommits: "{{count}} unpushed commits",
+        superWorkspace:
+          "The worktrees of these projects are removed from disk, together with any uncommitted changes: {{projects}}\n\nCommits already on their branches stay in each repository.",
       },
     },
     diff: {
@@ -576,6 +619,12 @@ export const workspace = {
     },
     pr: {
       actions: {
+        ready: "Ready for review",
+        close: "Close {{noun}}",
+        confirmClose: "Close {{ref}} without merging?",
+        confirmMerge: "Merge {{ref}}?",
+        readySuccess: "{{ref}} is ready for review",
+        closeSuccess: "{{ref}} closed",
         viewPullRequest: "View",
         openOn: "Open on {{brand}}",
         addAllToChat: "Add all to chat",
@@ -608,6 +657,7 @@ export const workspace = {
         threadActions: "Thread actions",
       },
       states: {
+        draft: "Draft",
         open: "Open",
         merged: "Merged",
         closed: "Closed",
@@ -618,6 +668,7 @@ export const workspace = {
         outdated: "Outdated",
       },
       errors: {
+        updateFailed: "Could not update the request",
         statusLoadFailed: "Unable to load pull request status",
         activityLoadFailed: "Unable to load pull request activity",
       },

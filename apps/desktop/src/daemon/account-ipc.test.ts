@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AccountDependencies, AccountSnapshot, SavedAccount } from "./account-session";
 import type { RustDaemonManager } from "./rust-daemon";
 import { WebSocketServer, type WebSocket } from "ws";
+import { REGISTRATION_HUB } from "../../../../packages/client/test/hub";
 import { createAccountIpc, createHubWebSocket } from "./account-ipc";
 
 const mocks = vi.hoisted(() => ({
@@ -14,6 +15,7 @@ const mocks = vi.hoisted(() => ({
   unpublish: vi.fn(),
   info: vi.fn(),
   invite: vi.fn(),
+  soleRecipient: vi.fn(),
   deleteAccount: vi.fn(),
   encryptionAvailable: true,
   deps: null as AccountDependencies | null,
@@ -74,6 +76,7 @@ vi.mock("./account-session.js", () => ({
     authorizeHost = mocks.publish;
     getAccountInfo = mocks.info;
     createShareInvitation = mocks.invite;
+    soleShareRecipient = mocks.soleRecipient;
   },
 }));
 vi.mock("./account-transport.js", () => ({ AccountTransportManager: class {} }));
@@ -101,6 +104,21 @@ beforeEach(() => {
 });
 afterEach(() => rmSync(mocks.userDataPath, { recursive: true, force: true }));
 
+it("keeps the replacement installation and its new signing key across restarts", async () => {
+  invoke();
+  const id = "11111111-1111-4111-8111-111111111111";
+  const challenge = new Uint8Array([1, 2, 3]);
+  const original = await mocks.deps!.deviceSigner!.sign(challenge);
+  const rotated = await mocks.deps!.replaceDevice!(id);
+  const fresh = await rotated.sign(challenge);
+  expect(fresh.publicKey).not.toEqual(original.publicKey);
+  expect(stored().installationId).toBe(id);
+  invoke();
+  expect(mocks.deps!.installationId).toBe(id);
+  const restored = await mocks.deps!.deviceSigner!.sign(challenge);
+  expect(restored.publicKey).toEqual(fresh.publicKey);
+});
+
 it("persists the entry preference separately and restores it after restart", async () => {
   const command = invoke();
   await command(event, "account_change_entry", { entry: { mode: "global" } });
@@ -121,6 +139,19 @@ describe("desktop built-in daemon synchronization preference", () => {
     mocks.info.mockResolvedValue(info);
     await expect(invoke()(event, "account_info")).resolves.toEqual(info);
     expect(mocks.info).toHaveBeenCalledExactlyOnceWith();
+  });
+  it("looks up the sole recipient through the signed-in account", async () => {
+    const center = "https://example.test/api";
+    const shareId = "55555555-5555-4555-8555-555555555555";
+    mocks.soleRecipient.mockResolvedValue("sam");
+    const command = invoke();
+    await expect(command(event, "account_share_recipient", { center, shareId })).resolves.toBe(
+      "sam",
+    );
+    await expect(command(event, "account_share_recipient", { center })).rejects.toThrow(
+      "Invalid share recipient",
+    );
+    expect(mocks.soleRecipient).toHaveBeenCalledExactlyOnceWith(center, shareId);
   });
   it("issues an invitation through the credential-owning manager", async () => {
     const center = "https://example.test/api";
@@ -345,6 +376,91 @@ describe("desktop account credential persistence", () => {
       throw new Error("Keychain locked");
     });
   };
+
+  it("persists the renewed AIT login and registration together using desktop safe storage", async () => {
+    const { AccountSessionManager } =
+      await vi.importActual<typeof import("./account-session")>("./account-session.js");
+    const center = "https://center.test/api";
+    const now = Math.floor(Date.now() / 1000);
+    const token = (exp: number) => {
+      const claims = { sub: "subject", oidc_session: "session", exp };
+      return `header.${Buffer.from(JSON.stringify(claims)).toString("base64url")}.signature`;
+    };
+    const initial = { center, name: "Me", token: token(now + 300), expiresAt: (now + 300) * 1000 };
+    const renewed = token(now + 864_000);
+    seedCredential(Buffer.from(JSON.stringify(initial)).toString("base64"));
+    await invoke()(event, "account_status");
+    const { safeStorage } = await import("electron");
+    const encrypt = vi.spyOn(safeStorage, "encryptString");
+    const http = vi.fn(async (url: string | URL | Request, _options?: RequestInit) => {
+      if (url === `${center}/v1/auth/providers`)
+        return Response.json({
+          authing_enabled: true,
+          native_login_enabled: true,
+          session_refresh_enabled: true,
+        });
+      if (url === `${center}/v1/auth/refresh`)
+        return Response.json({
+          access_token: renewed,
+          expires_in: 864_000,
+          user: { id: "user", display_name: "Me", email: "me@example.test" },
+        });
+      if (url === `${center}/v1/nodes/register`)
+        return Response.json({
+          node_id: "node",
+          node_session_id: "registered",
+          ...REGISTRATION_HUB,
+        });
+      return new Response(null, { status: 204 });
+    });
+    // Use the real lifecycle with the IPC owner's credential store and device key.
+    const manager = new AccountSessionManager({
+      ...mocks.deps!,
+      fetch: http as typeof fetch,
+      notify: vi.fn(),
+      closeTransports: vi.fn(),
+    });
+    try {
+      await manager.restore(initial);
+      await manager.openHubTicket();
+      expect(http).toHaveBeenCalledWith(
+        `${center}/v1/auth/refresh`,
+        expect.objectContaining({
+          method: "POST",
+          headers: expect.objectContaining({ Authorization: `Bearer ${initial.token}` }),
+        }),
+      );
+      expect(encrypt).toHaveBeenCalledWith(expect.stringContaining(renewed));
+      const saved = JSON.parse(safeStorage.decryptString(Buffer.from(stored().account, "base64")));
+      expect(saved).toMatchObject({ center, token: renewed, nodeSessionId: "registered" });
+      expect(saved.expiresAt).toBeGreaterThan(initial.expiresAt);
+      expect(JSON.stringify(manager.snapshot())).not.toContain(renewed);
+    } finally {
+      encrypt.mockRestore();
+      await manager.shutdown();
+    }
+  });
+
+  it("retains the last ciphertext if the keychain locks before a renewal", async () => {
+    const saved = {
+      center: "https://center.test/api",
+      name: "Me",
+      token: "old-token",
+      expiresAt: Date.now() + 300_000,
+    };
+    const ciphertext = Buffer.from(JSON.stringify(saved)).toString("base64");
+    seedCredential(ciphertext);
+    const command = invoke();
+    await command(event, "account_status");
+    mocks.encryptionAvailable = false;
+    await expect(mocks.deps!.save({ ...saved, token: "new-token" })).rejects.toThrow(
+      "Account credential storage is unavailable",
+    );
+    await command(event, "account_host_disconnect", { serverId: "built-in" });
+    expect(stored()).toMatchObject({ account: ciphertext, syncBuiltInDaemon: false });
+    await command(event, "account_logout");
+    expect(stored().account).toBeNull();
+  });
 
   it("keeps stored credentials when decryption fails at launch", async () => {
     seedCredential();

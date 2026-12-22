@@ -16,6 +16,11 @@ pub const PROMPT_TEXT_BYTES: usize = 192 * 1024;
 /// Maximum serialized rich input, leaving room in the 64 MiB request envelope.
 pub const MAX_PROMPT_BYTES: usize = 63 * 1024 * 1024;
 
+/// Child of the Provider image directory where the Host keeps the pictures of Bot inputs, under
+/// the same content-addressed names and within a size budget. A Provider that renders one of
+/// those pictures names the file there instead of keeping a second copy.
+pub const BOT_INPUT_IMAGES: &str = "bot";
+
 /// An inline raster image, using the existing Paseo wire format.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -49,6 +54,9 @@ impl PromptImage {
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct AgentPrompt {
+    /// Local receipt metadata. Never interpolated into the text submitted to a provider.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub author: Option<Box<model::share::MessageAuthor>>,
     /// User-authored text, at most [`PROMPT_TEXT_BYTES`]; may be empty when attachments are present.
     #[serde(default)]
     pub text: String,
@@ -58,8 +66,12 @@ pub struct AgentPrompt {
     /// Existing Paseo text, review, forge and uploaded-file attachment objects.
     #[serde(default)]
     pub attachments: Vec<Value>,
-    /// Client-supplied stable input identity, preserved independently of native turn IDs.
+    /// Stable input identity, preserved independently of native turn IDs.
     pub client_message_id: Option<String>,
+    /// Only a Host-generated correlation ID may be omitted by a text-only adapter.
+    /// Keep this distinction through durable queueing without changing old fingerprints.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub host_generated_id: bool,
     /// Optional native structured-output constraint for this input.
     pub output_schema: Option<Value>,
 }
@@ -71,6 +83,14 @@ impl AgentPrompt {
         Self {
             text: text.to_owned(),
             ..Self::default()
+        }
+    }
+
+    /// Assign a Host receipt only if the caller did not require its own message ID.
+    pub fn ensure_receipt_id(&mut self, generate: impl FnOnce() -> String) {
+        if self.client_message_id.is_none() {
+            self.client_message_id = Some(generate());
+            self.host_generated_id = true;
         }
     }
 
@@ -113,12 +133,13 @@ impl AgentPrompt {
     }
 
     /// Whether a legacy text-only provider can receive this input without losing intent.
+    /// Receipt IDs and sender metadata stay with the Host even when the provider cannot echo them.
     #[must_use]
     pub(crate) fn is_plain_text(&self) -> bool {
         self.images.is_empty()
             && self.attachments.is_empty()
             && self.output_schema.is_none()
-            && self.client_message_id.is_none()
+            && (self.client_message_id.is_none() || self.host_generated_id)
     }
 
     /// Produce provider-independent ordered text/image blocks after validation.

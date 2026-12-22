@@ -42,6 +42,20 @@ describe("daemon share RPC messages", () => {
       type: "share.list.response",
       payload: {
         requestId: "list-1",
+        recentDevices: [
+          { shareId, userId: settingId, deviceId: groupId, lastSeenAt: "2026-11-13T00:00:00Z" },
+        ],
+        timelineVisits: [
+          {
+            shareId,
+            userId: settingId,
+            openedAt: "2026-11-13T00:00:00Z",
+            displayName: "Sam",
+            deviceName: null,
+            deviceId: groupId,
+          },
+          { shareId, userId: settingId, openedAt: "2026-11-12T00:00:00Z" },
+        ],
         groups: [{ groupId, name: "Design", status: "active", myRole: "member" }],
         shares: [
           {
@@ -63,6 +77,14 @@ describe("daemon share RPC messages", () => {
     });
     expect(message.type).toBe("share.list.response");
     if (message.type !== "share.list.response") throw new Error("unexpected response");
+    expect(message.payload.recentDevices?.[0].deviceId).toBe(groupId);
+    expect(message.payload.timelineVisits?.[1].deviceId).toBeUndefined();
+    expect(message.payload.timelineVisits?.[0]).toMatchObject({
+      deviceId: groupId,
+      shareId,
+      userId: settingId,
+      displayName: "Sam",
+    });
     expect(message.payload.shares[0]).toMatchObject({ settingId, shareId, state: "accepted" });
     expect(message.payload.groups[0]).toMatchObject({ groupId, name: "Design" });
   });
@@ -120,4 +142,100 @@ describe("daemon share RPC messages", () => {
       }).success,
     ).toBe(false);
   });
+});
+
+it("accepts explicit roles and rejects an owner grant or an arbitrary rule operation", () => {
+  const base = {
+    type: "share.set.request",
+    requestId: "set",
+    resourceKind: "workspace",
+    resourceKey: "work",
+    groupId,
+    audience: "group",
+  };
+  for (const permission of ["viewer", "submitter", "collaborator", "operate"])
+    expect(SessionInboundMessageSchema.safeParse({ ...base, permission }).success).toBe(true);
+  for (const permission of [undefined, "admin", "owner", "unknown"])
+    expect(SessionInboundMessageSchema.safeParse({ ...base, permission }).success).toBe(false);
+  const rule = {
+    subject: { device: groupId },
+    operation: "terminal",
+    when: "night",
+    shareId,
+    allow: false,
+  };
+  const set = (rules: unknown[]) =>
+    SessionInboundMessageSchema.safeParse({ type: "rules.set.request", rules, requestId: "rules" })
+      .success;
+  expect(set([rule])).toBe(true);
+  expect(set([{ ...rule, operation: "admin" }])).toBe(false);
+  expect(set(Array(65).fill(rule))).toBe(false);
+});
+it("distinguishes keeping a device restriction from binding or clearing it", () => {
+  const message = {
+    type: "share.set.request",
+    requestId: "update",
+    resourceKind: "workspace",
+    resourceKey: "work",
+    permission: "viewer",
+    audience: "people",
+  };
+  expect(SessionInboundMessageSchema.parse(message)).not.toHaveProperty("requiredDeviceId");
+  for (const requiredDeviceId of [settingId, null]) {
+    expect(SessionInboundMessageSchema.parse({ ...message, requiredDeviceId })).toMatchObject({
+      requiredDeviceId,
+    });
+  }
+  expect(
+    SessionInboundMessageSchema.safeParse({ ...message, requiredDeviceId: "phone" }).success,
+  ).toBe(false);
+});
+
+it("decodes only a task receipt without a conversation or generated output", () => {
+  const task = {
+    id: "task",
+    title: "Fix sign-in",
+    status: "running",
+    createdAt: "2026-11-13T00:00:00Z",
+  };
+  const payload = { requestId: "submissions", tasks: [task] };
+  const response = SessionOutboundMessageSchema.parse({
+    type: "share.task.list.response",
+    payload: { ...payload, tasks: [{ ...task, output: "private" }] },
+  });
+  expect(response.payload).toEqual(payload);
+});
+
+it("requires complete custom access and rejects obsolete permission strings", () => {
+  const custom = {
+    files: "view",
+    download: false,
+    agents: "own",
+    control: "own",
+    create: true,
+    approve: false,
+    terminal: "disabled",
+    git: "local",
+  };
+  const setting = (permission: unknown) =>
+    SessionInboundMessageSchema.safeParse({
+      type: "share.set.request",
+      requestId: "grant",
+      resourceKind: "workspace",
+      resourceKey: "work",
+      permission,
+      audience: "people",
+    });
+  expect(setting({ custom }).success).toBe(true);
+  for (const permission of [
+    "read",
+    "write",
+    "read_write",
+    "custom",
+    { custom: {} },
+    { custom: { ...custom, git: "admin" } },
+    { custom: { ...custom, extra: true } },
+  ]) {
+    expect(setting(permission).success).toBe(false);
+  }
 });

@@ -26,7 +26,7 @@ pub(super) async fn read(
     stream: Frames,
     state: &Arc<Shared>,
     lanes: &[Outbound; 4],
-    peer: Peer<'_>,
+    peer: &Peer<'_>,
     mut subscriptions: ConnectionSubscriptions,
 ) -> Result<(), QueueError> {
     let provider = ConnectionSubscriptions {
@@ -89,7 +89,7 @@ pub(super) async fn read(
 struct WorkerContext<'a> {
     state: &'a Arc<Shared>,
     outbound: &'a Outbound,
-    peer: Peer<'a>,
+    peer: &'a Peer<'a>,
     cancel: &'a CancellationToken,
 }
 
@@ -109,9 +109,7 @@ async fn worker(
             work = cleanup.recv() => match work { Some(work) => work, None => return Ok(()) },
             _ = poll.tick(), if !subscriptions.terminals.is_empty() || !subscriptions.voice.is_empty() => {
                 subscriptions.terminals.poll(&context.state.terminal, context.outbound).await?;
-                if let Some(speech) = &context.state.voice.speech {
-                    subscriptions.voice.poll(speech, &context.state.runtime, context.outbound)?;
-                }
+                subscriptions.voice.poll(&context.state.voice.speech, &context.state.runtime, context.outbound)?;
                 continue;
             },
             work = receiver.recv() => match work { Some(work) => work, None => return Ok(()) },
@@ -313,10 +311,18 @@ fn reject_release(
 }
 
 fn validate_request(method: &str, context: &WorkerContext<'_>) -> Result<(), ErrorCode> {
+    // These fast paths finish here without entering a worker's request dispatcher.
+    if matches!(method, "connection.ping" | "subscription.release.request")
+        && let Some(guest) = context.peer.guest
+        && !super::policy::accepts(guest, method, model::methods::InboundKind::Request)
+    {
+        super::policy::record_denial(guest, context.state, method);
+        return Err(ErrorCode::Forbidden);
+    }
     super::validation::request(
         method,
         &context.state.info.implemented_capabilities,
-        context.peer.capabilities,
+        &context.peer.capabilities,
     )
 }
 

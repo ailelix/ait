@@ -6,6 +6,7 @@ use axum::extract::ws::{CloseFrame, Message, close_code};
 use futures_util::stream::BoxStream;
 use futures_util::{Sink, SinkExt, Stream, StreamExt};
 use model::methods::InboundKind;
+use model::methods::{Method, split};
 use model::outbound::{Frame, Outbound, QueueError};
 use model::server::{ClientMessage, ErrorCode, Hello, ServerMessage, valid_id};
 use model::{Context, Request};
@@ -23,7 +24,7 @@ mod dispatch;
 pub(super) mod rpc;
 mod single;
 mod timeline_export;
-mod validation;
+pub(crate) mod validation;
 mod workspace_archive;
 mod workspace_creation;
 
@@ -65,9 +66,10 @@ impl ConnectionSubscriptions {
 }
 
 /// Negotiated capabilities and the confinement of one physical connection.
-#[derive(Clone, Copy)]
+///
+/// Built once after the hello and borrowed by every message of the connection.
 pub(super) struct Peer<'a> {
-    capabilities: &'a [String],
+    capabilities: Vec<String>,
     guest: Option<&'a Guest>,
     /// The center's automation session, confined to [`crate::automation::policy`].
     automation: bool,
@@ -227,6 +229,7 @@ pub(super) async fn serve_frames<K>(
             () = stopped.cancelled() => {},
             () = outbound_failure.cancelled() => {},
             () = revoked.cancelled() => {},
+            () = policy::time_boundary(admitted.guest()) => {},
             _ = read(stream, &state, &lanes, hello, &admitted) => {},
         }
         stopped.cancel();
@@ -271,40 +274,38 @@ async fn read(
     admitted: &Admitted,
 ) -> Result<(), QueueError> {
     let guest = admitted.guest();
-    let automation = matches!(admitted, Admitted::Automation(_));
     let outbound = &lanes[0];
     let capabilities = match hello.negotiate_available(&state.info.capabilities) {
         Ok(capabilities) => capabilities,
         Err(code) => return error(outbound, None, code),
     };
     let session = state.metadata.session_events.connect();
+    let info = guest.map_or_else(
+        || state.info(),
+        |session| policy::server_info(session, state),
+    );
     outbound.send(&ServerMessage::ServerInfo {
-        info: state.info(),
+        info: Box::new(info),
+        share_permission: guest.map(crate::guest::Session::permission),
         connection_id: session.id().to_owned(),
         negotiated_capabilities: capabilities.clone(),
     })?;
+    let peer = Peer {
+        capabilities,
+        guest,
+        automation: matches!(admitted, Admitted::Automation(_)),
+    };
     let mut subscriptions = ConnectionSubscriptions {
         metadata: metadata::connection::Connection::new(session),
         provider: provider::connection::Connection::new(&hello.client_id).with_ticket_origins(
-            capabilities
+            peer.capabilities
                 .iter()
                 .any(|capability| capability == TICKET_ORIGINS_CAPABILITY),
         ),
         ..Default::default()
     };
     if hello.requires_single_connection() {
-        return Box::pin(single::read(
-            stream,
-            state,
-            lanes,
-            Peer {
-                capabilities: &capabilities,
-                guest,
-                automation,
-            },
-            subscriptions,
-        ))
-        .await;
+        return Box::pin(single::read(stream, state, lanes, &peer, subscriptions)).await;
     }
     let mut assembly = chunks::Assembly::default();
     let mut terminal_poll = tokio::time::interval(Duration::from_millis(40));
@@ -319,9 +320,7 @@ async fn read(
             },
             _ = terminal_poll.tick(), if !subscriptions.terminals.is_empty() || !subscriptions.voice.is_empty() => {
                 subscriptions.terminals.poll(&state.terminal, outbound).await?;
-                if let Some(speech) = &state.voice.speech {
-                    subscriptions.voice.poll(speech, &state.runtime, outbound)?;
-                }
+                subscriptions.voice.poll(&state.voice.speech, &state.runtime, outbound)?;
                 continue;
             },
             message = chunks::next(&mut stream, &mut assembly, outbound) => message,
@@ -330,12 +329,7 @@ async fn read(
                 continue;
             },
         };
-        let peer = Peer {
-            capabilities: &capabilities,
-            guest,
-            automation,
-        };
-        if process_message(message, state, outbound, peer, &mut subscriptions)
+        if process_message(message, state, outbound, &peer, &mut subscriptions)
             .await?
             .is_break()
         {
@@ -380,11 +374,10 @@ async fn terminal_frame(
     guest: Option<&Guest>,
     terminals: &mut terminal::connection::TerminalConnection,
 ) -> Result<(), ErrorCode> {
-    if state.terminal.terminals.is_none() {
-        return Err(ErrorCode::NotImplemented);
-    }
     if let Some(guest) = guest {
-        policy::terminals::owned(guest, terminals.binary_target(bytes)?)?;
+        policy::terminals::owned(guest, terminals.binary_target(bytes)?).inspect_err(|_| {
+            policy::record_denial(guest, state, "terminal.input");
+        })?;
     }
     terminals.binary(bytes, &state.terminal).await
 }
@@ -398,7 +391,7 @@ async fn process_terminal_frame(
     bytes: &[u8],
     state: &Shared,
     outbound: &Outbound,
-    peer: Peer<'_>,
+    peer: &Peer<'_>,
     terminals: &mut terminal::connection::TerminalConnection,
 ) -> Result<(), QueueError> {
     let result = if peer
@@ -416,11 +409,42 @@ async fn process_terminal_frame(
     Ok(())
 }
 
+/// Deliver a client response to the pending server request it answers, or refuse it.
+fn process_response(
+    (request_id, method, params): (Option<String>, String, serde_json::Value),
+    state: &Shared,
+    outbound: &Outbound,
+    peer: &Peer<'_>,
+    subscriptions: &mut ConnectionSubscriptions,
+) -> Result<(), QueueError> {
+    let capabilities = peer.capabilities.as_slice();
+    if peer
+        .guest
+        .is_some_and(|guest| !policy::accepts(guest, &method, InboundKind::Response))
+    {
+        error(outbound, request_id, ErrorCode::Forbidden)?;
+    } else if method == "browser.automation.execute.response"
+        && capabilities.iter().any(|name| name == &method)
+    {
+        if let Some(id) = request_id {
+            subscriptions
+                .browser
+                .receive(&state.browser.broker, &id, params);
+        } else {
+            error(outbound, None, ErrorCode::InvalidMessage)?;
+        }
+    } else {
+        let code = validation::placeholder(&method, InboundKind::Response, capabilities);
+        error(outbound, request_id, code)?;
+    }
+    Ok(())
+}
+
 async fn process_message(
     message: Option<Result<Incoming, ErrorCode>>,
     state: &Arc<Shared>,
     outbound: &Outbound,
-    peer: Peer<'_>,
+    peer: &Peer<'_>,
     subscriptions: &mut ConnectionSubscriptions,
 ) -> Result<ControlFlow<()>, QueueError> {
     if peer.automation
@@ -429,7 +453,7 @@ async fn process_message(
         error(outbound, request_id, ErrorCode::Forbidden)?;
         return Ok(ControlFlow::Continue(()));
     }
-    let capabilities = peer.capabilities;
+    let capabilities = peer.capabilities.as_slice();
     match message {
         Some(Ok(Incoming::Text(
             ClientMessage::Request {
@@ -442,7 +466,7 @@ async fn process_message(
             process_request(
                 Request {
                     id: request_id,
-                    method,
+                    method: Method::new(method),
                     params,
                 },
                 state,
@@ -465,24 +489,13 @@ async fn process_message(
             },
             _lease,
         ))) if valid_id(&method) && request_id.as_deref().is_none_or(valid_id) => {
-            if peer
-                .guest
-                .is_some_and(|guest| guest.kind() != model::share::ResourceKind::Node)
-            {
-                error(outbound, request_id, ErrorCode::Forbidden)?;
-            } else if method == "browser.automation.execute.response"
-                && capabilities.iter().any(|name| name == &method)
-                && let Some(broker) = &state.browser.broker
-            {
-                if let Some(id) = request_id {
-                    subscriptions.browser.receive(broker, &id, params);
-                } else {
-                    error(outbound, None, ErrorCode::InvalidMessage)?;
-                }
-            } else {
-                let code = validation::placeholder(&method, InboundKind::Response, capabilities);
-                error(outbound, request_id, code)?;
-            }
+            process_response(
+                (request_id, method, params),
+                state,
+                outbound,
+                peer,
+                subscriptions,
+            )?;
         }
         None => return Ok(ControlFlow::Break(())),
         Some(Ok(Incoming::Binary(bytes))) if bytes.first().is_some_and(|opcode| *opcode < 0x10) => {
@@ -490,9 +503,9 @@ async fn process_message(
                 .await?;
         }
         Some(Ok(Incoming::Binary(_)))
-            if peer
-                .guest
-                .is_some_and(|guest| guest.kind() != model::share::ResourceKind::Node) =>
+            if peer.guest.is_some_and(|guest| {
+                !policy::accepts(guest, "file.upload.request", InboundKind::Request)
+            }) =>
         {
             error(outbound, None, ErrorCode::Forbidden)?;
         }
@@ -558,83 +571,92 @@ async fn process_event(
     input: (String, serde_json::Value),
     state: &Shared,
     outbound: &Outbound,
-    peer: Peer<'_>,
+    peer: &Peer<'_>,
     subscriptions: &mut ConnectionSubscriptions,
 ) -> Result<(), QueueError> {
     let (method, params) = input;
-    let capabilities = peer.capabilities;
+    let capabilities = peer.capabilities.as_slice();
     if let Some(guest) = peer.guest {
         match policy::event(guest, &method, &params) {
             EventDecision::Forward => {}
             EventDecision::Drop => return Ok(()),
-            EventDecision::Refuse(code) => return error(outbound, None, code),
+            EventDecision::Refuse(code) => {
+                if code == ErrorCode::Forbidden {
+                    policy::record_denial(guest, state, &method);
+                }
+                return error(outbound, None, code);
+            }
         }
     }
-    if validation::lookup(&method).is_some_and(|metadata| metadata.kind == InboundKind::Event)
-        && voice::capabilities::implemented_methods().any(|spec| spec.name == method)
-        && capabilities.iter().any(|capability| capability == &method)
-        && state.voice.speech.is_some()
-    {
-        subscriptions
-            .voice
-            .event(&method, params, &state.voice, outbound)?;
-        return Ok(());
-    }
-    if method == "push.register"
-        && state.metadata.push_tokens.is_some()
-        && capabilities.iter().any(|capability| capability == &method)
-    {
-        if let Err(code) = metadata::push::connection::register(
-            params,
-            &state.metadata,
-            &mut subscriptions.metadata,
-        )
-        .await
-        {
-            error(outbound, None, code)?;
+    let method = Method::new(method);
+    let admitted = validation::lookup(method.as_str())
+        .is_some_and(|metadata| metadata.spec.kind == InboundKind::Event)
+        && capabilities
+            .iter()
+            .any(|capability| capability == method.as_str());
+    if admitted {
+        let (root, path) = method.split();
+        match (root, split(path)) {
+            ("dictation" | "voice", _) => {
+                return subscriptions
+                    .voice
+                    .event(&method, params, &state.voice, outbound);
+            }
+            ("push", ("register", "")) => {
+                if let Err(code) = metadata::push::connection::register(
+                    params,
+                    &state.metadata,
+                    &mut subscriptions.metadata,
+                )
+                .await
+                {
+                    error(outbound, None, code)?;
+                }
+                return Ok(());
+            }
+            ("session", ("heartbeat", "")) => {
+                return heartbeat(params, state, outbound, &subscriptions.metadata).await;
+            }
+            ("terminal", ("input", "")) => {
+                if let Err(code) = subscriptions.terminals.event(params, &state.terminal).await {
+                    error(outbound, None, code)?;
+                }
+                return Ok(());
+            }
+            _ => {}
         }
-        return Ok(());
     }
-    if method == metadata::server::protocol::HEARTBEAT_METHOD
-        && capabilities.iter().any(|capability| capability == &method)
-    {
-        let focused_terminal = params["appVisible"]
-            .as_bool()
-            .filter(|visible| *visible)
-            .and_then(|_| params["focusedTerminalId"].as_str())
-            .map(str::trim)
-            .filter(|id| !id.is_empty())
-            .map(str::to_owned);
-        if let Err(code) =
-            metadata::server::connection::session::heartbeat(params, &subscriptions.metadata)
-        {
-            error(outbound, None, code)?;
-            return Ok(());
-        } else if let Err(code) =
-            metadata::push::connection::heartbeat(&state.metadata, &subscriptions.metadata).await
-        {
-            error(outbound, None, code)?;
-            return Ok(());
-        }
-        if let Some(terminal_id) = focused_terminal
-            && let Err(code) =
-                terminal::dispatch::clear_attention(&state.terminal, terminal_id).await
-        {
-            error(outbound, None, code)?;
-        }
-        return Ok(());
-    }
-    if method == "terminal.input"
-        && state.terminal.terminals.is_some()
-        && capabilities.iter().any(|capability| capability == &method)
-    {
-        if let Err(code) = subscriptions.terminals.event(params, &state.terminal).await {
-            error(outbound, None, code)?;
-        }
-        return Ok(());
-    }
-    let code = validation::placeholder(&method, InboundKind::Event, capabilities);
+    let code = validation::placeholder(method.as_str(), InboundKind::Event, capabilities);
     error(outbound, None, code)?;
+    Ok(())
+}
+
+/// Record a client heartbeat: session liveness, push presence, and the focused terminal's
+/// attention, which a visible app clears.
+async fn heartbeat(
+    params: serde_json::Value,
+    state: &Shared,
+    outbound: &Outbound,
+    connection: &metadata::connection::Connection,
+) -> Result<(), QueueError> {
+    let focused_terminal = params["appVisible"]
+        .as_bool()
+        .filter(|visible| *visible)
+        .and_then(|_| params["focusedTerminalId"].as_str())
+        .map(str::trim)
+        .filter(|id| !id.is_empty())
+        .map(str::to_owned);
+    if let Err(code) = metadata::server::connection::session::heartbeat(params, connection) {
+        return error(outbound, None, code);
+    }
+    if let Err(code) = metadata::push::connection::heartbeat(&state.metadata, connection).await {
+        return error(outbound, None, code);
+    }
+    if let Some(terminal_id) = focused_terminal
+        && let Err(code) = terminal::dispatch::clear_attention(&state.terminal, terminal_id).await
+    {
+        error(outbound, None, code)?;
+    }
     Ok(())
 }
 
@@ -642,7 +664,7 @@ async fn process_request(
     request: Request,
     state: &Arc<Shared>,
     outbound: &Outbound,
-    peer: Peer<'_>,
+    peer: &Peer<'_>,
     subscriptions: &mut ConnectionSubscriptions,
 ) -> Result<(), QueueError> {
     let span = tracing::info_span!(
@@ -676,9 +698,9 @@ async fn process_request(
             Decision::Private(request, private) => {
                 let request_id = request.id.clone();
                 let result = match validation::request(
-                    &request.method,
+                    request.method.as_str(),
                     &state.info.implemented_capabilities,
-                    peer.capabilities,
+                    &peer.capabilities,
                 ) {
                     Ok(()) => {
                         if private == policy::private::Private::AgentCreate {
@@ -697,7 +719,7 @@ async fn process_request(
                             policy::private::execute(
                                 guest,
                                 state,
-                                &request.method,
+                                request.method,
                                 request.params,
                                 private,
                             )
@@ -713,13 +735,15 @@ async fn process_request(
         None => request,
     };
     if let Err(code) = validation::request(
-        &request.method,
+        request.method.as_str(),
         &state.info.implemented_capabilities,
-        peer.capabilities,
+        &peer.capabilities,
     ) {
         return span.in_scope(|| error(outbound, Some(request.id), code));
     }
+    let (method, request) = request.into_parts();
     dispatch::request(
+        method,
         Context {
             actor: match peer.guest {
                 Some(guest) => guest.actor(),
@@ -727,8 +751,8 @@ async fn process_request(
                 None => model::share::Actor::Owner,
             },
             request,
-            runtime: state,
-            outbound,
+            runtime: state.runtime.clone(),
+            outbound: outbound.clone(),
             available_subscriptions: MAX_SUBSCRIPTIONS.saturating_sub(subscriptions.len()),
         },
         state,

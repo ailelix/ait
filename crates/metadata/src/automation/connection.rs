@@ -19,7 +19,7 @@ use crate::dispatch::State;
 ///
 /// # Errors
 /// Returns a queue failure when an immediate refusal cannot be delivered.
-pub(crate) fn wait(context: Context<'_>, state: &State) -> Result<(), QueueError> {
+pub(crate) fn wait(context: Context, state: &State) -> Result<(), QueueError> {
     let runtime = state.runtime.clone();
     let admission = runtime
         .admission
@@ -30,10 +30,7 @@ pub(crate) fn wait(context: Context<'_>, state: &State) -> Result<(), QueueError
         if runtime.cancellation.is_cancelled() {
             return Err(ErrorCode::ServerDraining);
         }
-        let automation = state
-            .workspace_automation
-            .clone()
-            .ok_or(ErrorCode::UnsupportedCapability)?;
+        let automation = state.workspace_automation.clone();
         let request: WorkspaceScriptWaitRequest =
             serde_json::from_value(context.request.params.clone())
                 .map_err(|_| ErrorCode::InvalidMessage)?;
@@ -52,7 +49,7 @@ pub(crate) fn wait(context: Context<'_>, state: &State) -> Result<(), QueueError
             return context.respond(Err(code));
         }
     };
-    let outbound = context.outbound.clone();
+    let outbound = context.outbound;
     let request_id = context.request.id;
     let task_runtime = runtime.clone();
     runtime.tasks.spawn(async move {
@@ -77,25 +74,23 @@ async fn wait_for_run(
 ) -> Result<Value, ErrorCode> {
     let observed = request.clone();
     let completion = runtime
-        .run_queued(
-            Some(automation.clone()),
-            ErrorCode::RegistryIo,
-            move |service| Ok(rpc::run_completion(service, &observed)),
-        )
+        .run_queued(automation.clone(), ErrorCode::RegistryIo, move |service| {
+            Ok(rpc::run_completion(service, &observed))
+        })
         .await?;
     if let Some(completion) = completion {
         // An elapsed bound is reported by the projected run, which is then still running.
         let _ = tokio::time::timeout(bound, completion.finished()).await;
     }
     runtime
-        .run_queued(Some(automation), ErrorCode::RegistryIo, move |service| {
+        .run_queued(automation, ErrorCode::RegistryIo, move |service| {
             rpc::wait_result(service, &request).map_err(Into::into)
         })
         .await
 }
 
 pub(crate) async fn subscribe(
-    mut context: Context<'_>,
+    mut context: Context,
     state: &State,
     connection: &mut Connection,
 ) -> Result<(), QueueError> {
@@ -105,9 +100,6 @@ pub(crate) async fn subscribe(
         }
         if state.cancellation.is_cancelled() {
             return Err(ErrorCode::ServerDraining);
-        }
-        if state.workspace_automation.is_none() {
-            return Err(ErrorCode::UnsupportedCapability);
         }
         let request: WorkspaceSetupRequest = serde_json::from_value(context.request.params.clone())
             .map_err(|_| ErrorCode::InvalidMessage)?;
@@ -132,11 +124,12 @@ pub(crate) async fn subscribe(
         Ok(subscription) => subscription,
         Err(error) => return context.respond(Err(error)),
     };
-    let result = context
-        .call(
+    let params = std::mem::take(&mut context.request.params);
+    let result = state
+        .run_queued(
             state.workspace_automation.clone(),
             ErrorCode::RegistryIo,
-            |service, _, params| rpc::execute(service, "workspace.setup.status.request", params),
+            move |service| rpc::status(service, params).map_err(Into::into),
         )
         .await;
     let mut snapshot = match result {
@@ -145,10 +138,9 @@ pub(crate) async fn subscribe(
     };
     let id = subscription.id().to_owned();
     snapshot["subscriptionId"] = json!(id);
-    let outbound = context.outbound;
-    context.respond(Ok(snapshot))?;
+    context.outbound.respond(context.request.id, Ok(snapshot))?;
     if subscription.activate().is_err() {
-        outbound.failure().cancel();
+        context.outbound.failure().cancel();
         return Err(QueueError::Full);
     }
     connection.events.insert(id, subscription);

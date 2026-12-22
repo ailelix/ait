@@ -3,6 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use model::events::Subscription;
+use model::methods::Method;
 use model::outbound::QueueError;
 use model::{Context, ErrorCode};
 use serde_json::json;
@@ -81,7 +82,11 @@ impl Connection {
         self.plugin.as_deref()
     }
 
-    pub(crate) async fn create(mut context: Context<'_>, state: &State) -> Result<(), QueueError> {
+    pub(crate) async fn create(
+        method: &Method,
+        mut context: Context,
+        state: &State,
+    ) -> Result<(), QueueError> {
         if !context.request.params.is_object() {
             return context.respond(Err(ErrorCode::InvalidMessage));
         }
@@ -101,16 +106,13 @@ impl Connection {
         };
         context.request.params["idempotencyKey"] = json!(key);
         let pending = if observe {
-            let Some(execution) = &state.agent_execution else {
-                return context.respond(Err(ErrorCode::UnsupportedCapability));
-            };
-            let creations = execution.creations();
+            let creations = state.agent_execution.creations();
             let outbound = context.outbound.clone();
             // This request is already admitted; a Diff read may temporarily hold the job permit.
             let result = context
                 .runtime
                 .run_queued(
-                    Some(std::sync::Arc::new(std::sync::Mutex::new(creations))),
+                    std::sync::Arc::new(std::sync::Mutex::new(creations)),
                     ErrorCode::RegistryIo,
                     move |creations| {
                         creations.observe(domain::creation::protocol::Kind::Agent, &key, outbound)
@@ -134,6 +136,7 @@ impl Connection {
         // creation receipt. The operation subscription stays alive with the response
         // owner, so inline progress keeps flowing until the response is delivered.
         super::dispatch::agent_execution::respond_admitted(
+            method,
             context,
             state,
             AgentExecution::admit_request,
@@ -143,7 +146,7 @@ impl Connection {
 
     pub(crate) async fn subscribe(
         &mut self,
-        context: Context<'_>,
+        context: Context,
         state: &State,
     ) -> Result<(), QueueError> {
         let prepared = async {
@@ -156,11 +159,8 @@ impl Connection {
             if context.available_subscriptions == 0 {
                 return Err(ErrorCode::ResourceExhausted);
             }
-            let execution = state
+            let resolved = state
                 .agent_execution
-                .as_ref()
-                .ok_or(ErrorCode::UnsupportedCapability)?;
-            let resolved = execution
                 .execute(
                     "internal.agent.identities.resolve",
                     json!({"agentIds":request.agent_ids}),
@@ -168,7 +168,7 @@ impl Connection {
                 .await?;
             let ids: BTreeSet<String> =
                 serde_json::from_value(resolved).map_err(|_| ErrorCode::AgentIo)?;
-            let subscription = execution.timeline().events().subscribe(
+            let subscription = state.agent_execution.timeline().events().subscribe(
                 Uuid::new_v4().to_string(),
                 ids.clone(),
                 context.outbound.clone(),

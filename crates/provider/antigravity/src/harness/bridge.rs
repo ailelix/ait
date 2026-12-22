@@ -34,6 +34,7 @@ struct Control {
 /// Owned by the ACP session; dropping it aborts every observer and pending control.
 #[derive(Debug)]
 pub(crate) struct Bridge {
+    client: Client,
     state: Arc<Mutex<State>>,
     controls: mpsc::Sender<Control>,
     pub(crate) events: mpsc::Receiver<AgentTurnEvent>,
@@ -62,6 +63,7 @@ impl Bridge {
             connected: true,
             ..State::default()
         }));
+        let bridge_client = client.clone();
         let mut actor = Actor {
             client,
             cwd,
@@ -77,6 +79,7 @@ impl Bridge {
         actor.listen(actor.client.root.clone(), stream);
         let task = tokio::spawn(actor.run(incoming, commands));
         Ok(Self {
+            client: bridge_client,
             state,
             controls,
             events: receiver,
@@ -146,6 +149,19 @@ impl Bridge {
         } else {
             PermissionRequester::Unknown
         }
+    }
+
+    /// Deliver one text-only steering message to the root conversation via the owned harness.
+    /// Returns `Busy` when the harness is disconnected so the host can leave the message queued.
+    pub(crate) async fn steer_root(
+        &self,
+        message: &str,
+        client_message_id: Option<&str>,
+    ) -> Result<(), AgentSessionError> {
+        if !self.connected() {
+            return Err(AgentSessionError::Busy);
+        }
+        self.client.steer_root(message, client_message_id).await
     }
 
     /// Enqueue once; admission is separate from the eventual native receipt and termination.
@@ -225,9 +241,17 @@ impl Actor {
     ) {
         // Loading a snapshot after subscribing closes the discovery/recovery race.
         self.restore_history().await;
-        if let Ok(snapshot) = self.client.trajectory(&self.client.root).await {
-            let root = self.client.root.clone();
-            self.observe(&root, &snapshot).await;
+        match self.client.trajectory(&self.client.root).await {
+            Ok(snapshot) => {
+                let root = self.client.root.clone();
+                self.observe(&root, &snapshot).await;
+            }
+            Err(error) => {
+                tracing::warn!(
+                    reason = %error,
+                    "Antigravity harness initial trajectory snapshot failed"
+                );
+            }
         }
         loop {
             tokio::select! {
@@ -237,7 +261,15 @@ impl Actor {
                 },
                 update = incoming.recv() => match update {
                     Some((id, Ok(update))) => self.observe(&id, &update).await,
-                    Some((id, Err(_))) => self.disconnected(&id).await,
+                    Some((id, Err(error))) => {
+                        tracing::warn!(
+                            conversation_id = %id,
+                            reason = %error,
+                            is_root = (id == self.client.root),
+                            "Antigravity harness stream failed; disabling affected extensions"
+                        );
+                        self.disconnected(&id).await;
+                    }
                     None => break,
                 },
                 Some(_) = self.streams.join_next(), if !self.streams.is_empty() => {},
@@ -368,6 +400,13 @@ impl Actor {
                 self.client
                     .guide(&command.id, &message)
                     .await
+                    .inspect_err(|error| {
+                        tracing::warn!(
+                            conversation_id = %command.id,
+                            reason = %error,
+                            "Antigravity harness child control failed"
+                        );
+                    })
                     .map(|()| ChildGuideOutcome::Accepted)
                     .map_err(control_failure),
             )
@@ -376,6 +415,13 @@ impl Actor {
                 self.client
                     .stop(&command.id)
                     .await
+                    .inspect_err(|error| {
+                        tracing::warn!(
+                            conversation_id = %command.id,
+                            reason = %error,
+                            "Antigravity harness child control failed"
+                        );
+                    })
                     .map(|()| ChildStopOutcome::Cancelled)
                     .map_err(control_failure),
             )

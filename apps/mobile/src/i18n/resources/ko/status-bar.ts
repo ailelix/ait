@@ -14,7 +14,6 @@ export const statusBar = {
       sync: "앞섬과 뒤처짐",
       diff: "변경된 줄",
       pr: "풀 리퀘스트",
-      sessionCost: "세션 비용",
       tasks: "작업",
       appVersion: "앱 버전",
     },
@@ -32,6 +31,7 @@ export const statusBar = {
   },
   memory: {
     headline: "메모리 사용 {{value}}",
+    pressureHeadline: "메모리 압력 {{value}}",
   },
   disk: {
     headline: "시스템 디스크 사용 {{value}}",

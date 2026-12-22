@@ -20,6 +20,7 @@ if (root / "capture-environment").exists():
 mode = (root / "behavior").read_text() if (root / "behavior").exists() else "normal"
 output_lock = threading.Lock()
 pending = None
+turn_client_id = None
 replayed_usage = None
 thread_id = None
 ephemeral = False
@@ -186,7 +187,7 @@ def save_turn(turn_id, text, status):
         return
     with history_lock:
         turns = [turn for turn in load_history() if turn["id"] != turn_id]
-        items = [{"type": "userMessage", "id": turn_id + "-user", "content": turn_content if mode == "rich-user-images" else [{"type": "text", "text": turn_text}]}]
+        items = [{"type": "userMessage", "id": turn_id + "-user", "clientId": turn_client_id, "content": turn_content if mode == "rich-user-images" else [{"type": "text", "text": turn_text}]}]
         items.extend(stream_items)
         items.extend(steered_inputs)
         if text is not None:
@@ -240,6 +241,18 @@ for line in sys.stdin:
         complete(params["turnId"], "raced")
         emit({"id": request["id"], "error": {"code": -32600, "message": "no active turn to interrupt"}})
         continue
+    if mode == "interrupt-ignored" and method == "turn/interrupt":
+        # The interruption is answered, but the turn never reports a terminal state.
+        emit({"id": request["id"], "result": {}})
+        continue
+    if mode == "interrupt-exit" and method == "turn/interrupt":
+        sys.exit(0)
+    if (mode == "unsaved-threads" and method in ("thread/read", "thread/resume")
+            and not (root / ("native-history-" + params["threadId"] + ".json")).exists()):
+        # Like Codex 0.177, a later app-server does not know a thread that has had no turn.
+        missing = "thread not loaded: " if method == "thread/read" else "no rollout found for thread id "
+        emit({"id": request["id"], "error": {"code": -32600, "message": missing + params["threadId"]}})
+        continue
     if mode == "timeout" or (mode == "slow-quota" and method == "account/rateLimits/read"):
         time.sleep(60)
     if mode == "malformed":
@@ -289,6 +302,15 @@ for line in sys.stdin:
         continue
     result = {}
     if method == "thread/timeline/list":
+        if mode == "long-timeline":
+            # Cross 32 MiB of projected text on page 46 without buffering the whole thread.
+            end = int(params.get("cursor") or 4600)
+            start = max(0, end - params["limit"])
+            data = [{"type": "item", "position": position, "turnId": "previous-turn",
+                     "item": {"type": "agentMessage", "id": f"reply-{position}", "text": "x" * (7 * 1024)}}
+                    for position in range(start, end)]
+            emit({"id": request["id"], "result": {"data": data, "nextCursor": str(start) if start else None}})
+            continue
         error_file = root / "timeline-error.json"
         if error_file.exists():
             emit({"id": request["id"], "error": json.loads(error_file.read_text())})
@@ -444,6 +466,7 @@ for line in sys.stdin:
         if mode == "delayed-voice-admission":
             while not (root / "release-voice-admission").exists():
                 time.sleep(0.01)
+        turn_client_id = params.get("clientUserMessageId")
         pending = str(uuid.uuid4())
         stream_items = []
         steered_inputs = []
@@ -559,7 +582,7 @@ for line in sys.stdin:
                     "reasoningOutputTokens":3,"totalTokens":107},"modelContextWindow":200000}})
         save_turn(pending, None, "inProgress")
         emit({"method": "item/completed", "params": {"threadId": thread_id, "turnId": pending,
-            "item": {"type": "userMessage", "id": pending + "-user", "content": turn_content if mode == "rich-user-images" else [{"type": "text", "text": turn_text}]}}})
+            "item": {"type": "userMessage", "id": pending + "-user", "clientId": turn_client_id, "content": turn_content if mode == "rich-user-images" else [{"type": "text", "text": turn_text}]}}})
         if text in ("upstream-error", "upstream-error-result"):
             error = json.loads((root / "native-error.json").read_text())
             if text == "upstream-error":
@@ -822,7 +845,7 @@ for line in sys.stdin:
             timer.start()
     elif method == "turn/steer":
         text = params["input"][0]["text"]
-        user = {"type": "userMessage", "id": str(uuid.uuid4()), "content": [{"type": "text", "text": text}]}
+        user = {"type": "userMessage", "id": str(uuid.uuid4()), "clientId": params.get("clientUserMessageId"), "content": [{"type": "text", "text": text}]}
         steered_inputs.append(user)
         emit({"method": "item/completed", "params": {"threadId": thread_id, "turnId": pending, "item": user}})
         if text == "request-usage":

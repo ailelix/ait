@@ -132,6 +132,8 @@ pub(crate) struct ForgeSearchItem {
     pub(crate) author_avatar_url: Option<String>,
     /// Diff size for change requests whose forge lists it.
     pub(crate) diff_stat: Option<ChangeRequestDiffStat>,
+    /// Whether a change request is a draft, when its forge lists it. Always unset for issues.
+    pub(crate) is_draft: Option<bool>,
 }
 
 /// Size of a change request's diff as its forge reports it.
@@ -163,6 +165,17 @@ pub enum PullRequestMergeMethod {
     Squash,
     /// Rebase merge.
     Rebase,
+}
+
+/// A change to the current pull request, resolved again before writing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PullRequestAction {
+    /// Publish a draft for review.
+    Ready,
+    /// Close without merging.
+    Close,
+    /// Merge using the specified strategy.
+    Merge(PullRequestMergeMethod),
 }
 
 /// Created pull request identity.
@@ -437,6 +450,21 @@ pub struct CheckDetails {
     pub(crate) pipeline: Option<Value>,
 }
 
+/// Shared observations of the current pull request. Writes always use the live Forge adapter.
+pub(crate) trait PullRequestObservations: std::fmt::Debug + Send {
+    /// Read the status for `cwd`, sharing recent reads only when `prefer_cached` is set.
+    /// # Errors
+    /// Returns the local Git or Forge failure for this observation.
+    fn read(
+        &self,
+        cwd: &str,
+        prefer_cached: bool,
+    ) -> Result<PullRequestStatusRead, ForgeRuntimeError>;
+
+    /// Prevent reuse of observations of `cwd` that predate a successful write.
+    fn invalidate(&self, cwd: &str);
+}
+
 /// Blocking forge runtime.
 pub trait ForgeRuntime: std::fmt::Debug + Send {
     /// Whether `owner` and `name` identify the origin repository of `cwd`.
@@ -492,14 +520,15 @@ pub trait ForgeRuntime: std::fmt::Debug + Send {
         cwd: &str,
     ) -> Result<PullRequestStatusRead, ForgeRuntimeError>;
 
-    /// Merge the current pull request.
+    /// Apply `action` to the open request of `cwd`, checking `expected_url` when supplied.
     ///
     /// # Errors
     /// Returns resolution, validation, CLI, authentication, or forge failures.
-    fn merge_current_pull_request(
+    fn update_current_pull_request(
         &self,
         cwd: &str,
-        merge_method: PullRequestMergeMethod,
+        expected_url: Option<&str>,
+        action: PullRequestAction,
     ) -> Result<(), ForgeRuntimeError>;
 
     /// Enable or disable auto-merge on the current pull request.

@@ -343,7 +343,7 @@ impl AgentClient for OmpClient {
             "supportsToolInvocations":true,"supportsMcpServers":false,
             "supportsDynamicModes":true,"supportsChildGuide":true,"supportsChildStop":true,
             "supportsRewindConversation":true,
-            "supportsRewindFiles":false,"supportsRewindBoth":false}})
+            "supportsRewindFiles":false,"supportsRewindBoth":false,"supportsSteer":true}})
     }
 
     fn refresh_discovery_cache(&self, cwd: &str) {
@@ -414,6 +414,19 @@ impl AgentClient for OmpClient {
         }
         // As in Paseo, no session process: `omp --version` and OMP's roots only (D31).
         Ok(diagnostic::report(self).await)
+    }
+
+    fn supports_history_pages(&self) -> bool {
+        true
+    }
+
+    async fn history_page(
+        &self,
+        handle: &AgentPersistenceHandle,
+        cwd: &str,
+        older: Option<&str>,
+    ) -> Result<provider_core::ports::native_history::HistoryPage, AgentSessionError> {
+        history::page(self, handle, cwd, older).await
     }
 
     async fn history(

@@ -42,11 +42,9 @@ pub(super) async fn guest_with_attention(reason: &str) -> (Guest, AgentExecution
     state.provider = Arc::new(provider::dispatch::State {
         runtime: previous.runtime.clone(),
         skills: previous.skills.clone(),
-        agent_runtime: previous.agent_runtime.clone(),
-        agent_execution: Some(execution.clone()),
+        agent_execution: execution.clone(),
         summary_source: previous.summary_source.clone(),
         directory_changes: previous.directory_changes.clone(),
-        has_terminals: previous.has_terminals,
     });
     let visitor = fixture
         .accept(ResourceKind::Workspace, &fixture.shared)
@@ -60,7 +58,7 @@ pub(super) async fn guest_with_attention(reason: &str) -> (Guest, AgentExecution
         ("foreign-agent", &fixture.other, true),
     ] {
         let labels = if guest_created {
-            json!({GUEST_SHARE: visitor.share_id.to_string(), GUEST_USER: visitor.user_id.to_string()})
+            json!({GUEST_SHARE: visitor.share_id.to_string(), GUEST_USER: visitor.user_id.to_string(), "ait.guest.task": "Fix sign-in"})
         } else {
             json!({})
         };

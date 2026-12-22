@@ -4,6 +4,7 @@ import { getHostRuntimeStore } from "@/runtime/host-runtime";
 import { useToast } from "@/contexts/toast-context";
 import {
   confirmRiskyWorktreeArchive,
+  confirmSuperWorkspaceArchive,
   DEFAULT_WORKTREE_ARCHIVE_WARNING_LABELS,
   type WorktreeArchiveWarningLabels,
 } from "@/git/worktree-archive-warning";
@@ -19,10 +20,26 @@ function purgeArchivedWorkspaceState(input: { serverId: string; workspaceId: str
   }
 }
 
+/**
+ * Archive one Workspace on a connected host and drop its saved layout. The Workspace leaves the
+ * lists at once and returns if the host refuses. Asks nothing: callers confirm first.
+ */
+export async function archiveConfirmedWorkspace(input: {
+  client: Parameters<typeof archiveWorkspaceOptimistically>[0]["client"];
+  serverId: string;
+  workspaceId: string;
+}): Promise<void> {
+  const { client, serverId, workspaceId } = input;
+  await archiveWorkspaceOptimistically({ client, workspace: { serverId, workspaceId } });
+  purgeArchivedWorkspaceState({ serverId, workspaceId });
+}
+
 interface ArchiveWorkspaceInput {
   serverId: string;
   workspaceId: string;
   workspaceKind: WorkspaceDescriptor["workspaceKind"];
+  /** Required so that no caller can archive a super workspace without the warning. */
+  superWorkspace: WorkspaceDescriptor["superWorkspace"];
   name: string;
   isDirty?: boolean | null;
   aheadOfOrigin?: number | null;
@@ -41,6 +58,7 @@ export function useWorkspaceArchive(input: ArchiveWorkspaceInput): WorkspaceArch
     serverId,
     workspaceId,
     workspaceKind,
+    superWorkspace,
     name,
     isDirty,
     aheadOfOrigin,
@@ -61,14 +79,7 @@ export function useWorkspaceArchive(input: ArchiveWorkspaceInput): WorkspaceArch
     onSetHiding?.(true);
     try {
       onArchiveStarted();
-      await archiveWorkspaceOptimistically({
-        client,
-        workspace: {
-          serverId,
-          workspaceId,
-        },
-      });
-      purgeArchivedWorkspaceState({ serverId, workspaceId });
+      await archiveConfirmedWorkspace({ client, serverId, workspaceId });
     } catch (error) {
       toast.error(
         error instanceof Error ? error.message : t("sidebar.workspace.toasts.archiveFailed"),
@@ -80,7 +91,15 @@ export function useWorkspaceArchive(input: ArchiveWorkspaceInput): WorkspaceArch
 
   const archive = useCallback(() => {
     void (async () => {
-      if (workspaceKind === "worktree") {
+      if (superWorkspace) {
+        const confirmed = await confirmSuperWorkspaceArchive(
+          { workspaceName: name, members: superWorkspace.members },
+          warningLabels,
+        );
+        if (!confirmed) {
+          return;
+        }
+      } else if (workspaceKind === "worktree") {
         const confirmed = await confirmRiskyWorktreeArchive(
           {
             workspaceName: name,
@@ -102,6 +121,7 @@ export function useWorkspaceArchive(input: ArchiveWorkspaceInput): WorkspaceArch
     diffStat,
     isDirty,
     name,
+    superWorkspace,
     warningLabels,
     workspaceKind,
   ]);

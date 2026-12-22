@@ -2,7 +2,8 @@ import { StyleSheet } from "react-native-unistyles";
 
 export const botStyles = StyleSheet.create((theme) => ({
   root: { flex: 1, minHeight: 0, backgroundColor: theme.colors.surface0 },
-  content: { padding: 20, gap: 18, maxWidth: 900, width: "100%", alignSelf: "center" },
+  settings: { marginTop: theme.spacing[4], paddingTop: theme.spacing[4] },
+  content: { gap: theme.spacing[4] },
   viewSwitch: {
     flex: 1,
     flexDirection: "row",
@@ -80,6 +81,36 @@ export const botStyles = StyleSheet.create((theme) => ({
   checkboxChecked: { backgroundColor: theme.colors.accent, borderColor: theme.colors.accent },
 }));
 
+/** Bot permission rows reuse the settings rows; these fill in what they leave to the caller. */
+export const botPermissionStyles = StyleSheet.create((theme) => ({
+  root: { gap: theme.spacing[4] },
+  summary: {
+    fontSize: theme.fontSize.sm,
+    color: theme.colors.foregroundMuted,
+    marginTop: theme.spacing[2],
+  },
+  warning: {
+    fontSize: theme.fontSize.sm,
+    color: theme.colors.statusWarning,
+    marginTop: theme.spacing[1],
+  },
+  control: { flexDirection: "row", alignItems: "center", gap: theme.spacing[2] },
+  riskBadge: {
+    fontSize: theme.fontSize.sm,
+    fontWeight: theme.fontWeight.semibold,
+    color: theme.colors.statusDanger,
+    borderWidth: 1,
+    borderColor: theme.colors.statusDanger,
+    borderRadius: theme.borderRadius.full,
+    paddingHorizontal: theme.spacing[2],
+    paddingVertical: 1,
+    overflow: "hidden",
+  },
+  modeValue: { flexDirection: "row", alignItems: "center", gap: theme.spacing[1] },
+  value: { color: theme.colors.foreground, fontSize: theme.fontSize.base },
+  mutedValue: { color: theme.colors.foregroundMuted, fontSize: theme.fontSize.base },
+}));
+
 /** The chat shares the session page's rail, so a Bot reads like any other conversation. */
 export const botChatStyles = StyleSheet.create((theme) => ({
   transcript: { flex: 1, minHeight: 0, position: "relative" },
@@ -94,12 +125,15 @@ export const botChatStyles = StyleSheet.create((theme) => ({
   },
   emptyChat: { flex: 1, alignItems: "center", justifyContent: "center" },
   // Picks the conversation the transcript shows, above it and aligned with its content.
-  conversationSwitch: {
-    width: "100%",
-    maxWidth: theme.contentMaxWidth,
-    alignSelf: "center",
-    paddingHorizontal: { xs: theme.spacing[3], md: theme.spacing[4] },
-    paddingTop: theme.spacing[3],
+  // The composer's left controls: model pickers first, then the conversation pill.
+  composerControls: {
+    minWidth: 0,
+    flexGrow: 1,
+    flexShrink: 1,
+    flexDirection: "row",
+    alignItems: "center",
+    gap: theme.spacing[1],
+    overflow: "hidden",
   },
   turnStatus: {
     flexDirection: "row",
@@ -109,6 +143,8 @@ export const botChatStyles = StyleSheet.create((theme) => ({
   },
   turnStatusText: { fontSize: theme.fontSize.sm, color: theme.colors.foregroundMuted },
   turnFooter: { paddingBottom: theme.spacing[4] },
+  // Pictures attached to the next message, inside the input surface above its text.
+  pictures: { flexDirection: "row", flexWrap: "wrap", gap: theme.spacing[2] },
   // A wake turn's source sits where a user message would, styled as a notice, not a bubble.
   wake: {
     gap: theme.spacing[2],
@@ -131,7 +167,6 @@ export const botChatStyles = StyleSheet.create((theme) => ({
     paddingHorizontal: theme.spacing[4],
     paddingBottom: theme.spacing[4],
   },
-  notice: { flexDirection: "row", alignItems: "center", gap: theme.spacing[2] },
 }));
 
 /** Ticket rows in the chat's track panel and the ticket sheet, on the same rails as the chat. */

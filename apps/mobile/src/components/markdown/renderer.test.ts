@@ -208,6 +208,95 @@ it("lets the engine own code boundaries while classifying candidate values", asy
   ]);
 });
 
+describe("bare links in Chinese prose", () => {
+  it.each([
+    [
+      "PR 已创建：https://github.com/ait-app/ait/pull/1131。现在等待 CI。",
+      ["https://github.com/ait-app/ait/pull/1131"],
+    ],
+    ["见https://example.com/a?b=1，然后", ["https://example.com/a?b=1"]],
+    ["（https://example.com/x）", ["https://example.com/x"]],
+    ["打开 https://例子.中国/文档/说明 看看", ["https://例子.中国/文档/说明"]],
+    ["“https://example.com/q”…", ["https://example.com/q"]],
+    ["CI 进行中（changes/lint/ui/mobile-unit 已通过）", ["changes/lint/ui/mobile-unit"]],
+    ["改了：docs/说明.md。", ["docs/说明.md"]],
+  ])("stops at full-width punctuation: %s", async (source, urls) => {
+    const prepared = prepareMarkdownSource(source, "/repo");
+    const tree = recognizeTextLinks(
+      await parseMarkdown(prepared.render()),
+      prepared.linkRecognition.text,
+      prepared.linkRecognition.inlineCode,
+    );
+    const links: string[] = [];
+    function collect(node: ASTNode) {
+      if (node.type === "Link") links.push(String(node.attributes?.url));
+      node.children?.forEach(collect);
+    }
+    collect(tree);
+    expect(links).toEqual(urls);
+  });
+
+  it("does not take full-width punctuation into an inline-code URL", () => {
+    const prepared = prepareMarkdownSource("`https://example.com/a`");
+    expect(prepared.linkRecognition.inlineCode?.test("https://example.com/a。")).toBe(false);
+    expect(prepared.linkRecognition.inlineCode?.test("https://example.com/中文")).toBe(true);
+  });
+});
+
+describe("bare URLs with Markdown delimiters", () => {
+  it.each(["_", "__", "**", "~~"])("keeps surrounding %s outside the destination", async (mark) => {
+    const url = "https://example.com/d?a=$__all&b=$__all";
+    const source = prepareMarkdownSource(`${mark}${url}${mark}`).render();
+    const tree = await parseMarkdown(source, { latexMath: true });
+    expect(tree.children?.[0]?.children?.[0]?.children?.[0]?.attributes?.url).toBe(url);
+  });
+
+  it("does not turn just the ASCII prefix of a Unicode URL into a link", async () => {
+    const url = "https://example.com/api_v2/查询?q=1";
+    const prepared = prepareMarkdownSource(`Read ${url}`);
+    const tree = recognizeTextLinks(
+      await parseMarkdown(prepared.render()),
+      prepared.linkRecognition.text,
+      prepared.linkRecognition.inlineCode,
+    );
+    expect(tree.children?.[0]?.children?.[1]?.attributes?.url).toBe(url);
+  });
+
+  it("leaves code, authored links, images, references and math literal", () => {
+    const url = "https://example.com/d?a=$__all&b=$__all";
+    const source = [
+      `\`${url}\``,
+      `\`\`\`text\n${url}\n\`\`\``,
+      `<${url}> [link](${url}) ![image](${url})`,
+      `[${url}][ref]\n\n[ref]: ${url}`,
+      String.raw`$\text{https://example.com/a_b}$`,
+    ].join("\n\n");
+    expect(prepareMarkdownSource(source).render()).toBe(source);
+  });
+
+  it.each([
+    "https://example.com/d?timezone=Asia%2FShanghai&var-a=$__all&var-b=$__all&refresh=10s",
+    "https://example.com/d?var-a=$__all&amp;var-b=$__all",
+    "https://example.com/d?var-a=$__all",
+    "https://example.com/path[1]?ids[]=a*b*c",
+    "https://example.com/q=_name_&view=1",
+    "https://example.com/?filter=~~value~~",
+  ])("keeps %s intact before a TeX formula", async (url) => {
+    const prepared = prepareMarkdownSource(`See (${url}), then \\(\\lambda\\)`);
+    const tree = recognizeTextLinks(
+      await parseMarkdown(prepared.render(), { latexMath: true }),
+      prepared.linkRecognition.text,
+      prepared.linkRecognition.inlineCode,
+    );
+    expect(tree.children?.[0]?.children).toMatchObject([
+      { type: "Text", content: "See (" },
+      { type: "Link", attributes: { url }, children: [{ type: "Text", content: url }] },
+      { type: "Text", content: "), then " },
+      { type: "LatexMathInline", children: [{ content: "\\lambda" }] },
+    ]);
+  });
+});
+
 describe("bare URL sentence punctuation", () => {
   it.each([".", ",", ";", ":", "!", "?", ")", ").", "...", "?!"])(
     "leaves %s outside the link and preserves the rendered sentence",
@@ -421,6 +510,16 @@ it.each([darkTheme, lightTheme])("supplies the theme selection colour to the ren
 });
 
 describe("GitHub comment HTML normalization", () => {
+  it("shows unknown XML tags and attributes literally alongside Markdown and supported HTML", async () => {
+    const xml = '<config id="**literal**"><option enabled="true"/></config>';
+    const source = prepareMarkdownSource("**配置** " + xml + " <i>note</i>").render();
+    const tree = await parseMarkdown(source);
+    const children = tree.children?.[0].children;
+    expect(children?.[0].type).toBe("Strong");
+    expect(children?.[1].content).toBe(" " + xml + " ");
+    expect(children?.[2].type).toBe("Emphasis");
+  });
+
   it.each([
     [
       '<img alt="P1" src="https://example.com/p1.svg" align="top">',

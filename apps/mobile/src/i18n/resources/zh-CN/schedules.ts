@@ -1,4 +1,6 @@
 export const schedules = {
+  openInWorkspace: "在工作区中查看",
+  openTargetSession: "打开目标会话",
   pageDescription: "按设定的时间自动运行 Agent。",
   activeToggle: "启用：{{title}}",
   workspaceUnavailable: "计划所属工作区不可用，请恢复工作区后再编辑。",
@@ -29,6 +31,10 @@ export const schedules = {
     },
   },
   history: "运行历史",
+  runDetails: {
+    duration: "耗时 {{duration}}",
+    scheduledFor: "计划于 {{time}}",
+  },
   noRuns: "此计划尚未运行。",
   back: "返回计划",
   running: "运行中",
@@ -132,10 +138,12 @@ export const schedules = {
     noWorkspaces: "没有可用的工作区",
     workspaceHint: "计划及其执行的 Agent 都属于此工作区。",
     executionAgent: "执行 Agent",
-    newAgent: "每次运行时新建 Agent",
+    newAgent: "新建 Agent",
+    tempAgent: "临时 Agent",
     searchAgents: "搜索 Agent...",
     noMatchingAgents: "没有匹配的 Agent",
-    executionAgentHint: "选择此工作区内未归档的 Agent，或每次运行时新建 Agent。",
+    executionAgentHint:
+      "选择此工作区内未归档的 Agent，或每次运行时新建 Agent：新建 Agent 结束后保留会话，临时 Agent 结束后自动归档。",
     startAt: "首次触发时间（可选）",
     startAtPlaceholder: "YYYY-MM-DD HH:mm；默认在一个间隔后首次运行",
     expiresAt: "截止时间（可选）",

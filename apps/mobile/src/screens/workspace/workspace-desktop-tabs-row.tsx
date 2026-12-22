@@ -1,3 +1,4 @@
+import { WorkspaceShareStatus } from "@/components/sharing/workspace-share-status";
 import { LoadingSpinner } from "@/components/ui/loading-spinner";
 import React, {
   useCallback,
@@ -627,6 +628,7 @@ function getFallbackTabLabel(
     schedule: string;
     bot: string;
     notebook: string;
+    settings: string;
   },
 ): string {
   if (tab.target.kind === "new_tab") {
@@ -655,6 +657,7 @@ function getFallbackTabLabel(
   }
   if (tab.target.kind === "bot") return labels.bot;
   if (tab.target.kind === "notebook") return labels.notebook;
+  if (tab.target.kind === "settings") return labels.settings;
   if (tab.target.kind === "schedule") {
     return labels.schedule;
   }
@@ -1080,6 +1083,10 @@ function ResolvedWorkspaceDesktopTabsRow({
   );
   const newTabKeys = useShortcutKeys("workspace-tab-new");
   const [tabsContainerWidth, setTabsContainerWidth] = useState<number>(0);
+  const activeTarget = tabs.find((item) => item.isActive)?.tab.target;
+  // The screen header shows the share status; focus mode hides that header, so the row hosts it.
+  const showShareStatus = focusModeEnabled && !normalizedServerId.startsWith("shared:");
+  const [shareWidth, setShareWidth] = useState(0);
   const [exitFocusModeWidth, setExitFocusModeWidth] = useState<number>(0);
   const tabScrollBoundary = useHorizontalScrollBoundary();
   const tabScrollRef = useRef<ScrollView>(null);
@@ -1098,6 +1105,10 @@ function ResolvedWorkspaceDesktopTabsRow({
     updateMeasuredWidth(setTabsContainerWidth, event);
   }, []);
 
+  const handleShareLayout = useCallback((event: LayoutChangeEvent) => {
+    updateMeasuredWidth(setShareWidth, event);
+  }, []);
+
   const handleExitFocusModeLayout = useCallback((event: LayoutChangeEvent) => {
     updateMeasuredWidth(setExitFocusModeWidth, event);
   }, []);
@@ -1108,6 +1119,7 @@ function ResolvedWorkspaceDesktopTabsRow({
       actionsReservedWidth: Math.max(
         0,
         DEFAULT_INLINE_ADD_BUTTON_RESERVED_WIDTH +
+          (showShareStatus ? shareWidth : 0) +
           (focusModeEnabled ? exitFocusModeWidth : 0) +
           (showPaneSplitActions ? PANE_SPLIT_ACTIONS_RESERVED_WIDTH : 0) +
           (showPaneMaximizeAction ? PANE_MAXIMIZE_ACTION_RESERVED_WIDTH : 0),
@@ -1121,7 +1133,14 @@ function ResolvedWorkspaceDesktopTabsRow({
       tabHorizontalPadding: TAB_CHIP_HORIZONTAL_PADDING,
       closeButtonWidth: TAB_CLOSE_BUTTON_RESERVED_WIDTH,
     }),
-    [exitFocusModeWidth, focusModeEnabled, showPaneMaximizeAction, showPaneSplitActions],
+    [
+      exitFocusModeWidth,
+      focusModeEnabled,
+      shareWidth,
+      showShareStatus,
+      showPaneMaximizeAction,
+      showPaneSplitActions,
+    ],
   );
 
   const panePanelKinds = useMemo(() => tabs.map(({ tab }) => tab.kind), [tabs]);
@@ -1139,6 +1158,7 @@ function ResolvedWorkspaceDesktopTabsRow({
       schedule: t("schedules.product.schedule"),
       bot: t("bots.title"),
       notebook: t("panels.notebook.label"),
+      settings: t("settings.title"),
     }),
     [t],
   );
@@ -1531,6 +1551,16 @@ function ResolvedWorkspaceDesktopTabsRow({
         />
       </View>
       {renderScrollButton(scrollEdges.rtl ? "left" : "right")}
+      {showShareStatus ? (
+        <View onLayout={handleShareLayout} style={styles.shareSlot}>
+          <WorkspaceShareStatus
+            serverId={normalizedServerId}
+            workspaceId={normalizedWorkspaceId}
+            agentId={activeTarget?.kind === "agent" ? activeTarget.agentId : null}
+            style={styles.shareStatus}
+          />
+        </View>
+      ) : null}
       <WorkspacePaneToolbarActions
         panePanelKinds={panePanelKinds}
         host={host}
@@ -1736,6 +1766,8 @@ const styles = StyleSheet.create((theme) => ({
     width: buttonControlHeight.xs,
     height: buttonControlHeight.xs,
   },
+  shareSlot: { flexShrink: 0, maxWidth: "35%" },
+  shareStatus: { paddingHorizontal: theme.spacing[1] },
   paneSplitActions: {
     paddingHorizontal: PANE_SPLIT_ACTIONS_HORIZONTAL_PADDING,
     marginRight: PANE_SPLIT_ACTIONS_OUTER_MARGIN,

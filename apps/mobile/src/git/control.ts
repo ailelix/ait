@@ -132,7 +132,6 @@ export interface BuildGitControlInput {
   baseRefAvailable: boolean;
   baseRefLabel: string;
   aheadCount: number;
-  behindBaseCount: number;
   /** The configured upstream, which Pull and Push use. */
   upstreamRef: string | null;
   /** The same-named branch on the preferred remote, which the remote counts measure. */
@@ -603,15 +602,6 @@ function hasPushableCommits(input: BuildGitControlInput): boolean {
   return input.isPaseoOwnedWorktree && input.aheadOfOrigin === null && input.aheadCount > 0;
 }
 
-function hasBaseUpdates(input: BuildGitControlInput): boolean {
-  return (
-    !input.isOnBaseBranch &&
-    input.baseRefAvailable &&
-    !input.hasUncommittedChanges &&
-    input.behindBaseCount > 0
-  );
-}
-
 function getPullReason(input: BuildGitControlInput): string | undefined {
   if (!input.hasRemote) {
     return i18n.t("workspace.git.actions.reason.pullNoRemote");
@@ -705,30 +695,27 @@ function getMergePrReason(
   if (input.pullRequestMergeable === "CONFLICTING") {
     return i18n.t("workspace.git.actions.reason.mergePrConflicts", forge);
   }
-  if (input.hasUncommittedChanges) {
-    return i18n.t("workspace.git.actions.reason.mergeDirty");
+  if (input.hasConflicts) {
+    return i18n.t(STATE_LABEL_KEYS.conflicts);
   }
   if (input.aheadCount === 0) {
     return i18n.t("workspace.git.actions.reason.mergeNothing");
   }
   const capability = input.mergeCapability;
-  if (capability === null) {
-    const readyFromGitState =
-      input.pullRequestMergeable === "MERGEABLE" &&
-      input.behindOfOrigin === 0 &&
-      input.aheadOfOrigin === 0 &&
-      !hasBaseUpdates(input);
-    return readyFromGitState
-      ? undefined
-      : i18n.t("workspace.git.actions.reason.mergePrNotReady", forge);
-  }
-  if (capability.autoMergeEnabled) {
+  if (capability?.autoMergeEnabled) {
     return i18n.t("workspace.git.actions.reason.mergePrAutoMerge");
   }
-  if (capability.mergeBlockedByQueue) {
+  if (capability?.mergeBlockedByQueue) {
     return i18n.t("workspace.git.actions.reason.mergePrQueue");
   }
-  if (!capability.directMergeReady || mergeMethod === null) {
+  // Check the source against its upstream (or same-named remote when pushed without one).
+  // Only the forge knows whether the source must also include the latest target commits.
+  const inSync =
+    input.upstreamRef === null
+      ? input.remoteRef !== null && input.remoteAheadCount === 0 && input.remoteBehindCount === 0
+      : input.aheadOfOrigin === 0 && input.behindOfOrigin === 0;
+  const ready = capability?.directMergeReady ?? input.pullRequestMergeable === "MERGEABLE";
+  if (!inSync || !ready || mergeMethod === null) {
     return i18n.t("workspace.git.actions.reason.mergePrNotReady", forge);
   }
   return undefined;

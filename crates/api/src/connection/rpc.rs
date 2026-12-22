@@ -1,20 +1,22 @@
 //! One-shot transport adapter for the existing capability dispatch chain.
 
+use model::methods::Method;
 use model::outbound::{Frame, Outbound, Queued};
-use model::{Context, ErrorCode, Request, ServerMessage};
+use model::{Context, ErrorCode, Payload, ServerMessage};
 use serde_json::Value;
 use tokio::sync::mpsc;
 
 use super::ConnectionSubscriptions;
 use crate::Shared;
 
-/// Dispatch `method` and `params` against `state`, returning its correlated business result.
+/// Dispatch `method` from its first segment with `params` against `state`, returning its
+/// correlated business result.
 /// Subscriptions are unavailable and the private output channel is cancelled on completion.
 /// # Errors
 /// Returns existing RPC errors, malformed replies or exhausted output admission.
 pub(crate) async fn execute(
     state: &Shared,
-    method: &str,
+    method: Method,
     params: Value,
 ) -> Result<Value, ErrorCode> {
     execute_observed(state, method, params, model::share::Actor::Internal, None).await
@@ -26,7 +28,7 @@ pub(crate) async fn execute(
 /// Returns the same dispatch and decoding failures as [`execute`].
 pub(crate) async fn execute_observed(
     state: &Shared,
-    method: &str,
+    method: Method,
     params: Value,
     actor: model::share::Actor,
     observer: Option<(Outbound, usize)>,
@@ -34,18 +36,18 @@ pub(crate) async fn execute_observed(
     let (outbound, mut receiver) = Outbound::new();
     let _lifetime = OutputLifetime(outbound.clone());
     let id = uuid::Uuid::new_v4().to_string();
-    let request = Request {
+    let request = Payload {
         id: id.clone(),
-        method: method.to_owned(),
         params,
     };
     let mut subscriptions = ConnectionSubscriptions::default();
     let dispatch = super::dispatch::request(
+        method,
         Context {
             actor,
             request,
-            runtime: state,
-            outbound: &outbound,
+            runtime: state.runtime.clone(),
+            outbound: outbound.clone(),
             available_subscriptions: observer.as_ref().map_or(0, |(_, available)| *available),
         },
         state,

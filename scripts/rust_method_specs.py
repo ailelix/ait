@@ -10,6 +10,7 @@ DECLARATION = re.compile(
 )
 ENTRY = re.compile(
     r'MethodSpec::(request|event|response)\(\s*"([^"]+)"\s*,?\s*\)'
+    r'(?:\s*\.(?:read|write|connect|admin)\(\s*GuestTarget::\w+\s*,?\s*\))?'
 )
 
 

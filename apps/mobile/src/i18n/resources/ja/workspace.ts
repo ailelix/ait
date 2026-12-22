@@ -1,4 +1,44 @@
 export const workspace = {
+  open: {
+    action: "ワークスペースを開く",
+    unavailable: "ワークスペースを利用できません",
+  },
+  settings: {
+    guestTools: "ゲストの Agent は AIT MCP 不可",
+    title: "ワークスペース設定",
+    isolation: "分離レベル",
+    writes: "エージェントによる書き込み",
+    worktree: "ワークツリー",
+    policy: {
+      local: "ホストと Agent の設定に従う",
+      worktree: "作業ツリー外の書き込み制限なし",
+      sandboxedWorktree: "作業ツリー、一部の Git データ、一時ファイル、プロバイダー状態",
+      readOnly: "一時ファイルとプロバイダー状態のみ",
+    },
+    tools: "MCP ツール",
+    sandboxTools: "このホストのみ",
+    readOnlyTools: "照会、共同作業、このワークスペースの Agent 管理",
+    sharing: "共有状況",
+    manage: "ワークスペースを共有…",
+    private: "未共有",
+    direct: "直接招待",
+    operate: "操作可能",
+    members: "選択したメンバー {{total}} 人",
+    missing: "アクセスできないメンバー {{total}} 人",
+    rejected: "共有が拒否されました",
+    permissions: "権限の詳細",
+    owner: "あなたの役割 · ホスト所有者",
+    ownerHint: "ワークスペース、全 Agent、端末、共有の管理",
+    guest: "あなたの役割 · ゲスト",
+    scopedGuest: "ワークスペースとプロジェクトのゲスト",
+    scopedGuestHint: "範囲内のファイル編集と、この共有で作成した Agent・端末の操作",
+    projectGuest: "プロジェクトのゲストの追加権限",
+    projectGuestHint: "ワークスペースの作成、名前変更、アーカイブ",
+    nodeGuest: "ホスト全体のゲスト",
+    nodeGuestHint: "全ワークスペース・Agent・端末の操作。Bot とスケジュールは閲覧のみ",
+    terminal: "独立したターミナル",
+    terminalHint: "ホストユーザーで実行。Agent の隔離対象外",
+  },
   computerUse: {
     label: "デスクトップ操作",
     hint: "{{host}} のアプリを表示して操作します。",
@@ -522,6 +562,8 @@ export const workspace = {
         deletedLines: "{{count}}行削除",
         unpushedCommit: "{{count}}件の未プッシュコミット",
         unpushedCommits: "{{count}}件の未プッシュコミット",
+        superWorkspace:
+          "次のプロジェクトの作業ツリーが、未コミットの変更とともにディスクから削除されます：{{projects}}\n\n各ブランチのコミットは、それぞれのリポジトリに残ります。",
       },
     },
     diff: {
@@ -579,6 +621,12 @@ export const workspace = {
     },
     pr: {
       actions: {
+        ready: "レビュー可能にする",
+        close: "{{noun}} を閉じる",
+        confirmClose: "マージせずに {{ref}} を閉じますか？",
+        confirmMerge: "{{ref}} をマージしますか？",
+        readySuccess: "{{ref}} がレビュー可能になりました",
+        closeSuccess: "{{ref}} を閉じました",
         viewPullRequest: "表示",
         openOn: "{{brand}}で開く",
         addAllToChat: "すべてチャットに追加",
@@ -611,6 +659,7 @@ export const workspace = {
         threadActions: "スレッドアクション",
       },
       states: {
+        draft: "ドラフト",
         open: "オープン",
         merged: "マージ済み",
         closed: "クローズ済み",
@@ -621,6 +670,7 @@ export const workspace = {
         outdated: "古い",
       },
       errors: {
+        updateFailed: "リクエストを更新できませんでした",
         statusLoadFailed: "プルリクエストのステータスを読み込めません",
         activityLoadFailed: "プルリクエストのアクティビティを読み込めません",
       },

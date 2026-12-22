@@ -18,6 +18,7 @@ fn scope(kind: CallerKind, permissions: BotPermissions) -> Scope {
         grant: Grant {
             permissions,
             workspaces: BTreeSet::from([ROOT.to_owned()]),
+            access: domain::bot::permissions::ChannelAccess::Same,
         },
     }
 }
@@ -55,6 +56,8 @@ fn capped(modes: &[&str]) -> BotPermissions {
             "codex".to_owned(),
             modes.iter().map(|mode| (*mode).to_owned()).collect(),
         )]),
+        agent_configs: None,
+        manage_scope: ManageScope::All,
     }
 }
 
@@ -91,6 +94,8 @@ fn script_run_reads_are_observe_tools_confined_to_scoped_workspaces() {
     let observe_only = BotPermissions {
         groups: BTreeSet::from([ToolGroup::Observe]),
         modes: BTreeMap::new(),
+        agent_configs: None,
+        manage_scope: ManageScope::All,
     };
     for kind in [bot(), subtree()] {
         let scope = scope(kind, observe_only.clone());
@@ -116,6 +121,8 @@ fn usage_query_is_observe_only_and_confined_to_the_root_directory() {
     let observe_only = BotPermissions {
         groups: BTreeSet::from([ToolGroup::Observe]),
         modes: BTreeMap::new(),
+        agent_configs: None,
+        manage_scope: ManageScope::All,
     };
     for kind in [bot(), subtree(), worker()] {
         let scope = scope(kind, observe_only.clone());
@@ -626,5 +633,149 @@ fn workspace_creation_stops_at_the_recorded_maximum() {
             &mut arguments
         )
         .is_ok()
+    );
+}
+
+#[test]
+fn bot_managed_scope_steers_only_agents_started_in_the_bot_scope() {
+    let own = json!({"id":"agent_own","labels":{BOT_SCOPE_LABEL:ROOT}});
+    let foreign_root = json!({"id":"agent_other","labels":{BOT_SCOPE_LABEL:"wks_other"}});
+    let user = json!({"id":"agent_user","labels":{}});
+    for kind in [bot(), subtree()] {
+        let mut limited = scope(kind, capped(&["auto"]));
+        limited.grant.permissions.manage_scope = ManageScope::Bot;
+        for tool in ["agent_prompt", "agent_update", "agent_mode_set"] {
+            assert_eq!(managed(&limited, tool, &own), Ok(()), "{tool}");
+            for agent in [&foreign_root, &user] {
+                assert_eq!(
+                    managed(&limited, tool, agent),
+                    Err(Failure::Refused(FOREIGN_AGENT)),
+                    "{tool}"
+                );
+            }
+        }
+        // Reading and stopping are not management; their own groups decide them.
+        for tool in ["agent_get", "agent_cancel", "agent_archive"] {
+            assert_eq!(managed(&limited, tool, &user), Ok(()), "{tool}");
+        }
+    }
+}
+
+#[test]
+fn all_managed_scope_steers_every_agent_in_scope() {
+    let user = json!({"id":"agent_user","labels":{}});
+    let all = scope(bot(), capped(&["auto"]));
+    assert_eq!(all.grant.permissions.manage_scope, ManageScope::All);
+    for tool in ["agent_prompt", "agent_update", "agent_mode_set"] {
+        assert_eq!(managed(&all, tool, &user), Ok(()), "{tool}");
+    }
+}
+
+fn exact_grant() -> BotPermissions {
+    serde_json::from_value(
+        json!({"groups":["create_agents","manage_agents","schedules"],
+        "modes":{},"agentConfigs":[
+            {"provider":"codex","model":"vendor/model","modeId":"auto",
+                "thinkingOptionId":"high","featureValues":{"fast_mode":true,"service_tier":"fast"}},
+            {"provider":"codex","model":"vendor/model","modeId":"read-only",
+                "thinkingOptionId":"low","featureValues":{"fast_mode":false}},
+            {"provider":"codex","model":"plain","modeId":"auto",
+                "thinkingOptionId":null,"featureValues":{}}
+        ]}),
+    )
+    .unwrap()
+}
+
+#[test]
+fn scoped_launch_fills_only_a_unique_whole_configuration() {
+    let grant = exact_grant();
+    for kind in [bot(), subtree()] {
+        let scope = scope(kind, grant.clone());
+        for input in [
+            json!({"provider":"codex/vendor/model"}),
+            json!({"provider":"codex/other"}),
+            json!({"provider":"codex/vendor/model","settings":{"thinkingOptionId":null}}),
+            json!({"provider":"codex/vendor/model","settings":{"modeId":"auto","thinkingOptionId":"low"}}),
+            json!({"provider":"codex/vendor/model","settings":{"modeId":"auto","features":{"fast_mode":false}}}),
+            json!({"provider":"codex/vendor/model","settings":{"features":{"permissionMode":"bypassPermissions"}}}),
+        ] {
+            let mut request = input.clone();
+            assert_eq!(
+                rewrite_create_agent(&scope, None, None, &mut request),
+                Err(ErrorCode::Forbidden),
+                "{input}"
+            );
+        }
+        let mut request = json!({"provider":"codex/vendor/model","settings":{"modeId":"auto"}});
+        rewrite_create_agent(&scope, None, None, &mut request).unwrap();
+        assert_eq!(
+            request["settings"],
+            json!({"modeId":"auto","thinkingOptionId":"high",
+            "features":{"fast_mode":true,"service_tier":"fast"}})
+        );
+        let mut plain = json!({"provider":"codex/plain"});
+        rewrite_create_agent(&scope, None, None, &mut plain).unwrap();
+        assert_eq!(plain["settings"], json!({"modeId":"auto"}));
+        assert_eq!(
+            cap_mode(&BotPermissions::default(), &mut plain),
+            Err(ErrorCode::Forbidden)
+        );
+    }
+}
+
+#[test]
+fn scoped_changes_cannot_mix_permissions_or_reset_a_pinned_model() {
+    let scope = scope(bot(), exact_grant());
+    let agent = json!({"provider":"codex","model":"vendor/model","currentModeId":"read-only",
+        "thinkingOptionId":"low","features":[{"id":"fast_mode","value":false}]});
+    cap_update_agent(&scope, &agent, &json!({"title":"New title"})).unwrap();
+    cap_agent_mode(&scope, &agent, &json!({"modeId":"read-only"})).unwrap();
+    let switch = json!({"settings":{"modeId":"auto","thinkingOptionId":"high",
+        "features":{"fast_mode":true,"service_tier":"fast"}}});
+    cap_update_agent(&scope, &agent, &switch).unwrap();
+    let mut extra = agent.clone();
+    extra["features"] = json!([{"id":"unlisted","value":true}]);
+    assert_eq!(
+        cap_update_agent(&scope, &extra, &switch),
+        Err(ErrorCode::Forbidden)
+    );
+    assert_eq!(
+        cap_agent_mode(&scope, &agent, &json!({"modeId":"auto"})),
+        Err(ErrorCode::Forbidden)
+    );
+    for settings in [
+        json!({"model":null}),
+        json!({"model":"other"}),
+        json!({"thinkingOptionId":"high"}),
+        json!({"features":{"fast_mode":true}}),
+        json!({"features":{"unknown":true}}),
+    ] {
+        assert_eq!(
+            cap_update_agent(&scope, &agent, &json!({"settings":settings})),
+            Err(ErrorCode::Forbidden),
+            "{settings}"
+        );
+    }
+    let schedule = json!({"target":{"type":"new-agent","config":{"provider":"codex",
+        "model":"vendor/model","modeId":"read-only","thinkingOptionId":"low",
+        "featureValues":{"fast_mode":false}}}});
+    cap_schedule(&scope.grant.permissions, &schedule).unwrap();
+    for mut patch in [
+        json!({"model":"other"}),
+        json!({"provider":"codex/plain"}),
+        json!({"modeId":"auto"}),
+    ] {
+        assert_eq!(
+            cap_schedule_update(&scope.grant.permissions, &schedule, &mut patch),
+            Err(ErrorCode::Forbidden)
+        );
+    }
+    assert!(
+        cap_schedule_update(
+            &scope.grant.permissions,
+            &schedule,
+            &mut json!({"modeId":"read-only"})
+        )
+        .unwrap()
     );
 }
